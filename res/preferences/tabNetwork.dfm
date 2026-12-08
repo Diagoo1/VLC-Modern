@@ -22,30 +22,26 @@ object tabNetwork: TTabSheet
       Height = 15
       Caption = 'Live Stream Mode:'
     end
-    object cboNetCache: TComboBox
+    object cboNetCache: TPlayerDropList
       Left = 18
       Top = 46
       Width = 220
-      Height = 23
-      Style = csOwnerDrawFixed
+      Height = 30
       ItemIndex = 1
       TabOrder = 0
-      Text = '2000 ms (Standard Smooth)'
       Items.Strings = (
         '1000 ms (Low Latency)'
         '2000 ms (Standard Smooth)'
         '3500 ms (High Quality)'
         '5000 ms (Heavy / Unstable Connection)')
     end
-    object cboLiveEdge: TComboBox
+    object cboLiveEdge: TPlayerDropList
       Left = 280
       Top = 46
       Width = 220
-      Height = 23
-      Style = csOwnerDrawFixed
+      Height = 30
       ItemIndex = 0
       TabOrder = 1
-      Text = 'Optimal Live Edge'
       Items.Strings = (
         'Optimal Live Edge'
         'Catchup Buffering'
@@ -66,7 +62,7 @@ object tabNetwork: TTabSheet
     Left = 12
     Top = 140
     Width = 546
-    Height = 110
+    Height = 141
     Caption = ' Custom User-Agent & Headers '
     TabOrder = 1
     object lblUserAgent: TLabel
@@ -76,14 +72,14 @@ object tabNetwork: TTabSheet
       Height = 15
       Caption = 'HTTP User-Agent Identifier:'
     end
-    object cboUserAgent: TComboBox
+    object cboUserAgent: TPlayerDropList
+      AllowCustomInput = True
       Left = 18
       Top = 46
       Width = 350
-      Height = 23
+      Height = 30
       ItemIndex = 0
       TabOrder = 0
-      Text = 'VLC/3.0.18 LibVLC/3.0.18'
       Items.Strings = (
         'VLC/3.0.18 LibVLC/3.0.18'
         'IPTVSmartersPlayer'
@@ -100,6 +96,14 @@ object tabNetwork: TTabSheet
       Checked = True
       State = cbChecked
       TabOrder = 1
+    end
+    object chkKeepIPTVOpen: TPlayerCheckBox
+      Left = 18
+      Top = 108
+      Width = 480
+      Height = 22
+      Caption = 'Keep IPTV open while playing'
+      TabOrder = 2
     end
   end
 end

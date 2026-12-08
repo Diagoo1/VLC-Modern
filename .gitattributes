@@ -1,0 +1,3 @@
+tools/media/libvlc-patches/*.patch -text
+tools/media/libvlc-build/*.sh text eol=lf
+tools/qa-fixes/*.patch -text

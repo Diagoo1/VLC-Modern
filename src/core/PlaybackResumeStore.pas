@@ -34,7 +34,7 @@ function ResumeStore: TPlaybackResumeStore;
 
 implementation
 
-uses SettingsStore, System.Math;
+uses SettingsStore, System.Math, System.Generics.Collections, System.Generics.Defaults;
 
 function ResumeStore: TPlaybackResumeStore;
 begin
@@ -54,7 +54,10 @@ end;
 
 function TPlaybackResumeStore.MakeKey(const AFilePath: string): string;
 begin
-  Result := THashSHA1.GetHashString(AnsiLowerCase(Trim(AFilePath)));
+  // Platform IDs are case-sensitive; lowercasing could merge distinct videos.
+  if AFilePath.StartsWith('platform:', True) then
+    Result := THashSHA2.GetHashString(AFilePath)
+  else Result := THashSHA1.GetHashString(AnsiLowerCase(Trim(AFilePath)));
 end;
 
 procedure TPlaybackResumeStore.SaveState(const AFilePath: string; const State: TFilePlaybackState);
@@ -124,21 +127,34 @@ procedure TPlaybackResumeStore.Prune(MaxEntries: Integer);
 var
   Ini: TAppSettings;
   Sections: TStringList;
-  I: Integer;
+  Entries: TList<TPair<string,TDateTime>>;
 begin
   Ini := TAppSettings.Create(FIniPath);
   Sections := TStringList.Create;
+  Entries := TList<TPair<string,TDateTime>>.Create;
   try
     Ini.ReadSections(Sections);
-    I := Sections.IndexOf('__Store');
-    if I >= 0 then Sections.Delete(I);
-    MaxEntries := Max(0, MaxEntries);
-    if Sections.Count > MaxEntries then
-    begin
-      for I := 0 to Sections.Count - MaxEntries - 1 do
-        Ini.EraseSection(Sections[I]);
-    end;
+    for var Section in Sections do
+      if not SameText(Section,'__Store') then
+      begin
+        var LastPlayed:TDateTime := 0;
+        try LastPlayed := Ini.ReadDateTime(Section,'LastPlayed',0); except end;
+        Entries.Add(TPair<string,TDateTime>.Create(Section,LastPlayed));
+      end;
+    MaxEntries := Max(0,MaxEntries);
+    if Entries.Count<=MaxEntries then Exit;
+    Entries.Sort(TComparer<TPair<string,TDateTime>>.Construct(
+      function(const A,B:TPair<string,TDateTime>):Integer
+      begin
+        if A.Value<B.Value then Exit(-1);
+        if A.Value>B.Value then Exit(1);
+        Result := CompareStr(A.Key,B.Key);
+      end));
+    // Hashed section names have no relationship to recency. Evict the oldest
+    // LastPlayed values, with a stable tie-break for missing timestamps.
+    for var I := 0 to Entries.Count-MaxEntries-1 do Ini.EraseSection(Entries[I].Key);
   finally
+    Entries.Free;
     Sections.Free;
     Ini.Free;
   end;

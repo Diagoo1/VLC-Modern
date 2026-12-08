@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "note": "Explicit optional offline acquisition pins. Never auto-select latest. Both current publishers support Windows 10 22H2+; these pins do not promise Windows 7.",
+  "packages": [
+    {
+      "id": "ffmpeg8-x64",
+      "url": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-04-12-45/ffmpeg-n8.1.4-3-gdda796fddf-win64-gpl-8.1.zip",
+      "archive_sha256": "1e8a2b702892332a99e28836a97610080e72286e982809b4130829571af087ea",
+      "archive_bytes": 197550757,
+      "release": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-12-04-12-45",
+      "name": "ffmpeg-n8.1.4-3-gdda796fddf-win64-gpl-8.1.zip",
+      "machine": 34404,
+      "minimum_windows": "10.0.19045",
+      "license": "GPL-3.0-or-later (publisher GPL static variant)",
+      "source_repository": "https://github.com/FFmpeg-Builds/FFmpeg-Builds",
+      "asset_id": 832133528
+    },
+    {
+      "id": "ffmpeg7-x86",
+      "url": "https://github.com/defisym/FFmpeg-Builds-Win32/releases/download/autobuild-2026-12-04-20-34/ffmpeg-n7.1.6-1-g10ec17a95a-win32-gpl-7.1.zip",
+      "archive_sha256": "493a7f0ab26b934b4eafd8a12e2ef95c0ff0381779a5bf447dfa5f73c68225b1",
+      "archive_bytes": 146365518,
+      "release": "https://github.com/defisym/FFmpeg-Builds-Win32/releases/tag/autobuild-2026-12-04-20-34",
+      "name": "ffmpeg-n7.1.6-1-g10ec17a95a-win32-gpl-7.1.zip",
+      "machine": 332,
+      "minimum_windows": "10.0.19045",
+      "license": "GPL-3.0-or-later (publisher GPL static variant)",
+      "source_repository": "https://github.com/defisym/FFmpeg-Builds-Win32",
+      "asset_id": 833855779
+    }
+  ]
+}

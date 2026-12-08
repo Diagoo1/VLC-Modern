@@ -1,0 +1,18 @@
+{
+  "compiler": "Zig 0.13.0",
+  "upstream_commit": "52f2742ffcc8e19ad8fed94c03b8b16337b28bd0",
+  "outputs": {
+    "x86": {
+      "target": "x86-windows.win7-gnu",
+      "sha256": "37e9f564597806d444821e9b0acd6ef4a9459281bc02d99ea60270e940385828",
+      "bytes": 23040,
+      "native_windows_execution": "NOT_RUN"
+    },
+    "x64": {
+      "target": "x86_64-windows.win7-gnu",
+      "sha256": "ba66240e9f6f472a4c4f399f2068e4674efde21285d9a0a7eb568377060fbe2d",
+      "bytes": 21504,
+      "native_windows_execution": "NOT_RUN"
+    }
+  }
+}

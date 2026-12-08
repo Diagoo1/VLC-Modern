@@ -2,10 +2,10 @@ unit VideoSaveProgress;
 
 interface
 
-uses CurvedControls, System.SysUtils, System.Classes, Vcl.Forms, Vcl.StdCtrls, Vcl.ComCtrls, OnlineVideoSave;
+uses PlayerChrome, CurvedControls, System.SysUtils, System.Classes, Vcl.Forms, Vcl.StdCtrls, Vcl.ComCtrls, OnlineVideoSave;
 
 type
-  TVideoSaveProgress = class(TForm)
+  TVideoSaveProgress = class(TPlayerWindow)
   private
     FStatus: TLabel;
     FBar: TPlayerProgress;

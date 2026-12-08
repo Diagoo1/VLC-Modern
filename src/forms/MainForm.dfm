@@ -73,7 +73,7 @@ object FrmMain: TFrmMain
           OnClick = mnuViewPlaylistClick
         end
       end
-      object lstPlaylist: TListBox
+      object lstPlaylist: TIPTVListBox
         Left = 0
         Top = 35
         Width = 280

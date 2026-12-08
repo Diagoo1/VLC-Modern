@@ -1,8 +1,8 @@
 object FrmIPTV: TFrmIPTV
   Left = 180
   Top = 100
-  Caption = 'Live TV & IPTV'
-  ClientHeight = 680
+  Caption = 'Streaming Services'
+  ClientHeight = 720
   ClientWidth = 980
   Color = 2105376
   Font.Charset = DEFAULT_CHARSET
@@ -320,6 +320,7 @@ object FrmIPTV: TFrmIPTV
         Width = 277
         Height = 21
         Caption = 'IPTV & Live Stream Connection Hub'
+        ShowAccelChar = False
         Font.Charset = DEFAULT_CHARSET
         Font.Color = 6344191
         Font.Height = -16

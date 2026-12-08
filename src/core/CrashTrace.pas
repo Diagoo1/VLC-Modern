@@ -1,4 +1,4 @@
-unit CrashTrace;
+﻿unit CrashTrace;
 interface
 function LatestCrashTrace:string;
 implementation
@@ -42,7 +42,8 @@ begin
   begin
     LastTrace.Count:=CaptureBacktrace(0,32,@LastTrace.Frames[0],nil);
     if LastTrace.Count=0 then begin LastTrace.Count:=1; LastTrace.Frames[0]:=P.ExceptionRecord.ExceptionAddress; end;
-    if ReadProcessMemory(GetCurrentProcess,Pointer(PContext(P.ContextRecord)^.Esp),@Words,SizeOf(Words),Bytes) then
+    if ReadProcessMemory(GetCurrentProcess,Pointer(
+      {$IFDEF WIN64}PContext(P.ContextRecord)^.Rsp{$ELSE}PContext(P.ContextRecord)^.Esp{$ENDIF}),@Words,SizeOf(Words),Bytes) then
       for var I:=0 to Integer(Bytes div SizeOf(NativeUInt))-1 do
         if (Words[I]>NativeUInt(HInstance)+$1000) and (Words[I]<NativeUInt(HInstance)+$456000) and (LastTrace.Count<96) then
         begin LastTrace.Frames[LastTrace.Count]:=Pointer(Words[I]); Inc(LastTrace.Count); end;

@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "note": "LibVLC runtime shipped next to VLCModern.exe (libvlc.dll, libvlccore.dll, plugins). Verify/install with tools/media/runtime_tree.py. Rollback = previous slot, kept at D:\\VLCModern\\Build\\runtime.",
+  "current": {
+    "version": "3.0.24",
+    "dir": "libvlc-3.0.24-official-x86",
+    "files": 365,
+    "tree_sha256": "C499E1FF641B5E4649F68F9A36FEF3FDB893105E8510D4CDB2500714ECA8D49E",
+    "libvlc": "0EAC5CCD4C57A52318D4872D54921A226BB1EC2663EDBFE20A0FB4C930BD9444",
+    "libvlccore": "92FEE94EAEF57ED6AE806D213963EB78C911F37BA689CBB1A90CA4A0123CA5E1",
+    "source": "official vlc-3.0.24-win32.zip sha256 8511356a...44e8 + official unmodified libvlccore (patch 0001 dropped 2026-12-08: broke seek previews/slowed seek; old patched slot libvlc-3.0.24-x86 kept) + libvpx_plugin (libvpx 1.16.0) + regenerated plugins.dat",
+    "package": "VLCModern_LibVLC_3.0.24_x86_candidate.zip sha256 0605982835a4711c6939b6b02572c59af0645b5d89d7c14f65ab72492cf7452b",
+    "recipe": "tools/media/libvlc-build/README.md",
+    "license": "LGPL-2.1-or-later; source + patches must accompany the modified binaries"
+  },
+  "rollback": {
+    "version": "3.0.20",
+    "files": 369,
+    "tree_sha256": "10F80A66C318AFA4BB2CD6597E00103887F1259043EC6C644AF505C8032407CC",
+    "libvlc": "971959D423C31A9FC414F5E8040DACE63254A39E894B544E9F4D551D5321705B",
+    "libvlccore": "F1C836D709F8FBA4FB271E43C4D75C7DF7FDC5AF424204DB45A0BB69BE6F7D11",
+    "source": "official vlc-3.0.20-win32.zip sha256 d22155d8...c7b5 + private libvlccore rebuild (patch 0001)"
+  }
+}

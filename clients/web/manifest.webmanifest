@@ -1,0 +1,1 @@
+{"id":"/client/","name":"VLC Modern Companion","short_name":"VLC Modern","description":"Desktop remote and on-device media playback","start_url":"/client/","scope":"/client/","display":"standalone","background_color":"#10151d","theme_color":"#17202c","icons":[{"src":"/client/icon.svg","sizes":"any","type":"image/svg+xml","purpose":"any maskable"}]}

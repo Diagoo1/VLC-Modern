@@ -3,11 +3,19 @@
 uses
   Winapi.Windows,
   CrashTrace,
+  SafeStartup,
   Vcl.Forms,
   Vcl.Themes,
   Vcl.Styles,
   System.SysUtils,
   InstanceBroker,
+  PortableUpdate,
+  IPTVTaskScheduler,
+  IPTVSubsystem,
+  IPTVBackgroundRecording,
+  IPTVDVRService,
+  CoreAudioWorkerLifetime,
+  PlatformMediaDownload,
   LibVLC in 'src\core\LibVLC.pas',
   Lut3D in 'src\core\Lut3D.pas',
   D3D11ShaderRenderer in 'src\core\D3D11ShaderRenderer.pas',
@@ -18,6 +26,7 @@ uses
   VideoInput in 'src\core\VideoInput.pas',
   CurvedControls in 'src\ui\CurvedControls.pas',
   PlayerDialogs in 'src\ui\PlayerDialogs.pas',
+  PlayerListSkin in 'src\ui\PlayerListSkin.pas',
   PlayerMenu in 'src\ui\PlayerMenu.pas',
   WatermarkOSD in 'src\ui\WatermarkOSD.pas',
   TaskbarManager in 'src\ui\TaskbarManager.pas',
@@ -37,18 +46,44 @@ uses
 
 {$R 'res\VLCModern.res'}
 
+var BackgroundExitCode:Integer;
 begin
+  if TryRunIPTVDVRServiceCommand(BackgroundExitCode) then Halt(BackgroundExitCode);
+  if TryRunIPTVBackgroundRecordingWorker(BackgroundExitCode) then Halt(BackgroundExitCode);
   Application.Initialize;
   Application.Title := 'VLC Modern';
   try
     Application.Icon.Handle := LoadIcon(HInstance, 'MAINICON');
   except
   end;
+  FinishPortableUpdateStartup;
   if ForwardToRunningPlayer then Exit;
+  BeginPlayerSession;
+  // IPTV recovery is lazy and isolated from local/online media playback.
+  // MainForm requests it on a worker only when the user opens IPTV.
   InitializePlayerLanguage;
   InitializePlayerAppearance;
   Application.MainFormOnTaskbar := True;
 
-  Application.CreateForm(TFrmMain, FrmMain);
-  Application.Run;
+  try
+    Application.CreateForm(TFrmMain, FrmMain);
+    Application.Run;
+  finally
+    // Join before ANY unit finalizer can free SQL/provider locks used by work.
+    // Never terminate a worker while it owns a database or native HTTP request.
+    GAppClosing:=True;
+    try
+      // VCL can defer caFree after Application.Run returns.
+      if Application.MainForm<>nil then Application.MainForm.Free;
+      FrmMain:=nil;
+    finally
+      ShutdownPlatformMediaDownloads(INFINITE);
+      ShutdownCoreAudioWorkers(INFINITE);
+      TOpenSubtitlesDownloader.Shutdown(INFINITE);
+      TYtDlpResolver.Shutdown(INFINITE);
+      ShutdownIPTVTasks(INFINITE);
+      ReleaseIPTVSubsystem;
+    end;
+  end;
+  EndPlayerSession(True);
 end.

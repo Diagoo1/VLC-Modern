@@ -2,12 +2,12 @@ unit JumpTimeForm;
 
 interface
 
-uses CurvedControls, Winapi.Windows, Winapi.Messages, System.SysUtils, System.Classes,
+uses PlayerChrome, CurvedControls, Winapi.Windows, Winapi.Messages, System.SysUtils, System.Classes,
   Vcl.Graphics, Vcl.Controls, Vcl.Forms, Vcl.Dialogs, Vcl.StdCtrls,
   Vcl.ComCtrls, Vcl.ExtCtrls;
 
 type
-  TFrmJumpTime = class(TForm)
+  TFrmJumpTime = class(TPlayerWindow)
     lblPrompt: TLabel;
     lblH: TLabel;
     lblM: TLabel;
@@ -52,8 +52,8 @@ var
 begin
   if (FrmMain.MediaPlayer <> nil) then
   begin
-    CurrentTimeMs := libvlc_media_player_get_time(FrmMain.MediaPlayer);
-    TotalLengthMs := libvlc_media_player_get_length(FrmMain.MediaPlayer);
+    CurrentTimeMs := FrmMain.PlaybackPositionMS;
+    TotalLengthMs := FrmMain.PlaybackDurationMS;
   end;
 
   CurSec := CurrentTimeMs div 1000;

@@ -1,5 +1,9 @@
 /bin/
 /build/
+/runtime/
+/maintenance/
+.claude/skills/
+__pycache__/
 *.dcu
 *.drc
 *.map

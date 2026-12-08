@@ -1,12 +1,21 @@
 ﻿unit PlayerChrome;
 
 interface
-uses Vcl.Forms;
+uses Vcl.Forms, Vcl.Controls, Winapi.Messages;
+
+type
+  TPlayerWindow = class(TForm)
+  protected
+    procedure CreateParams(var Params: TCreateParams); override;
+    procedure CreateWnd; override;
+    procedure WndProc(var Message: TMessage); override;
+  end;
+
 procedure ApplyPlayerChrome(Form: TForm; TitleOnlyDrag: Boolean = False);
 
 implementation
 uses PlayerLanguage, System.Classes, System.Types, System.Math, System.Generics.Collections,
-  System.SysUtils, Winapi.Windows, Winapi.Messages, Winapi.CommCtrl, Winapi.Dwmapi, Vcl.Controls, Vcl.ExtCtrls,
+  System.SysUtils, System.IOUtils, Winapi.Windows, Winapi.CommCtrl, Winapi.Dwmapi, Vcl.ExtCtrls,
   Vcl.ComCtrls, Vcl.StdCtrls, CurvedControls;
 
 type
@@ -39,8 +48,12 @@ begin
   begin RemoveWindowSubclass(Wnd,@SurfaceProc,ID); Exit(DefSubclassProc(Wnd,Msg,W,L)); end;
   Chrome:=TPlayerChrome(Data);
   if csDestroying in Chrome.Form.ComponentState then Exit(DefSubclassProc(Wnd,Msg,W,L));
+  // Settings uses real TGraphicControl buttons on TPanel. A TGraphicControl
+  // receives mouse input through its parent HWND. Redirecting the parent's
+  // WM_LBUTTONDOWN to HTCAPTION swallows the button's first click.
+  // Title-only drag keeps all Settings controls interactive.
   if (Msg=WM_LBUTTONDOWN) and (Chrome.Form.Parent=nil) and
-    IsWindowEnabled(Chrome.Form.Handle) then
+    not Chrome.FTitleOnlyDrag and IsWindowEnabled(Chrome.Form.Handle) then
   begin
     ReleaseCapture;
     var Cursor := Mouse.CursorPos;
@@ -48,6 +61,87 @@ begin
     Exit(0);
   end;
   Result:=DefSubclassProc(Wnd,Msg,W,L);
+end;
+
+procedure StripNativeFrameStyles(StyleIndex: WPARAM; Styles: PStyleStruct);
+begin
+  if Styles = nil then Exit;
+  case Integer(StyleIndex) of
+    GWL_STYLE: Styles^.styleNew := Styles^.styleNew and not (WS_CAPTION or WS_THICKFRAME or WS_SYSMENU);
+    GWL_EXSTYLE: Styles^.styleNew := Styles^.styleNew and
+      not (WS_EX_DLGMODALFRAME or WS_EX_WINDOWEDGE or WS_EX_CLIENTEDGE);
+  end;
+end;
+
+procedure TPlayerWindow.CreateParams(var Params: TCreateParams);
+begin
+  inherited;
+  Params.Style := Params.Style and not (WS_CAPTION or WS_THICKFRAME or WS_SYSMENU);
+  if Parent = nil then Params.Style := Params.Style or WS_POPUP;
+  Params.ExStyle := Params.ExStyle and not (WS_EX_DLGMODALFRAME or WS_EX_WINDOWEDGE or WS_EX_CLIENTEDGE);
+end;
+
+procedure TPlayerWindow.CreateWnd;
+begin
+  inherited;
+  if Parent = nil then
+  begin
+    var NoBorder: DWORD := $FFFFFFFE;
+    DwmSetWindowAttribute(Handle, DWMWA_BORDER_COLOR, @NoBorder, SizeOf(NoBorder));
+  end;
+end;
+
+procedure TPlayerWindow.WndProc(var Message: TMessage);
+begin
+  case Message.Msg of
+    WM_NCPAINT: begin Message.Result := 0; Exit; end;
+    WM_NCACTIVATE: begin Message.Result := 1; Exit; end;
+  end;
+  inherited;
+  if Message.Msg = WM_STYLECHANGING then
+    StripNativeFrameStyles(Message.WParam, PStyleStruct(Message.LParam));
+end;
+
+// A designed popup's bottom action bar is aligned inside the window's 6 px
+// resize edge; paint that edge in the bar colour (with its divider) so the
+// band reaches the window edges instead of floating on dark strips.
+function ActionBarOf(Form: TForm): TPanel;
+begin
+  Result := nil;
+  for var I := 0 to Form.ControlCount - 1 do
+    if (Form.Controls[I] is TPanel) and Form.Controls[I].Visible and
+       (TPanel(Form.Controls[I]).Color = DP_COLOR_ELEVATED) and
+       ((Form.Controls[I].Align = alBottom) or
+        ((Form.Controls[I].Align = alNone) and (Form.Controls[I].Tag = $AB))) then
+    begin
+      Result := TPanel(Form.Controls[I]);
+      Result.Tag := $AB;
+      Exit;
+    end;
+end;
+
+procedure PaintActionBarEdge(Form: TForm; Wnd: HWND);
+begin
+  for var I := 0 to Form.ControlCount - 1 do
+    if (Form.Controls[I] is TPanel) and (Form.Controls[I].Align = alBottom) and
+       Form.Controls[I].Visible and (TPanel(Form.Controls[I]).Color = DP_COLOR_ELEVATED) then
+    begin
+      var Bar := Form.Controls[I];
+      var DC := GetDC(Wnd);
+      if DC = 0 then Exit;
+      var Fill := CreateSolidBrush(DP_COLOR_ELEVATED);
+      var Line := CreateSolidBrush(DP_COLOR_BORDER);
+      try
+        var R := Rect(0, Bar.Top, Form.ClientWidth, Form.ClientHeight);
+        FillRect(DC, R, Fill);
+        R.Bottom := R.Top + 1;
+        FillRect(DC, R, Line);
+      finally
+        DeleteObject(Fill); DeleteObject(Line);
+        ReleaseDC(Wnd, DC);
+      end;
+      Exit;
+    end;
 end;
 
 function ChromeProc(Wnd: HWND; Msg: UINT; W: WPARAM; L: LPARAM;
@@ -91,6 +185,7 @@ begin
       if (Width <> R.Width) or (Height <> R.Height) then
       begin
         Position^.flags := Position^.flags and not SWP_NOSIZE;
+        Position^.flags := Position^.flags or SWP_NOCOPYBITS;
         Position^.cx := Width;
         Position^.cy := Height;
       end;
@@ -107,6 +202,23 @@ begin
         Position^.flags := Position^.flags and not SWP_NOMOVE;
     end;
   end;
+  if Chrome.Form.Parent = nil then
+    case Msg of
+      WM_NCPAINT: Exit(0);
+      WM_NCACTIVATE: Exit(1);
+    end;
+  if (Chrome.Form.Parent = nil) and (Msg = WM_GETMINMAXINFO) and (L <> 0) and
+     not SameText(Chrome.Form.ClassName, 'TFrmMain') then
+  begin
+    // Maximize to the monitor work area so the window ends above the taskbar
+    // instead of leaving an unpainted strip under the client area.
+    Result := DefSubclassProc(Wnd, Msg, W, L);
+    var Monitor := Screen.MonitorFromWindow(Wnd);
+    var Work := Monitor.WorkareaRect;
+    PMinMaxInfo(L)^.ptMaxPosition := Point(Work.Left - Monitor.Left, Work.Top - Monitor.Top);
+    PMinMaxInfo(L)^.ptMaxSize := Point(Work.Width, Work.Height);
+    Exit;
+  end;
   if (Chrome.Form.Parent = nil) and (Msg = WM_NCCALCSIZE) then
   begin
     if (W <> 0) and (Chrome.Form.WindowState = wsMaximized) then
@@ -122,10 +234,24 @@ begin
   end;
   try
     Result := DefSubclassProc(Wnd, Msg, W, L);
-    if ComposeResize and IsWindow(Wnd) then Chrome.Layout;
+    if (Msg = WM_PAINT) and (Chrome.Form.Parent = nil) and IsWindow(Wnd) then
+      PaintActionBarEdge(Chrome.Form, Wnd);
+    if (Msg = WM_STYLECHANGING) and (Chrome.Form.Parent = nil) then
+      StripNativeFrameStyles(W, PStyleStruct(L));
+    if (ComposeShow or ComposeResize) and IsWindow(Wnd) then Chrome.Layout;
     if ComposeShow and IsWindow(Wnd) then Chrome.BindSurfaces(Chrome.Form);
     if (ComposeShow or ComposeResize) and IsWindow(Wnd) then
-      RedrawWindow(Wnd, nil, 0, RDW_INVALIDATE or RDW_ERASE or RDW_ALLCHILDREN or RDW_UPDATENOW);
+    begin
+      if ComposeShow and SameText(Chrome.Form.ClassName, 'TFrmPreferences') then
+        // Still synchronously compose the *complete* first frame behind the
+        // cloak, but never erase all Cairo/RTL child windows first. The old
+        // RDW_ERASE forced duplicate painting and cost first-open latency.
+        RedrawWindow(Wnd, nil, 0,
+          RDW_INVALIDATE or RDW_NOERASE or RDW_ALLCHILDREN or RDW_UPDATENOW)
+      else
+        RedrawWindow(Wnd, nil, 0,
+          RDW_INVALIDATE or RDW_ERASE or RDW_ALLCHILDREN or RDW_UPDATENOW);
+    end;
   finally
     if (ComposeShow or ComposeResize) and IsWindow(Wnd) then
     begin
@@ -152,8 +278,9 @@ begin
   Name := 'PlayerWindowChrome';
   Form := TForm(AOwner);
   Surfaces:=TList<HWND>.Create;
+  Form.DisableAlign;
+  try
   FixedDialog:=Form.BorderStyle in [bsDialog,bsSingle];
-  if Form.BorderStyle=bsDialog then Form.BorderStyle:=bsSizeable;
   Form.Constraints.MinWidth:=Max(Form.Constraints.MinWidth,Min(Form.Width,MulDiv(480,Form.CurrentPPI,96)));
   Form.Constraints.MinHeight:=Max(Form.Constraints.MinHeight,Form.Height);
   // Keep a real form-owned resize strip outside aligned child HWNDs.
@@ -174,23 +301,30 @@ begin
   Title.Anchors := [akLeft, akTop, akRight];
   Form.Padding.Top:=H;
   Title.TitleText := Form.Caption;
-  Title.SetIcon(Application.Icon);
-  Title.LoadAppIconFromResource('APP_ICON_PNG');
+  if FindResource(HInstance, 'APP_ICON_PNG', RT_RCDATA) <> 0 then
+    Title.LoadAppIconFromResource('APP_ICON_PNG')
+  else
+    Title.SetIcon(Application.Icon);
   CloseButton := TModernVectorButton.Create(Self);
   CloseButton.Parent := Title;
   CloseButton.IconKind := ikClose;
+  CloseButton.CornerRadius := 6;
   CloseButton.Hint := 'Close';
   CloseButton.ShowHint := True;
   CloseButton.OnClick := CloseClick;
   MaxButton := TModernVectorButton.Create(Self);
   MaxButton.Parent := Title;
   MaxButton.IconKind := ikMaximize;
+  MaxButton.CornerRadius := 6;
   MaxButton.Hint := 'Maximize or restore';
   MaxButton.ShowHint := True;
   MaxButton.OnClick := MaxClick;
   PreviousProc:=Form.WindowProc;
   Form.WindowProc:=WindowProc;
   Bind;
+  finally
+    Form.EnableAlign;
+  end;
 end;
 
 procedure TPlayerChrome.WindowProc(var Msg: TMessage);
@@ -205,6 +339,8 @@ begin
   if (Msg.Msg=WM_NCCALCSIZE) and (Form.Parent=nil) then
   begin Msg.Result:=0; Exit; end;
   PreviousProc(Msg);
+  if (Msg.Msg = WM_STYLECHANGING) and (Form.Parent = nil) then
+    StripNativeFrameStyles(Msg.WParam, PStyleStruct(Msg.LParam));
   if (Form.Parent = nil) and (Msg.Msg = WM_NCHITTEST) and
      (Msg.Result >= HTLEFT) and (Msg.Result <= HTBOTTOMRIGHT) then
     Msg.Result := HTCLIENT;
@@ -212,6 +348,10 @@ begin
   // creation, before it becomes visible, rather than reshaping a shown window.
   if (Msg.Msg=WM_CREATE) and not (csDestroying in ComponentState) then Bind;
   if (Msg.Msg=WM_SIZE) and (Msg.WParam<>SIZE_MINIMIZED) then Layout;
+  // A caption change after creation (e.g. the IPTV window naming the
+  // connected source) must reach the drawn title bar, not only the HWND.
+  if (Msg.Msg=CM_TEXTCHANGED) and Assigned(Title) and (Title.TitleText<>Form.Caption) then
+  begin Title.TitleText:=Form.Caption; Title.Invalidate; end;
 end;
 
 destructor TPlayerChrome.Destroy;
@@ -232,14 +372,13 @@ begin
   if csDestroying in Form.ComponentState then Exit;
   if Form.Parent = nil then
   begin
-    Form.DoubleBuffered := True;
+    // SettingsNavigation already owns a retained bitmap; buffering the whole
+    // modal form again amplifies the Cairo/RTL invalidation during movement.
+    Form.DoubleBuffered := not SameText(Form.ClassName, 'TFrmPreferences');
     if not GetWindowSubclass(Form.Handle,@ChromeProc,402,Current) then
     begin
-    SetWindowSubclass(Form.Handle, @ChromeProc, 402, DWORD_PTR(Self));
-    SetWindowLong(Form.Handle, GWL_STYLE, GetWindowLong(Form.Handle, GWL_STYLE) and not WS_THICKFRAME);
-    SetWindowPos(Form.Handle, 0, 0, 0, 0, 0,
-      SWP_NOMOVE or SWP_NOSIZE or SWP_NOZORDER or SWP_NOACTIVATE or SWP_FRAMECHANGED);
-    EnableDwmRoundedCorners(Form.Handle);
+      SetWindowSubclass(Form.Handle, @ChromeProc, 402, DWORD_PTR(Self));
+      EnableDwmRoundedCorners(Form.Handle);
     end;
   end;
   Layout;
@@ -252,14 +391,25 @@ begin
     if Parent.Controls[I] is TWinControl then
     begin
       var Child:=TWinControl(Parent.Controls[I]);
-      if (Child is TPanel) or (Child is TGroupBox) or
+      if (Child is TTabSheet) and (TTabSheet(Child).PageControl <> nil) and
+         (TTabSheet(Child).PageControl.ActivePage <> Child) then Continue;
+      if SameText(Form.ClassName, 'TFrmPreferences') and
+         SameText(Child.Name, 'pnlLeft') then
+        Child.DoubleBuffered := False
+      else if (Child is TPanel) or (Child is TGroupBox) or
         (Child is TTabSheet) or (Child is TScrollBox) or (Child is TModernCardPanel) then
-        Child.DoubleBuffered := True;
+        if not Child.DoubleBuffered then Child.DoubleBuffered := True;
+      // Do not subclass interactive Settings panels for caption dragging:
+      // their graphic children need an untouched HWND mouse dispatch path.
       if not FTitleOnlyDrag and Child.HandleAllocated and ((Child is TPanel) or (Child is TGroupBox) or
         (Child is TTabSheet) or (Child is TScrollBox) or (Child is TModernCardPanel)) then
       begin
-        SetWindowSubclass(Child.Handle,@SurfaceProc,404,DWORD_PTR(Self));
-        if not Surfaces.Contains(Child.Handle) then Surfaces.Add(Child.Handle);
+        var Existing: DWORD_PTR;
+        if not GetWindowSubclass(Child.Handle,@SurfaceProc,404,Existing) then
+        begin
+          SetWindowSubclass(Child.Handle,@SurfaceProc,404,DWORD_PTR(Self));
+          Surfaces.Add(Child.Handle);
+        end;
       end;
       BindSurfaces(Child);
     end;
@@ -282,15 +432,47 @@ begin
   end;
   var Edge:=MulDiv(6,Form.CurrentPPI,96);
   H := MulDiv(36, Form.CurrentPPI, 96);
-  if (Form.Padding.Left <> Edge) or (Form.Padding.Top <> H) or
-     (Form.Padding.Right <> Edge) or (Form.Padding.Bottom <> Edge) then
-    Form.Padding.SetBounds(Edge,H,Edge,Edge);
+  var TitleHeight := H;
+  if IsZoomed(Form.Handle) then Inc(TitleHeight,MulDiv(8,Form.CurrentPPI,96));
+  // A designed action band (Settings reference) spans the whole window width
+  // and sits on its bottom edge; inside the 6 px padding it looked like a box
+  // drawn around the buttons. Its buttons keep their place on screen.
+  var Bar := ActionBarOf(Form);
+  var BottomPad := Edge;
+  if Bar <> nil then BottomPad := Bar.Height;
+  if (Form.Padding.Left <> Edge) or (Form.Padding.Top <> TitleHeight) or
+     (Form.Padding.Right <> Edge) or (Form.Padding.Bottom <> BottomPad) then
+    Form.Padding.SetBounds(Edge,TitleHeight,Edge,BottomPad);
   if GetClientRect(Form.Handle, Bounds) then
-    Title.SetBounds(0,0,Bounds.Width,H);
+  begin
+    Title.SetBounds(0,0,Bounds.Width,TitleHeight);
+    if Bar <> nil then
+    begin
+      if Bar.Align <> alNone then
+      begin
+        var Shift := Bar.Left;
+        var Lefts: TArray<Integer>;
+        SetLength(Lefts, Bar.ControlCount);
+        for var I := 0 to Bar.ControlCount - 1 do Lefts[I] := Bar.Controls[I].Left;
+        Bar.Align := alNone;
+        Bar.Anchors := [akLeft, akRight, akBottom];
+        Bar.SetBounds(0, Bounds.Height - Bar.Height, Bounds.Width, Bar.Height);
+        for var I := 0 to Bar.ControlCount - 1 do Bar.Controls[I].Left := Lefts[I] + Shift;
+      end
+      else if (Bar.Left <> 0) or (Bar.Width <> Bounds.Width) or (Bar.Top <> Bounds.Height - Bar.Height) then
+        Bar.SetBounds(0, Bounds.Height - Bar.Height, Bounds.Width, Bar.Height);
+    end;
+  end;
   Title.TitleText := Form.Caption;
-  PlaceLocalized(CloseButton, Title.Width-H-4, 2, H, H-4);
+  var ButtonWidth := MulDiv(30, Form.CurrentPPI, 96);
+  var ButtonHeight := MulDiv(26, Form.CurrentPPI, 96);
+  var ButtonGap := MulDiv(4, Form.CurrentPPI, 96);
+  var ButtonTop := (TitleHeight - ButtonHeight) div 2;
+  var CloseLeft := Title.Width - Edge - ButtonWidth;
+  PlaceLocalized(CloseButton, CloseLeft, ButtonTop, ButtonWidth, ButtonHeight);
   MaxButton.Visible := (Form.BorderStyle = bsSizeable) and not FixedDialog;
-  PlaceLocalized(MaxButton, Title.Width-2*H-4, 2, H, H-4);
+  PlaceLocalized(MaxButton, CloseLeft - ButtonGap - ButtonWidth, ButtonTop,
+    ButtonWidth, ButtonHeight);
   if Form.WindowState = wsMaximized then MaxButton.IconKind := ikRestore
   else MaxButton.IconKind := ikMaximize;
   finally FUpdating := False; end;
@@ -311,13 +493,27 @@ procedure ApplyPlayerChrome(Form: TForm; TitleOnlyDrag: Boolean);
 var Chrome: TPlayerChrome;
 begin
   if Form.ClassName = 'TFrmMain' then Exit;
+  // Preferences contains windowless TGraphicControl buttons (notably the
+  // sidebar toggle). Dragging a panel as HTCAPTION eats their WM_LBUTTONDOWN.
+  // Preserve the title bar drag while allowing every Settings control to
+  // receive normal Down/Up/Click input, including on the first activation.
+  if SameText(Form.ClassName, 'TFrmPreferences') then
+    TitleOnlyDrag := True;
   Chrome := TPlayerChrome(Form.FindComponent('PlayerWindowChrome'));
   if Form.Parent <> nil then
   begin
     if Chrome <> nil then Chrome.Layout;
     Exit;
   end;
-  if Chrome = nil then TPlayerChrome.Create(Form, TitleOnlyDrag) else Chrome.Bind;
+  if Chrome = nil then
+    TPlayerChrome.Create(Form, TitleOnlyDrag)
+  else
+  begin
+    // OnShow/PageChange may re-bind the same chrome: never downgrade an
+    // existing title-only window to whole-surface dragging.
+    if TitleOnlyDrag then Chrome.FTitleOnlyDrag := True;
+    Chrome.Bind;
+  end;
 end;
 
 end.

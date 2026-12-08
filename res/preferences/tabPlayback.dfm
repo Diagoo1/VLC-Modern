@@ -22,29 +22,25 @@ object tabPlayback: TTabSheet
       Height = 15
       Caption = 'After Playback Ends:'
     end
-    object cboResume: TComboBox
+    object cboResume: TPlayerDropList
       Left = 18
       Top = 46
       Width = 220
-      Height = 23
-      Style = csOwnerDrawFixed
+      Height = 30
       ItemIndex = 0
       TabOrder = 0
-      Text = 'Always Resume Exact Position'
       Items.Strings = (
         'Always Resume Exact Position'
         'Ask User on Start'
         'Never Resume (Start from 0)')
     end
-    object cboAfterPlayback: TComboBox
+    object cboAfterPlayback: TPlayerDropList
       Left = 280
       Top = 46
       Width = 220
-      Height = 23
-      Style = csOwnerDrawFixed
+      Height = 30
       ItemIndex = 0
       TabOrder = 1
-      Text = 'Stop Playback'
       Items.Strings = (
         'Stop Playback'
         'Play Next Item in Playlist'
@@ -99,37 +95,31 @@ object tabPlayback: TTabSheet
       Height = 15
       Caption = 'Long Jump (Alt):'
     end
-    object cboJumpShort: TComboBox
+    object cboJumpShort: TPlayerDropList
       Left = 18
       Top = 46
       Width = 140
-      Height = 23
-      Style = csOwnerDrawFixed
+      Height = 30
       ItemIndex = 1
       TabOrder = 0
-      Text = '5 Seconds'
       Items.Strings = ('3 Seconds' '5 Seconds' '10 Seconds')
     end
-    object cboJumpMedium: TComboBox
+    object cboJumpMedium: TPlayerDropList
       Left = 180
       Top = 46
       Width = 140
-      Height = 23
-      Style = csOwnerDrawFixed
+      Height = 30
       ItemIndex = 1
       TabOrder = 1
-      Text = '10 Seconds'
       Items.Strings = ('10 Seconds' '30 Seconds' '60 Seconds')
     end
-    object cboJumpLong: TComboBox
+    object cboJumpLong: TPlayerDropList
       Left = 350
       Top = 46
       Width = 140
-      Height = 23
-      Style = csOwnerDrawFixed
+      Height = 30
       ItemIndex = 1
       TabOrder = 2
-      Text = '60 Seconds (1 Min)'
       Items.Strings = ('30 Seconds' '60 Seconds (1 Min)' '300 Seconds (5 Min)')
     end
     object chkScaletempo: TPlayerCheckBox

@@ -226,6 +226,7 @@
   "Disc": "Disk",
   "Capture Device": "Yakalama aygıtı",
   "Live TV & IPTV": "Canlı TV & IPTV",
+  "Streaming Services": "Yayın Hizmetleri",
   "Convert": "Dönüştürün",
   "Stream": "Akış Akımı",
   "Save": "Kaydet Kaydet Kaydet Save Save Save Kaydet",
@@ -926,5 +927,15 @@
   "Transparent": "Saydam",
   "Video Formats (.mp4, .mkv, .avi, .mov, .wmv, .webm, .flv, .ts)": "Video biçimleri (.mp4, .mkv, .avi, .mov, .wmv, .webm, .flv, .ts)",
   "Audio Formats (.mp3, .flac, .wav, .aac, .m4a, .ogg, .wma)": "Ses biçimleri (.mp3, .flac, .wav, .aac, .m4a, .ogg, .wma)",
-  "Playlist Files (.m3u, .m3u8, .pls, .xspf)": "Oynatma listeleri (.m3u, .m3u8, .pls, .xspf)"
+  "Playlist Files (.m3u, .m3u8, .pls, .xspf)": "Oynatma listeleri (.m3u, .m3u8, .pls, .xspf)",
+  "Playback controls": "Oynatma denetimleri",
+  "Quick search": "Hızlı arama",
+  "Search player commands": "Oynatıcı komutlarını ara",
+  "No matching commands": "Eşleşen komut yok",
+  "This folder is empty": "Bu klasör boş",
+  "IPTV library tools...": "IPTV kitaplık araçları...",
+  "Up": "Yukarı",
+  "Select": "Seç",
+  "Open": "Aç",
+  "All Files": "Tüm dosyalar"
 }

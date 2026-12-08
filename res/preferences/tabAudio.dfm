@@ -22,30 +22,26 @@ object tabAudio: TTabSheet
       Height = 15
       Caption = 'Speaker Configuration:'
     end
-    object cboAout: TComboBox
+    object cboAout: TPlayerDropList
       Left = 18
       Top = 46
       Width = 220
-      Height = 23
-      Style = csOwnerDrawFixed
+      Height = 30
       ItemIndex = 0
       TabOrder = 0
-      Text = 'Automatic (WASAPI)'
       Items.Strings = (
         'Automatic (WASAPI)'
         'Windows Audio Session API (WASAPI)'
         'DirectX DirectSound'
         'WaveOut')
     end
-    object cboChannels: TComboBox
+    object cboChannels: TPlayerDropList
       Left = 280
       Top = 46
       Width = 220
-      Height = 23
-      Style = csOwnerDrawFixed
+      Height = 30
       ItemIndex = 0
       TabOrder = 1
-      Text = 'System speaker layout'
       Items.Strings = (
         'System speaker layout'
         'Stereo (2.0)'

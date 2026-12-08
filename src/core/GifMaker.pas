@@ -4,7 +4,7 @@ interface
 
 uses
   Winapi.Windows, Winapi.Messages, System.SysUtils, System.Classes, System.SyncObjs,
-  System.IOUtils, System.Types, System.Math, Vcl.Graphics, Vcl.Imaging.GIFImg, LibVLC;
+  System.IOUtils, System.Types, System.Math, Vcl.Graphics, Vcl.Imaging.GIFImg, LibVLC, MediaExportJobs, MediaWorkCoordinator;
 
 type
   TGifProgress = reference to procedure(Current, Total: Integer);
@@ -16,10 +16,11 @@ type
       const ADestFolder: string;
       const ABaseName: string;
       const AFrames: TArray<TBitmap>;
-      AFps: Integer
+      AFps: Integer;
+      const Cancel: TFunc<Boolean> = nil
     ): string;
 
-    class procedure GenerateGifAsync(
+    class function GenerateGifAsync(
       AInstance: Plibvlc_instance_t;
       const AFilePath: string;
       const ADestFolder: string;
@@ -29,7 +30,7 @@ type
       AWidth: Integer = 480;
       OnProgress: TGifProgress = nil;
       OnComplete: TGifComplete = nil
-    );
+    ): IMediaExportJob;
   end;
 
 implementation
@@ -59,6 +60,7 @@ var
   Ctx: PGifFrameContext;
 begin
   Ctx := PGifFrameContext(Opaque);
+  Ctx.Guard.Enter;
   Planes^ := Ctx.Plane;
   Result := nil;
 end;
@@ -70,7 +72,6 @@ begin
   Ctx := PGifFrameContext(Opaque);
   if (Ctx <> nil) and (Ctx.Guard <> nil) then
   begin
-    Ctx.Guard.Enter;
     try
       Move(Ctx.Plane^, Ctx.FrameBytes[0], Ctx.Width * Ctx.Height * 4);
       Ctx.FrameReady := True;
@@ -89,7 +90,8 @@ class function TGifMaker.BuildAndSaveGif(
   const ADestFolder: string;
   const ABaseName: string;
   const AFrames: TArray<TBitmap>;
-  AFps: Integer
+  AFps: Integer;
+  const Cancel: TFunc<Boolean>
 ): string;
 var
   Gif: TGIFImage;
@@ -106,7 +108,7 @@ begin
 
   OutFileName := Format('Animation_%s_%s.gif', [
     TPath.GetFileNameWithoutExtension(ABaseName),
-    FormatDateTime('yyyymmdd_hhnnss', Now)
+    FormatDateTime('yyyymmdd_hhnnss_zzz', Now) + '_' + Copy(TGUID.NewGuid.ToString, 2, 8)
   ]);
   OutPath := TPath.Combine(ADestFolder, OutFileName);
 
@@ -116,6 +118,7 @@ begin
 
     for I := 0 to High(AFrames) do
     begin
+      if Assigned(Cancel) and Cancel() then raise EAbort.Create('GIF export cancelled');
       Gif.Add(AFrames[I]);
       GCE := TGIFGraphicControlExtension.Create(Gif.Images[I]);
       GCE.Delay := DelayVal;
@@ -129,229 +132,152 @@ begin
     Gif.Images[0].Extensions.Add(LoopExt);
 
     Gif.OptimizeColorMap;
-    Gif.SaveToFile(OutPath);
+    if Assigned(Cancel) and Cancel() then raise EAbort.Create('GIF export cancelled');
+    var Temp := OutPath + '.partial';
+    try
+      Gif.SaveToFile(Temp);
+      if Assigned(Cancel) and Cancel() then raise EAbort.Create('GIF export cancelled');
+      if not MoveFileEx(PChar(Temp), PChar(OutPath), MOVEFILE_WRITE_THROUGH) then RaiseLastOSError;
+    finally System.SysUtils.DeleteFile(Temp); end;
     Result := OutPath;
   finally
     Gif.Free;
   end;
 end;
 
-class procedure TGifMaker.GenerateGifAsync(
+class function TGifMaker.GenerateGifAsync(
   AInstance: Plibvlc_instance_t;
-  const AFilePath: string;
-  const ADestFolder: string;
-  AStartMs: Int64;
-  ADurationMs: Int64;
-  AFps: Integer;
-  AWidth: Integer;
+  const AFilePath, ADestFolder: string;
+  AStartMs, ADurationMs: Int64;
+  AFps, AWidth: Integer;
   OnProgress: TGifProgress;
   OnComplete: TGifComplete
-);
+): IMediaExportJob;
 begin
-  if (AInstance = nil) or not TFile.Exists(AFilePath) then
-  begin
-    if Assigned(OnComplete) then
-      OnComplete('', False, 'Media file or LibVLC instance not available');
-    Exit;
-  end;
-
-  TThread.CreateAnonymousThread(
-    procedure
+  // Bounds are applied before multiplication/allocation, including API callers.
+  AFps := EnsureRange(AFps, 1, 15);
+  AWidth := (EnsureRange(AWidth, 160, 640) div 8) * 8;
+  ADurationMs := EnsureRange(ADurationMs, Int64(250), Int64(6000));
+  AStartMs := Max(Int64(0), AStartMs);
+  if MediaWorkSnapshot.Constrained then
+  begin AFps := Min(AFps, 6); AWidth := Min(AWidth, 320); end;
+  Result := StartMediaExport(AInstance,
+    procedure(const Job: IMediaExportJob)
     var
-      VlcLib: HMODULE;
       SetCallbacks: TSetCallbacks;
       SetFormat: TSetFormat;
       Media: Plibvlc_media_t;
       Player: Plibvlc_media_player_t;
       Context: TGifFrameContext;
-      Opt: UTF8String;
-      TotalMs, StepMs, TargetTime: Int64;
-      FrameCount, FrameW, FrameH, I: Integer;
       Frames: TArray<TBitmap>;
-      Bmp: TBitmap;
-      FinalGifPath: string;
-      Success: Boolean;
-      ErrStr: string;
-      VidW, VidH: Cardinal;
+      RawPixels: TBytes;
+      TotalMs, StepMs, TargetTime: Int64;
+      FrameCount, FrameW, FrameH: Integer;
+      FinalPath, ErrorText: string;
     begin
-      Success := False;
-      ErrStr := '';
-      FinalGifPath := '';
-      VlcLib := GetModuleHandle('libvlc.dll');
-      if VlcLib = 0 then
-      begin
-        if Assigned(OnComplete) then
-          TThread.Synchronize(nil, TThreadProcedure(procedure begin OnComplete('', False, 'libvlc.dll not loaded'); end));
-        Exit;
-      end;
-
-      @SetCallbacks := GetProcAddress(VlcLib, 'libvlc_video_set_callbacks');
-      @SetFormat := GetProcAddress(VlcLib, 'libvlc_video_set_format');
-      if not Assigned(SetCallbacks) or not Assigned(SetFormat) then
-      begin
-        if Assigned(OnComplete) then
-          TThread.Synchronize(nil, TThreadProcedure(procedure begin OnComplete('', False, 'Callback APIs unavailable'); end));
-        Exit;
-      end;
-
-      FrameCount := EnsureRange(Round((ADurationMs / 1000) * AFps), 4, 60);
-      StepMs := Max(50, ADurationMs div FrameCount);
-
-      Player := libvlc_media_player_new(AInstance);
-      if Player = nil then
-      begin
-        if Assigned(OnComplete) then
-          TThread.Synchronize(nil, TThreadProcedure(procedure begin OnComplete('', False, 'Failed to create player'); end));
-        Exit;
-      end;
-
+      Media := nil; Player := nil;
+      Context := Default(TGifFrameContext);
+      FinalPath := ''; ErrorText := '';
       try
-        Media := libvlc_media_new_path(AInstance, PAnsiChar(UTF8Encode(AFilePath)));
-        if Media = nil then
-        begin
-          if Assigned(OnComplete) then
-            TThread.Synchronize(nil, TThreadProcedure(procedure begin OnComplete('', False, 'Failed to open media'); end));
-          Exit;
-        end;
-
         try
-          Opt := ':no-audio'; libvlc_media_add_option(Media, PAnsiChar(Opt));
-          Opt := ':no-sub-autodetect-file'; libvlc_media_add_option(Media, PAnsiChar(Opt));
-          Opt := ':no-osd'; libvlc_media_add_option(Media, PAnsiChar(Opt));
-          Opt := ':no-spu'; libvlc_media_add_option(Media, PAnsiChar(Opt));
-          Opt := ':avcodec-hw=none'; libvlc_media_add_option(Media, PAnsiChar(Opt));
-
-          libvlc_media_player_set_media(Player, Media);
-
-          FrameW := AWidth;
-          FrameH := Round(AWidth * (9.0 / 16.0));
-
-          Context.Width := FrameW;
-          Context.Height := FrameH;
+          Job.CheckCancelled;
+          if not TFile.Exists(AFilePath) then raise EInOutError.Create('Media file not found');
+          @SetCallbacks := GetProcAddress(Job.ModuleHandle, 'libvlc_video_set_callbacks');
+          @SetFormat := GetProcAddress(Job.ModuleHandle, 'libvlc_video_set_format');
+          if not Assigned(SetCallbacks) or not Assigned(SetFormat) then
+            raise EInvalidOperation.Create('VLC video callback APIs are unavailable');
+          FrameCount := EnsureRange(Round((ADurationMs / 1000) * AFps), 4, 60);
+          StepMs := Max(Int64(50), ADurationMs div FrameCount);
+          // The output geometry stays equal to the callback buffer geometry.
+          // Source aspect metadata must never resize only the copying loop.
+          FrameW := AWidth; FrameH := (AWidth * 9) div 16;
+          Context.Width := FrameW; Context.Height := FrameH;
           Context.Guard := TCriticalSection.Create;
-          Context.ReadyEvent := TEvent.Create(nil, False, False, '');
-          Context.Plane := AllocMem(FrameW * FrameH * 4);
+          Context.ReadyEvent := TEvent.Create(nil, True, False, '');
+          SetLength(RawPixels, FrameW * FrameH * 4 + 64);
+          Context.Plane := Pointer((NativeUInt(@RawPixels[0]) + 31) and not NativeUInt(31));
           SetLength(Context.FrameBytes, FrameW * FrameH * 4);
-          Context.FrameReady := False;
-
-          try
-            SetCallbacks(Player, GifLock, GifUnlock, nil, @Context);
-            SetFormat(Player, 'RV32', FrameW, FrameH, FrameW * 4);
-
-            libvlc_media_player_play(Player);
-
-            // Wait up to 1 second for length
-            TotalMs := 0;
-            for I := 1 to 20 do
+          Player := libvlc_media_player_new(Job.Instance);
+          if Player = nil then raise EInvalidOperation.Create('Failed to create capture player');
+          Media := libvlc_media_new_path(Job.Instance, PAnsiChar(UTF8Encode(AFilePath)));
+          if Media = nil then raise EInvalidOperation.Create('Failed to open media');
+          for var Option in TArray<string>.Create(':no-audio', ':no-sub-autodetect-file',
+            ':no-osd', ':no-spu', ':avcodec-hw=none') do
+            libvlc_media_add_option(Media, PAnsiChar(UTF8Encode(Option)));
+          libvlc_media_player_set_media(Player, Media);
+          SetCallbacks(Player, GifLock, GifUnlock, nil, @Context);
+          SetFormat(Player, 'RV32', FrameW, FrameH, FrameW * 4);
+          if libvlc_media_player_play(Player) <> 0 then
+            raise EInvalidOperation.Create('The capture player could not start');
+          TotalMs := 0;
+          for var I := 1 to 20 do
+          begin
+            Job.CheckCancelled; Sleep(50);
+            if Assigned(libvlc_media_player_get_length) then TotalMs := libvlc_media_player_get_length(Player);
+            if TotalMs > 0 then Break;
+          end;
+          if TotalMs <= 0 then raise EInvalidOperation.Create('Video duration is unavailable');
+          SetLength(Frames, FrameCount);
+          for var I := 0 to FrameCount - 1 do
+          begin
+            Job.CheckCancelled;
+            Job.YieldForPlayback(Player);
+            TargetTime := Min(AStartMs + (I * StepMs), Max(Int64(0), TotalMs - 100));
+            Context.Guard.Enter;
+            try
+              Context.FrameReady := False;
+              Context.ReadyEvent.ResetEvent;
+            finally Context.Guard.Leave; end;
+            libvlc_media_player_set_time(Player, TargetTime);
+            var HaveFrame := Job.WaitFrame(Context.ReadyEvent, 800);
+            var Bitmap := TBitmap.Create;
+            Frames[I] := Bitmap;
+            Bitmap.PixelFormat := pf32bit;
+            Bitmap.SetSize(FrameW, FrameH);
+            if HaveFrame then
             begin
-              Sleep(50);
-              if Assigned(libvlc_media_player_get_length) then
-                TotalMs := libvlc_media_player_get_length(Player);
-              if TotalMs > 0 then Break;
-            end;
-            if TotalMs <= 0 then TotalMs := AStartMs + ADurationMs;
-
-            if Assigned(libvlc_video_get_size) then
-            begin
-              VidW := 0; VidH := 0;
-              if (libvlc_video_get_size(Player, 0, @VidW, @VidH) = 0) and (VidW > 0) and (VidH > 0) then
-                FrameH := Max(100, Round(AWidth * (VidH / VidW)));
-            end;
-
-            SetLength(Frames, FrameCount);
-            for I := 0 to FrameCount - 1 do
-            begin
-              TargetTime := AStartMs + (I * StepMs);
-              if TargetTime >= TotalMs then TargetTime := TotalMs - 100;
-              if TargetTime < 0 then TargetTime := 0;
-
               Context.Guard.Enter;
               try
-                Context.FrameReady := False;
-                Context.ReadyEvent.ResetEvent;
-              finally
-                Context.Guard.Leave;
-              end;
-
-              libvlc_media_player_set_time(Player, TargetTime);
-
-              if Context.ReadyEvent.WaitFor(800) = wrSignaled then
-              begin
-                Bmp := TBitmap.Create;
-                Bmp.PixelFormat := pf32bit;
-                Bmp.SetSize(FrameW, FrameH);
-
-                Context.Guard.Enter;
-                try
-                  for var Y := 0 to FrameH - 1 do
-                  begin
-                    var SrcRow := @Context.FrameBytes[Y * FrameW * 4];
-                    var DstRow := Bmp.ScanLine[Y];
-                    Move(SrcRow^, DstRow^, FrameW * 4);
-                  end;
-                finally
-                  Context.Guard.Leave;
-                end;
-
-                Frames[I] := Bmp;
-              end
-              else
-              begin
-                Bmp := TBitmap.Create;
-                Bmp.PixelFormat := pf32bit;
-                Bmp.SetSize(FrameW, FrameH);
-                Bmp.Canvas.Brush.Color := RGB(20, 20, 20);
-                Bmp.Canvas.FillRect(Rect(0, 0, FrameW, FrameH));
-                Frames[I] := Bmp;
-              end;
-
-              if Assigned(OnProgress) then
-              begin
-                var CurIdx := I + 1;
-                TThread.Synchronize(nil, TThreadProcedure(procedure begin OnProgress(CurIdx, FrameCount); end));
-              end;
-            end;
-
-            libvlc_media_player_stop(Player);
-
-            // Assemble into animated GIF
-            FinalGifPath := TGifMaker.BuildAndSaveGif(ADestFolder, AFilePath, Frames, AFps);
-            Success := (FinalGifPath <> '') and TFile.Exists(FinalGifPath);
-            if not Success then ErrStr := 'Failed to write animated GIF file';
-
-            for var F := 0 to High(Frames) do
-              Frames[F].Free;
-
-          finally
-            FreeMem(Context.Plane);
-            Context.ReadyEvent.Free;
-            Context.Guard.Free;
-          end;
-
-        finally
-          libvlc_media_release(Media);
-        end;
-
-      finally
-        libvlc_media_player_release(Player);
-      end;
-
-      if Assigned(OnComplete) then
-      begin
-        var ResPath := FinalGifPath;
-        var ResSuccess := Success;
-        var ResErr := ErrStr;
-        TThread.Synchronize(nil,
-          TThreadProcedure(
-            procedure
-            begin
-              OnComplete(ResPath, ResSuccess, ResErr);
+                for var Y := 0 to FrameH - 1 do
+                  Move(Context.FrameBytes[Y * FrameW * 4], Bitmap.ScanLine[Y]^, FrameW * 4);
+              finally Context.Guard.Leave; end;
             end
-          )
-        );
+            else
+            begin
+              Bitmap.Canvas.Brush.Color := RGB(20, 20, 20);
+              Bitmap.Canvas.FillRect(Rect(0, 0, FrameW, FrameH));
+            end;
+            if Assigned(OnProgress) then
+            begin
+              var Current := I + 1; var Total := FrameCount;
+              Job.Post(procedure begin OnProgress(Current, Total); end);
+            end;
+          end;
+          // Stop/release BEFORE the plane, guard and event can be destroyed.
+          libvlc_media_player_stop(Player);
+          libvlc_media_player_release(Player); Player := nil;
+          Job.CheckCancelled;
+          FinalPath := BuildAndSaveGif(ADestFolder, AFilePath, Frames, AFps,
+            function: Boolean begin Result := Job.Cancelled; end);
+          if FinalPath = '' then ErrorText := 'Failed to save animated GIF';
+        finally
+          if Player <> nil then
+          begin
+            libvlc_media_player_stop(Player);
+            libvlc_media_player_release(Player);
+          end;
+          if Media <> nil then libvlc_media_release(Media);
+          for var Bitmap in Frames do Bitmap.Free;
+          // RawPixels finalizes only after the native callbacks have stopped.
+          Context.ReadyEvent.Free; Context.Guard.Free;
+        end;
+      except
+        on E: EAbort do Exit;
+        on E: Exception do ErrorText := 'The GIF capture could not be completed.';
       end;
-    end
-  ).Start;
+      if Assigned(OnComplete) then
+        Job.Post(procedure begin OnComplete(FinalPath, (FinalPath <> '') and (ErrorText = ''), ErrorText); end);
+    end);
 end;
 
 end.

@@ -2,10 +2,10 @@
 
 interface
 
-uses SettingsStore, PlayerLanguage, PlaylistSource,
+uses PlayerChrome, FloatingIconLayer, SettingsStore, PlayerLanguage, PlaylistSource, UiTween, IPTVPlaybackCore, IPTVMediaJobs, IPTVRecordingRuntime, IPTVTaskScheduler, MediaExportJobs, PlaybackSession, PlatformMediaCatalog, VideoPlaybackPolicy, LocalMediaLibrary, IPTVTimeShift, IPTVMultiviewForm, RendererEventLease, MediaWorkCoordinator, SafeStartup, AudioDeviceService, AudioPolicy, PlaybackPerformance, IPTVFailover, IPTVLibraryDB, SeriesPlaybackPolicy, ProgrammeGuide, LibraryWatchService, NetworkLibraryDiscovery, SeriesSegmentDetection, AudioContinuity, SystemMediaControls, VideoDecoderCapabilities, VideoReverseFrames, IsolatedPlayerForm, PlatformMediaDownload, MediaToolClip, SeekPreviewModel, SeekPreviewManifest,
   Winapi.Windows, Winapi.Messages, Winapi.UxTheme, System.SysUtils, System.Classes, System.Types, System.Math,
   System.UITypes, System.Generics.Collections, Vcl.Graphics, Vcl.Controls, Vcl.Forms, Vcl.Dialogs, Vcl.ExtCtrls,
-  Vcl.StdCtrls, Vcl.ComCtrls, Vcl.Menus, Vcl.Themes, Vcl.FileCtrl,
+  Vcl.StdCtrls, Vcl.ComCtrls, Vcl.Menus, Vcl.Themes, Vcl.FileCtrl, Vcl.AppEvnts,
   Winapi.ShellAPI, Winapi.ActiveX, Winapi.GDIPAPI, Winapi.GDIPOBJ, LibVLC, Lut3D, D3D11ShaderRenderer, CurvedControls, TaskbarManager, SeekPreview, PlayerSettings, PlayerFlyout, AudioMeter, MediaImport, OpenSubtitlesDownloader, PlaybackResumeStore, WebRemoteServer, YtDlpResolver, VideoSaveProgress;
 
 const
@@ -14,20 +14,35 @@ const
   WM_USER_VIDEO_DBLCLICK   = WM_USER + 103;
   WM_USER_VIDEO_WHEEL      = WM_USER + 104;
   WM_USER_VIDEO_MOUSEMOVE  = WM_USER + 105;
+  DockSpeedRates: array[0..8] of Integer = (25, 50, 75, 100, 125, 150, 200, 300, 400);
 
 type
+  TIPTVPolicyReference = record
+    Scope, Category: string;
+  end;
   TStalkerPlaylistSource = record
     Portal, MAC, Command: string;
   end;
 
   TLoopMode = (lmOff, lmLoopAll, lmLoopOne);
+  TPlaybackTimeLabel = class(TLabel)
+  private
+    FLiveText: string;
+    FLiveActive: Boolean;
+  protected
+    procedure Paint; override;
+  public
+    procedure SetLive(const Status: string; Active: Boolean);
+    function RequiredWidth: Integer;
+  end;
+
   TPlayerDockPanel = class(TPanel)
   protected
     procedure CreateParams(var Params: TCreateParams); override;
   end;
   TShaderFilter = (sfInvert, sfSharpen, sfEdgeDetect, sfFilmGrain, sfDenoise, sfSepia, sfPosterize, sfAnaglyph);
 
-  TFrmMain = class(TForm)
+  TFrmMain = class(TPlayerWindow)
     MainMenu1: TMainMenu;
     mnuMedia: TMenuItem;
     mnuOpenFile: TMenuItem;
@@ -500,6 +515,14 @@ type
     procedure lstPlaylistDblClick(Sender: TObject);
     procedure btnAddMediaClick(Sender: TObject);
     procedure btnRemoveMediaClick(Sender: TObject);
+    procedure RemovePlaylistIndex(Idx: Integer);
+    procedure DropOtherOnlineEntries(const Keep: TStrings);
+    procedure SendPendingSeek;
+    function SeekLanded(CurTime: Int64): Boolean;
+    procedure MovePlaylistItem(Idx, Delta: Integer);
+    procedure lstPlaylistMouseUp(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+    procedure lstPlaylistKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+    procedure PlaylistMenuClick(Sender: TObject);
     procedure btnClearPlaylistClick(Sender: TObject);
     procedure btnLoopModeClick(Sender: TObject);
     procedure btnShuffleClick(Sender: TObject);
@@ -514,28 +537,180 @@ type
     FEngineOptionsKey: string;
     FMediaPlayer: Plibvlc_media_player_t;
     FCurrentMedia: Plibvlc_media_t;
+    FMediaExportJob: IMediaExportJob;
+    FExportDeferredNotice:Boolean;
+    FIPTVInitTask, FIPTVStateTask: IIPTVCancelToken;
+    FIPTVAfterInit: TProc;
+    FIPTVStateReady, FIPTVStateWriteWarning, FIPTVTrackSavePending: Boolean;
+    FIPTVTrackAudio, FIPTVTrackSubtitle: Integer;
+    FIPTVSubtitlesDisabled: Boolean;
+    FIPTVCachedRemaining: Int64;
+    FSeekSerial: Cardinal;
     FCurrentFile: string;
-    FPrimarySubtitlePath: string;
+    FPrimarySubtitlePath, FSecondarySubtitlePath: string;
+    FPrimarySubOffset, FSecondarySubOffset: Int64;
     FGeneratedSubtitles: TStringList;
     FLoadingCombinedSubtitles: Boolean;
     FPlaylistPaths: TStringList;
     FPlatformCacheFiles: TStringList;
     FPlatformRequest: Cardinal;
+    FPlaybackSession: TPlaybackSession;
+    FPremiumAlive: TFunc<Boolean>;
+    FPremiumClose: TProc;
+    FPlatformMedia, FPreparedPlatformMedia: TPlatformResolvedMedia;
+    FPreparedPlatformValid, FPlatformRenewing, FPlatformRenewUsed: Boolean;
+    FPlatformLastMS: Int64; // last played position of the online video (renewal resume)
+    FAudioDevices: IAudioDeviceMonitor;
+    FAudioRoute: TAudioRouteState;
+    FAudioRouteAt: UInt64;
+    FActiveAudioProfile: TAudioDeviceProfile;
+    FAudioGlobalSettings: TPlayerSettings;
+    FAudioProfileActive, FAudioGlobalReady, FAudioPCMOverride: Boolean;
+    FSeriesSkip: TSeriesSkipRule;
+    FSeriesSkipKey: string;
+    FAutomaticSegmentTask, FAutomaticSegmentLoad: IIPTVCancelToken;
+    FPCMContinuity: IPCMContinuity;
+    FPCMDeferredOpen, FClosureDeferredAction: TProc;
+    FTimeShiftDeferredOpen:TProc;
+    FTimeShiftDeferredRequest:Cardinal;
+    FClosureDeferredRequest: Cardinal;
+    FClosureDeferredAt: UInt64;
+    FPCMSource, FPCMLastSource: string;
+    FPCMQueuedIndex: Integer;
+    FPCMTransitions: Cardinal;
+    FPCMStateAt: UInt64;
+    FSystemMedia: ISystemMediaControls;
+    FSystemMediaAt: UInt64;
+    FDecoderProbeTask: IIPTVCancelToken;
+    FDecoderProbe: IDecoderCapabilityProbe;
+    FReverseFrameJob: IReverseFrameJob;
+    FReverseFrameRequest: Cardinal;
+    FDecodedFrameUS: Int64;
+    FDecodedFrameImage: TImage;
+    FDecodedFramePanel: TPanel;
+    FDecodedFrameHiddenVideo: TArray<HWND>;
+    FIsolatedPlayer: TFrmIsolatedPlayer;
+    FPlaybackRuntimeTask: IIPTVCancelToken;
+    FPlaybackRuntimePending, FPlaybackStartupReady, FInitialPlaybackScheduled: Boolean;
+    FPlaybackRuntimeGeneration: Cardinal;
+    FPlaybackDeferredOpen: TProc;
+    FClosureRuntimeTask: IIPTVCancelToken;
+    FClosureRuntimeBusy: Boolean;
+    FClosureRuntimeGeneration: Cardinal;
+    FClosureDownload: IPlatformDownloadJob;
+    FClosureDownloadLastStatus: string;
+    FClosureDownloadLastTick: UInt64;
+    FAudioRouteNotice, FAudioNativeEndpoints: Boolean;
+    FAudioLastDefault: string;
+    FAudioProfileDelay: Int64;
+    FAudioProfilePending, FAudioDelayPending: Boolean;
+    FPerformance: TPlaybackPerformanceState;
+    FPerformanceSource: string;
+    FPerformanceAt, FOptionalSuspendUntil: UInt64;
+    // Frozen-picture watchdog: audio/time keep running while no new video
+    // picture is displayed (seen on long network VOD after a stream glitch).
+    FStallDisplayed: Int64; FStallMediaMS: Int64; FStallSeconds: Integer;
+    FStallArmed: Boolean; FStallFixedAt: UInt64;
+    FSeekWarmSource: string; FSeekWarmAt: UInt64;
+    FPlatformPolicy: TPlatformPlaybackPolicy;
+    FPlatformOverride: TPlatformPolicyOverride;
+    FPlatformRecoveryBudget: TPlatformRecoveryBudget;
+    FPlatformPlaylistURL: string;
+    FPlatformPlaylistNext: Integer;
+    FPlatformRestoreMS: Int64;
+    FPlatformRestoreURL: string;
+    FPlatformRestorePause: Boolean;
+    FPremiumStateAt, FPremiumRemoteAt: UInt64;
+    FLocalPlaybackKey: string;
+    FDeferredPause, FCloseAfterPremiumJobs: Boolean;
+    FLocalLibraryTask, FLocalScanTask, FLocalLookupTask, FLocalNextTask, FSubtitleMergeTask, FLutLoadTask: IIPTVCancelToken;
+    FLocalBrowseGeneration: Cardinal;
+    FLibraryWatch: ILibraryWatchService;
+    FWatchRestoreTask, FNetworkDiscoveryTask: IIPTVCancelToken;
+    FWatchPending: TStringList;
+    FWatchGeneration, FLocalScanGeneration: Cardinal;
+    FWatchPollAt: UInt64;
+    FLocalScanBusy: Boolean;
+    FWatchLastStatus: string;
+    FLocalNextPending: Boolean;
+    FLocalNextGeneration: Cardinal;
+    FEffectsSDRConfirmed: Boolean;
+    FDecoderFallback: TDecoderFallbackState;
+    FDecoderOverride: string;
+    FDecoderRetryOpening: Boolean;
+
     FNativeVideoGeometry: Boolean;
     FOnlineVideoURL, FOnlineVideoAgent, FOnlineVideoTitle: string;
     FOnlineVideoSaveProgress: TVideoSaveProgress;
     FCloseAfterOnlineSave: Boolean;
     FPlaylistOptions: TObjectDictionary<string, TStringList>;
+    FIPTVResumeKey, FStalkerResumeKey, FActiveIPTVPolicyKey: string;
+    FIPTVResumeKeys: TDictionary<string, string>;
+    FIPTVPlaybackURLs: TDictionary<string,string>;
+    FIPTVPlaybackOptions: TDictionary<string,TArray<string>>;
+    FIPTVPolicyCheckAt: UInt64;
+    FIPTVRecovery: TPlaybackRecovery;
+    FIPTVFailover: TIPTVFailoverSession;
+    FIPTVTrackedEntry: TLibraryEntry;
+    FIPTVTrackedPolicyKey, FIPTVExpectedAutoItem: string;
+    FIPTVTrackingDispatch, FIPTVFailoverStopping, FIPTVFailoverPending: Boolean;
+    FIPTVFailoverTask: IIPTVCancelToken;
+    FIPTVFailoverSerial: Cardinal;
+    FIPTVConnection: IIPTVConnectionLease;
+    FTimeShiftSession, FTimeShiftDraining: IIPTVTimeShiftSession;
+    FTimeShiftPlayback: ITimeShiftPlayback;
+    FTimeShiftWaiting, FTimeShiftExpired: Boolean;
+    FMultiviewWindow: TFrmIPTVMultiview;
+    FAudioIPTVConnection,FVideoIPTVConnection:IIPTVConnectionLease;
+    FIPTVRecoveryActive: Boolean;
+    FIPTVRecoverySampleAt: UInt64;
+    FIPTVLastDiagnostic: string;
+    FIPTVUserProfile: string;
+    FIPTVRecordingJobs:IIPTVRecordingJobs;
+    FIPTVRecorder:TIPTVRecordingRuntime;
+    FIPTVRecordingResolve:IIPTVCancelToken;
+    FRecordingSeriesTask:IIPTVCancelToken;
+    FRecordingSeriesAt:UInt64;
+    FRecordingSeriesCursor:Integer;
+    FRecordingSeriesPending:Boolean;
+    FRecordingPulseID,FRecordingPulsePortal,FRecordingPulseMAC:string;
+    FRecordingPulseCurrent:TFunc<Boolean>;
+    FRecordingPulseClose:TProc;
+    FIPTVTracksApplied,FIPTVNextPending:Boolean;
+    FIPTVNextLookupGeneration:Integer;
+    FIPTVAutoplayPortalPending:Boolean;
+    FIPTVFiniteMedia: TDictionary<string,Boolean>;
+    FActiveIPTVPolicy: TIPTVPolicyReference;
+    FIPTVPolicyRefs: TDictionary<string,TIPTVPolicyReference>;
     FStalkerSources: TDictionary<string, TStalkerPlaylistSource>;
     FStalkerRequest: IPlaylistRequest;
     FStalkerTimer: TTimer;
+    FStalkerLinkStartedAt: UInt64;
     FStalkerPlaylistKey: string;
     FStalkerRequestGeneration: Cardinal;
-    FStalkerRetryUsed: Boolean;
+    FStalkerRetryUsed, FStalkerPreviewStart: Boolean;
     FStalkerPlaybackGeneration: Cardinal;
+    FStalkerPulseCurrent:TFunc<Boolean>;
+    FStalkerPulseClose:TProc;
     FCurrentPlaylistIndex: Integer;
     FUpdatingTrackBar: Boolean;
     FIsFullscreen: Boolean;
+    FTrayIcon: TTrayIcon;
+    FTrayMenu: TPopupMenu;
+    FFloatingTitleVisible: Boolean;
+    FFloatingHover: TTimer;
+    FFloatingOverlay: TFloatingIconLayer;
+    FFloatingTimeline: TModernCardPanel;
+    FFloatingBar: TPlayerFlyout;
+    FFloatingWindowColor: TColor;
+    FFloatingSeek: TModernSeekBar;
+    FFloatingTime: TLabel;
+    FFloatingPlayback, FFloatingWasTopmost, FFloatingMenu, FFloatingDock,
+      FFloatingPlaylist: Boolean;
+    FFloatingBounds: TRect;
+    FFloatingState: TWindowState;
+    FFloatingMinWidth, FFloatingMinHeight: Integer;
+    FFloatingMenuItem: TMenuItem;
     FLoopMode: TLoopMode;
     FOldWindowState: TWindowState;
     FOldBounds: TRect;
@@ -547,17 +722,24 @@ type
     FClosing: Boolean;
     FQuitAtEnd: Boolean;
     FPendingResume: Int64;
+    FInitialSeekMS: Int64;
+    FInitialSubtitlePath: string;
+    FCmdPlaylistImports: TStringList;
     FPendingVolume: Integer;
     FPendingSeek: Int64;
-    FSeekRequestedAt, FSeekSentAt: UInt64;
+    FSeekHLSRetryUsed: Boolean;
+    FSeekHLSLastTime: Int64;
+    FSeekRequestedAt, FSeekSentAt, FSeekLastSendAt: UInt64;
+    FSeekSentTarget: Int64;
+    FSeekDeferred: Boolean;
+    FPlaylistMenu: TPopupMenu;
     FPlaybackStarted, FPlaybackFailed: Boolean;
     FOpeningSkipped, FEndingSkipped: Boolean;
     FWasPlaylistVisible: Boolean;
     FWasBottomVisible: Boolean;
     FPlaylistTimer: TTimer;
     FPlaylistAnimating, FPlaylistTarget: Boolean;
-    FPlaylistStartWidth: Integer;
-    FPlaylistStartTick: UInt64;
+    FPlaylistMotion: TUiTween;
     FPanScanZoom: Single;
     FPanScanX: Integer;
     FPanScanY: Integer;
@@ -582,7 +764,10 @@ type
     FDockDragStart, FDockWindowStart: TPoint;
     modernSeekBar: TModernSeekBar;
     modernVolumeSlider: TModernVolumeSlider;
-    lblTimeDisplay: TLabel;
+    lblTimeDisplay: TPlaybackTimeLabel;
+    FTimeLabelW: Integer;
+    FStoppedLengthMS: Int64;
+    FStoppedFile: string;
     lblVolPctDisplay: TLabel;
 
     btnPlay: TModernVectorButton;
@@ -597,12 +782,29 @@ type
     btnPlaylistToggle: TModernVectorButton;
     btnFullscreen: TModernVectorButton;
 
-    FPreviewWindow, FDockWindow: TPlayerFlyout;
+    FPreviewWindow, FDockWindow, FSpeedFlyout: TPlayerFlyout;
+    FSpeedEvents: TApplicationEvents;
+    FSpeedSlider: TPlayerSlider;
     cardSeekPreview: TModernCardPanel;
     imgSeekPreview: TImage;
     lblSeekPreviewTime: TLabel;
     FSeekDecoder: TSeekPreview;
+    FSeekHoverActive, FSeekPictureCapable, FSeekLocalVideo: Boolean;
+    FSeekHoverTarget: Int64;
+    FSeekWarmFile: string; FSeekWarmNext: UInt64;
+    FNoVideoSince: UInt64;
+    FSeekRevealDue: UInt64;
+    FSeekRevealTimer: TTimer;
+    FSeekHoverPoint: TPoint;
+    FSeekHoverTicket: UInt64;
+    FManualSeekTrack: TSeekPreviewTrack;
+    FManualSeekTrackSource: string;
     FLastPlayPauseTick: UInt64;
+    // Network VOD resume: a stream paused for long (or dropped by the server)
+    // is reopened through its source and continued from the last position.
+    FPausedAtTick: UInt64;
+    FNetLastPosMS, FNetResumeMS, FNetReopenAtMS: Int64;
+    FNetResumeKey: string;
     tmrFullscreenHide: TTimer;
     FFullscreenMouseTimer: TTimer;
     FShowRemainingTime: Boolean;
@@ -615,6 +817,12 @@ type
     FAudioRecordPath: string;
     FAudioRecording: Boolean;
     FRendererDiscoverer: Plibvlc_renderer_discoverer_t;
+    FRendererAlive: TFunc<Boolean>;
+    FRendererClose: TProc;
+    FRendererBudget: IRendererEventBudget;
+    FRendererIDs: TList<NativeInt>;
+    FRendererNextID: NativeInt;
+    FRendererAddedAttached, FRendererDeletedAttached: Boolean;
     FRendererItems: TList<Plibvlc_renderer_item_t>;
     FRendererNames: TStringList;
     FActiveRendererIndex: Integer;
@@ -623,9 +831,10 @@ type
     FVideoRecorderInstance: Plibvlc_instance_t;
     FVideoExportTimer: TTimer;
     FVideoExporting: Boolean;
-    FClipExportProcess: THandle;
+    FClipExportJob: IPreciseMediaClip;
+    FClipExportProgress: Integer;
     FLocalRecordingFile: string;
-    FLocalRecordingStart: Int64;
+    FLocalRecordingStart, FLocalRecordingEnd: Int64;
     FVideoRecordPath: string;
     FVideoRecording: Boolean;
     FWebRemote: TWebRemoteServer;
@@ -691,16 +900,41 @@ type
     FOldRootWndProc: TWndMethod;
     FSuppressTransientOSD: Boolean;
     FInteractiveSizing: Boolean;
+    FResizeHit: Integer;
+    FResizeStart: TPoint;
+    FResizeBounds: TRect;
     FPreferencesOpenStarted: Int64;
-    FPreferencesOpenProbe: TTimer;
+    FPreferencesOpenProbe, FPreferencesWarmTimer: TTimer;
     FPreferencesDirty:Boolean;
+    FPlayNextImport: Boolean;
     FPreferencesStamp:string;
     FSeekGestureActive: Boolean;
     FSeekGestureStart: Int64;
     FClickWasPlaying, FClickWasFullscreen: Boolean;
+    procedure SeekRevealTick(Sender: TObject);
+    function PlaylistMediaPath(const Key:string):string;
+    function IPTVPolicyAllowed(const Key:string):Boolean;
+    function PrepareIPTVPlayback(const PolicyKey,ItemKey:string;NetworkStream:Boolean):Boolean;
+    function PollIPTVRecovery(State:libvlc_state_t):Boolean;
+    function TryAutomaticIPTVFailover:Boolean;
+    procedure BeginStalkerPulse;
+    procedure EndStalkerPulse;
+    procedure PulseStalkerSession(State:libvlc_state_t);
+    function StartIPTVNextEpisode:Boolean;
+    procedure RestoreIPTVTrackPreferences;
+    procedure EnsureIPTVRecordingJobs;
+    procedure PollIPTVRecordingJobs;
+    procedure RefreshIPTVSeriesGuide;
+    procedure CancelBackgroundRecording(const ID:string);
+    procedure BeginRecordingStalkerPulse(const ID,Portal,MAC:string);
+    procedure EndRecordingStalkerPulse;
+    procedure PulseRecordingStalkerSession;
+    procedure RestartCurrentMedia;
+    procedure RegisterIPTVPolicy(const Key,Scope,Category:string);
     procedure ProcessMediaImports;
     procedure PlaylistTick(Sender: TObject);
     procedure SetPlaylistVisible(Visible, Animate: Boolean);
+    procedure LayoutPlaylistMotion;
     procedure OnClickPauseTimer(Sender: TObject);
     procedure ExecuteVideoDoubleAction(Sender: TObject);
     procedure VisualizerTick(Sender: TObject);
@@ -717,6 +951,7 @@ type
     procedure WatchFullscreenMouse(Sender: TObject);
     procedure TriggerFullscreenControls;
     procedure OnTimeDisplayClick(Sender: TObject);
+    procedure UpdatePlaybackTimeDisplay(CurrentTime, Duration: Int64);
     procedure LoadSplashScreen;
     procedure PaintVideoSplashScreen(DC: HDC; const ClientRect: TRect);
     procedure VideoDropWndProc(var Msg: TMessage);
@@ -731,6 +966,7 @@ type
     procedure OnLiveTVMenu(Sender: TObject);
     procedure OnLiveTVSource(Sender: TObject);
     procedure RepositionModernControls;
+    function StoppedLocalLength: Int64;
     procedure OnModernSeek(Sender: TObject; NewPosition: Single);
     procedure OnSeekBarHover(Sender: TObject; Pos: Single; ScreenPt: TPoint);
     procedure OnSeekBarLeave(Sender: TObject);
@@ -739,6 +975,20 @@ type
     procedure mnuOpenVltSkinClick(Sender: TObject);
     procedure OnModernMuteClick(Sender: TObject);
     procedure OnModernSpeedClick(Sender: TObject);
+    procedure SelectDockSpeed(Sender: TObject);
+    procedure CommitDockSpeed(Sender: TObject; Button: TMouseButton;
+      Shift: TShiftState; X, Y: Integer);
+    procedure SpeedFlyoutMessage(var Msg: TMsg; var Handled: Boolean);
+    procedure ApplyPlaybackRate(Rate: Single);
+    function HideToTrayOnClose: Boolean;
+    procedure RestoreFromTray(Sender: TObject);
+    procedure TrayMouseUp(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+    procedure UpdateFloatingControls(Sender: TObject);
+    procedure ApplySeekPreviewTheme;
+    procedure CloseFloatingPlayback(Sender: TObject);
+    procedure ToggleFloatingPlayback(Sender: TObject);
+    procedure OpenCommandPalette;
+    procedure OpenCommandPaletteClick(Sender: TObject);
     procedure OnModernPlaylistToggle(Sender: TObject);
     procedure OnModernRepeatClick(Sender: TObject);
     procedure OnTitleMinClick(Sender: TObject);
@@ -765,13 +1015,19 @@ type
     procedure UpdatePanScan;
     procedure ToggleBossKey;
     procedure OnAudioTrackSelect(Sender: TObject);
+    procedure ApplyAudioTrackChoice(TrackID:Integer;const Caption:string);
+    procedure ApplyAudioChannelChoice(Channel:Integer;const Caption:string);
     procedure OnSubtitleTrackSelect(Sender: TObject);
     procedure OnThemeSelect(Sender: TObject);
     procedure PopulateThemesMenu(AMenu: TMenuItem);
     procedure ApplyAspectRatio(const ARatio: string);
-    procedure PlayMediaAtIndex(AIndex: Integer; AOptions: TStrings = nil);
+    procedure PlayMediaAtIndex(AIndex: Integer; AOptions: TStrings = nil; const ResumeKey: string = ''; StalkerPreviewStart: Boolean = False);
     procedure PollStalkerPlayback(Sender: TObject);
     function RetryStalkerPlayback: Boolean;
+    function CurrentNetworkVOD: Boolean;
+    function ReopenNetworkAt(PositionMS: Int64): Boolean;
+    procedure RunWithIPTV(const Action: TProc);
+    procedure LoadIPTVPlaybackState;
     procedure SavePlaybackPosition;
     function FormatTime(AMilliseconds: Int64): string;
     procedure AddRecentMedia(const APath: string);
@@ -826,7 +1082,7 @@ type
     procedure ToggleWebRemoteServer(APort: Word = 8080);
     property WebRemote: TWebRemoteServer read FWebRemote;
     function EnsureGPUShaderPipeline: Boolean;
-    procedure DisableGPUShaderPipeline;
+    procedure DisableGPUShaderPipeline(ForceResume: Boolean = False);
     procedure ToggleGPUShader(AFlag: TGPUShaderFlag);
     procedure LoadCustomHLSLShader(const APath: string);
     property GPUShader: TD3D11ShaderRenderer read FGPUShader;
@@ -850,9 +1106,112 @@ type
     procedure WMGetMinMaxInfo(var Msg:TWMGetMinMaxInfo); message WM_GETMINMAXINFO;
     procedure MeasurePreferencesOpen(Sender: TObject);
     procedure WarmPreferences(Sender:TObject);
+    procedure ShowIPTVWindow;
+    procedure OnIPTVLibraryTools(Sender: TObject);
+    procedure OnIPTVLibraryToolAction(Sender: TObject);
+    function EnforceIPTVPolicy: Boolean;
     procedure ShowOSD(const AText: string);
     function SeekPreviewStatus:string;
+    function CurrentSeekPreviewIdentity: string;
+    function BuildSeekPreviewRequest(TargetMS, DurationMS: Int64): TSeekPreviewRequest;
+    procedure ArrangeSeekPreview;
+    procedure SeekPreviewChanged(Sender: TObject);
+    procedure ConfigureSeekPreview;
     procedure QueueMediaFiles(const Sources: TStrings);
+    procedure InitializePremiumCore;
+    procedure ClosePremiumCore;
+    procedure PremiumCommandClick(Sender: TObject);
+    procedure ConfigurePremiumQuality;
+    function TryLighterPlatformPlayback: Boolean;
+    procedure ApplySafeSessionPreferences;
+    procedure InitializeAudioRouting;
+    function AudioDeviceChoices: TArray<TAudioDeviceInfo>;
+    procedure SelectAudioDevice(const DeviceID, Caption: string);
+    procedure PollAudioRouting(State: libvlc_state_t);
+    procedure SaveCurrentAudioProfile;
+    procedure PollPlaybackPerformance(State: libvlc_state_t);
+    procedure CheckVideoStall(const Sample: TPlaybackPerformanceSample; Tick: UInt64);
+    procedure ConfigureNativeHDR;
+    procedure ConfigureSeriesSkip;
+    procedure AnalyzeEpisodeMarkers;
+    procedure LoadAutomaticEpisodeMarkers(const Path:string;Request:Cardinal);
+    procedure WMAppCommand(var Msg:TMessage); message WM_APPCOMMAND;
+    procedure RestoreRecoverySession;
+    procedure ShowStorageMode;
+    procedure SelectPlatformFormat;
+    procedure BrowsePlatformPlaylist(NextPage: Boolean);
+    procedure SelectPlatformChapter;
+    procedure SelectPlatformCaption;
+    procedure PlayResolvedPlatform(const Media: TPlatformResolvedMedia);
+    function TryRenewPlatform: Boolean;
+    procedure PremiumPlaybackTick(State: libvlc_state_t);
+    procedure SavePremiumPlaybackState;
+    function CurrentPlatformPolicy(const SourceURL: string = ''): TPlatformPlaybackPolicy;
+    function CurrentVideoInfo: TVideoPlaybackInfo;
+    function PermitVideoEffects: Boolean;
+    function TryDecoderFallback: Boolean;
+    procedure BrowseLocalLibrary(Filter: TLocalLibraryFilter = lfAll;
+      const Query: string = ''; Offset: Integer = 0);
+    procedure ScanLocalLibrary;
+    procedure IndexLocalFolder(const Folder:string;Quiet:Boolean=False);
+    procedure InitializeClosurePlayback;
+    procedure CloseClosurePlayback;
+    function DeferUntilPCMStops(const Action:TProc):Boolean;
+    function LeavePCMForAction(const Action:TProc):Boolean;
+    procedure ResumeOrdinaryFromPCM(PositionMS:Int64;Paused:Boolean);
+    procedure ConfigurePCMContinuity;
+    function NextPCMPlaylistIndex:Integer;
+    procedure SavePCMPlaybackState;
+    function PollPCMContinuity:Boolean;
+    procedure ClearDecodedFrame(SeekNative:Boolean);
+    procedure StepDecodedFrame(Forward:Boolean);
+    procedure ProbeCurrentDecoder;
+    procedure PollClosurePlayback;
+    procedure PollSystemMediaControls;
+    procedure ShowSystemMediaStatus;
+    procedure OpenIsolatedPlayback;
+    procedure BeginPlaybackRuntimeInitialization;
+    procedure QueueInitialPlayback;
+    procedure InitClosureOnline;
+    procedure CloseClosureOnline;
+    procedure PollClosureOnline;
+    procedure SaveCurrentPlatformCopy;
+    procedure CancelPlatformCopy;
+    procedure ManageOptionalRuntimes;
+    procedure ImportOptionalRuntime(Kind:Integer);
+    procedure SelectOptionalRuntime(Kind:Integer);
+    procedure QueueOptionalRuntimeAction(Kind,Action:Integer;const Folder,Hash,Slot:string);
+    procedure InitializeClosureCore;
+    procedure CloseClosureCore;
+    procedure PollClosureCore;
+    procedure RestoreLibraryMonitoring;
+    procedure ConfigureLibraryMonitoring;
+    procedure ShowIPTVDVRService;
+    procedure DiscoverNetworkLibrary;
+    procedure RefreshLocalLibrary;
+    procedure IndexNetworkFolder;
+    procedure ManageSmartPlaylists;
+    procedure EditSmartPlaylist(const Existing:TLocalSmartRule);
+    procedure BrowseSmartPlaylist(const Rule:TLocalSmartRule;Offset:Integer=0);
+    procedure LookupCurrentMedia;
+    procedure ConfigureMediaServices;
+    procedure ToggleLocalFavorite;
+    procedure ChooseMatchingAudio;
+    function QueueLocalNextEpisode: Boolean;
+    procedure CreateLighterCopy;
+    procedure ConfigureDualSubtitleOffsets;
+    procedure ShowPremiumDiagnostics;
+    procedure UpdatePremiumRemote;
+    procedure ShowRemotePairing;
+    procedure StartLocalTimeShift(ForceHLS:Boolean=False);
+    procedure SeekLocalTimeShift(DelayMS:Int64;Relative:Boolean);
+    procedure StopLocalTimeShift;
+    function PollLocalTimeShift:Boolean;
+    procedure ShowLocalTimeShiftStatus;
+    function TimeShiftDelayMS:Int64;
+    function PrepareIPTVArchiveProbe(const Scope,Category:string):IIPTVConnectionLease;
+    procedure OpenIPTVMultiview(Index:Integer;const Scope,ItemKey,Category,URL,Title,Portal,MAC:string;
+      const Options:TArray<string>);
     procedure ReloadPlayerPreferences;
     procedure ApplyAudioEffects;
     function EnsurePlaybackEngine: Boolean;
@@ -863,9 +1222,24 @@ type
     procedure SeekTo(TimeMs: Int64);
     procedure PlayFile(const AFilePath: string; AOptions: TStrings = nil;
       const SourceURL: string = ''; NativeGeometry: Boolean = False;
-      const MediaName: string = '');
-    procedure WatchPlaylistStream(const URL, MediaName: string; Options: TStrings);
-    procedure WatchStalkerChannel(const Portal, MAC, Command, MediaName: string);
+      const MediaName: string = ''; const IPTVResumeKey: string = '';
+      const IPTVPolicyKey: string = '');
+    procedure TrackIndexedIPTVPlayback(const Entry:TLibraryEntry);
+    procedure WatchPlaylistStream(const URL, MediaName: string; Options: TStrings; const ResumeKey: string = ''; const PolicyScope: string = ''; const PolicyCategory: string = ''; FiniteMedia: Boolean = False);
+    procedure WatchStalkerChannel(const Portal, MAC, Command, MediaName: string; const ResumeKey: string = ''; PreviewStart: Boolean = False; const PolicyScope: string = ''; const PolicyCategory: string = '');
+    procedure WatchStalkerSeason(const Portal, MAC, Command, Title, SeasonKey: string;
+      const Episodes: TArray<string>; Selected: Integer; const PolicyScope: string = ''; const PolicyCategory: string = '');
+    function IPTVRemainingTime(const ResumeKey: string): Int64;
+    procedure ShowIPTVPlaybackDiagnostics;
+    procedure AddIPTVBookmark;
+    procedure ShowIPTVBookmarks;
+    procedure SaveIPTVTrackPreferences;
+    procedure AddIPTVRecording(const Plan:TRecordingPlan);
+    procedure ConfigureIPTVRecording(const Plan:TRecordingPlan;const Entry:TLibraryEntry;
+      const ChannelID,ProgrammeTitle:string;const Programmes:TArray<TProgramme>);
+    procedure ShowEPGRecordingRules;
+    procedure ShowIPTVRecordingJobs;
+    procedure ShowRecurringRecordingRules;
     procedure ApplyInterfaceCustomization;
     procedure ResetInterfaceDefaults;
     function GetMenuBarVisible: Boolean;
@@ -876,12 +1250,17 @@ type
     property IsBorderless: Boolean read FIsBorderless write SetIsBorderless;
     property MenuBarVisible: Boolean read GetMenuBarVisible write SetMenuBarVisible;
     property TitleBarVisible: Boolean read GetTitleBarVisible write SetTitleBarVisible;
+    procedure ShowUpdatePreferences;
+    procedure ShowPreferences(CheckUpdates: Boolean);
+    function PlaybackPositionMS:Int64;
+    function PlaybackDurationMS:Int64;
     property MediaPlayer: Plibvlc_media_player_t read FMediaPlayer;
     property CurrentMedia: Plibvlc_media_t read FCurrentMedia;
     property CurrentFile: string read FCurrentFile;
     property FullscreenDock: TPlayerFlyout read FDockWindow;
     property SeekPreviewImage: TImage read imgSeekPreview;
     property AudioSignalLevel: Single read FSignalLevel;
+    function AudioEffectsPermitted: Boolean;
     property PlaybackFailed: Boolean read FPlaybackFailed;
   end;
 
@@ -891,9 +1270,142 @@ var
 implementation
 
 uses
-  EffectsForm, MediaInfoForm, JumpTimeForm, PreferencesForm, BookmarksForm, OpenMediaForm, ConvertForm, IPTVForm, MessagesForm, CustomizeForm, AboutForm, System.IniFiles, System.StrUtils, PlayerDialogs, VideoInput, PlayerMenu, Vcl.Clipbrd, Vcl.Imaging.pngimage, Winapi.Dwmapi, WatermarkOSD, InstanceBroker, DualSubtitles, System.IOUtils, ThumbnailSheet, GifMaker, RuntimeComponents, PlayerPaths, OnlineVideoSave, System.Net.URLClient, System.Hash, Winapi.CommCtrl;
+  EffectsForm, MediaInfoForm, JumpTimeForm, PreferencesForm, BookmarksForm, OpenMediaForm, ConvertForm, IPTVForm, MessagesForm, CustomizeForm, AboutForm, System.IniFiles, System.StrUtils, PlayerDialogs, VideoInput, PlayerMenu, CommandPalette, Vcl.Clipbrd, Vcl.Imaging.pngimage, Winapi.Dwmapi, WatermarkOSD, InstanceBroker, DualSubtitles, System.IOUtils, ThumbnailSheet, GifMaker, RuntimeComponents, PlayerPaths, OnlineVideoSave, System.Net.URLClient, System.Hash, Winapi.CommCtrl, IPTVChannelPolicy, IPTVLibraryServices, IPTVLibraryRuntime, System.DateUtils, System.NetEncoding, IPTVUserStateQueue, IPTVCatalogSupport, IPTVSubsystem, MediaIdentity, MediaServiceSettings, IPTVMetadata, GeneratedMediaFile, System.JSON, IPTVEPGStore, IPTVBackgroundRecording, MediaToolRuntime, MediaToolProbe, PlatformRuntimeCatalog, PlaybackRuntimeCatalog, IPTVMuxProducer, IPTVDVRService, IPTVDVRServiceConfig;
 
 {$R *.dfm}
+// ExtractFileName splits at the scheme colon ("//host/..."); for URLs show
+// the last path segment without query/fragment, or the host.
+function MediaDisplayName(const Path: string): string;
+begin
+  var P := Pos('://', Path);
+  if P = 0 then Exit(ExtractFileName(Path));
+  var U := Copy(Path, P + 3, MaxInt);
+  P := LastDelimiter('?#', U); while P > 0 do begin U := Copy(U, 1, P - 1); P := LastDelimiter('?#', U); end;
+  while (U <> '') and (U[Length(U)] = '/') do Delete(U, Length(U), 1);
+  Result := Copy(U, LastDelimiter('/', U) + 1, MaxInt);
+  if Result = '' then Result := Path;
+end;
+{$I IPTVPlayerState.inc}
+{$I IPTVPlaybackActions.inc}
+{$I IPTVRecordingActions.inc}
+{$I CompletionRecordingActions.inc}
+{$I PremiumPlaybackActions.inc}
+{$I PremiumLibraryActions.inc}
+{$I CompletionPlaybackActions.inc}
+{$I CompletionAudioActions.inc}
+{$I CompletionLibraryActions.inc}
+{$I ClosureLibraryActions.inc}
+{$I ClosureSegmentActions.inc}
+{$I ClosureAudioVideoActions.inc}
+{$I ClosureStartupActions.inc}
+{$I ClosureOnlineActions.inc}
+{$I SeekPreviewActions.inc}
+{$I ClosureIPTVActions.inc}
+{$I CompletionIPTVActions.inc}
+{$I PremiumIPTVPlaybackActions.inc}
+
+// libVLC 3 parses aspect/crop ratios with "%u:%u", so "2.35:1" is silently ignored.
+// Convert decimal ratios such as 2.35:1 to the integer form 235:100.
+function LibVLCRatio(const Ratio: string): UTF8String;
+var ColonPos: Integer; N, D: Double;
+begin
+  Result := UTF8Encode(Ratio);
+  ColonPos := Pos(':', Ratio);
+  if (ColonPos > 1) and (Pos('.', Ratio) > 0) and
+     TryStrToFloat(Copy(Ratio, 1, ColonPos - 1), N, TFormatSettings.Invariant) and
+     TryStrToFloat(Copy(Ratio, ColonPos + 1, MaxInt), D, TFormatSettings.Invariant) and
+     (N > 0) and (D > 0) then
+    Result := UTF8Encode(Format('%d:%d', [Round(N * 100), Round(D * 100)]));
+end;
+
+function TPlaybackTimeLabel.RequiredWidth: Integer;
+begin
+  // Physical pixels needed for the clock (digits normalised to '0' so the
+  // width does not jitter every second) plus the LIVE status slot.
+  var Template := Caption;
+  for var I := 1 to Length(Template) do
+    if CharInSet(Template[I], ['0'..'9']) then Template[I] := '0';
+  var Measure := TBitmap.Create;
+  try
+    Measure.Canvas.Font.Assign(Font);
+    Result := Measure.Canvas.TextWidth(Template);
+    if FLiveText <> '' then
+      Inc(Result, Measure.Canvas.TextWidth(FLiveText) + MulDiv(27, CurrentPPI, 96));
+  finally
+    Measure.Free;
+  end;
+  Inc(Result, MulDiv(6, CurrentPPI, 96));
+end;
+
+procedure TPlaybackTimeLabel.SetLive(const Status: string; Active: Boolean);
+begin
+  Active := Active and (Status <> '');
+  if (FLiveText = Status) and (FLiveActive = Active) and not Active then Exit;
+  FLiveText := Status;
+  FLiveActive := Active;
+  if Visible then Invalidate;
+end;
+
+procedure TPlaybackTimeLabel.Paint;
+begin
+  if FLiveText = '' then
+  begin
+    inherited;
+    Exit;
+  end;
+
+  Canvas.Font.Assign(Font);
+  var StatusWidth := Canvas.TextWidth(FLiveText);
+  var ClockWidth := Canvas.TextWidth(Caption);
+  var Gap := MulDiv(7, CurrentPPI, 96);
+  var DotSlot := MulDiv(13, CurrentPPI, 96);
+  var ClockX := Width - ClockWidth;
+  var DotX := ClockX - Gap - DotSlot;
+  var StatusX := DotX - Gap - StatusWidth;
+  var StatusFlags := DT_VCENTER or DT_SINGLELINE or DT_NOPREFIX;
+  if PlayerIsArabic then
+  begin
+    ClockX := 0;
+    DotX := ClockWidth + Gap;
+    StatusX := DotX + DotSlot + Gap;
+    StatusFlags := StatusFlags or DT_RTLREADING;
+  end;
+
+  var LiveColor := DP_COLOR_MUTED;
+  if FLiveActive then
+    if PlayerLightTheme then LiveColor := RGB(0, 119, 62)
+    else LiveColor := RGB(75, 224, 133);
+
+  Canvas.Brush.Style := bsClear;
+  Canvas.Font.Color := LiveColor;
+  var TextBounds := Rect(StatusX, 0, StatusX + StatusWidth, Height);
+  DrawText(Canvas.Handle, PChar(FLiveText), Length(FLiveText), TextBounds, StatusFlags);
+  Canvas.Font.Color := DP_COLOR_MUTED;
+  TextBounds := Rect(ClockX, 0, ClockX + ClockWidth, Height);
+  DrawText(Canvas.Handle, PChar(Caption), Length(Caption), TextBounds,
+    DT_VCENTER or DT_SINGLELINE or DT_NOPREFIX);
+
+  var X: Single := DotX + DotSlot / 2;
+  var Y: Single := Height / 2;
+  var Radius: Single := 3 * CurrentPPI / 96;
+  var Graphics := TGPGraphics.Create(Canvas.Handle);
+  var Brush := TGPSolidBrush.Create(MakeGDIColor(LiveColor));
+  try
+    Graphics.SetSmoothingMode(SmoothingModeAntiAlias);
+    if FLiveActive then
+    begin
+      var Phase := (GetTickCount64 mod 1500) / 1500;
+      var Halo := Radius * (1 + Phase);
+      Brush.SetColor(MakeGDIColor(LiveColor, Round(88 * (1 - Phase))));
+      Graphics.FillEllipse(Brush, X - Halo, Y - Halo, 2 * Halo, 2 * Halo);
+      Brush.SetColor(MakeGDIColor(LiveColor));
+    end;
+    Graphics.FillEllipse(Brush, X - Radius, Y - Radius, 2 * Radius, 2 * Radius);
+  finally
+    Brush.Free;
+    Graphics.Free;
+  end;
+end;
 
 procedure TPlayerDockPanel.CreateParams(var Params: TCreateParams);
 begin
@@ -915,7 +1427,7 @@ begin
     Sources.Text := Text;
     First := FPlaylistPaths.Count;
     for var Source in Sources do
-      if FileExists(Source) or Source.Contains('://') then
+      if (Source<>'') and (Source.Contains('://') or MediaPathNeedsBackgroundIO(Source) or FileExists(Source)) then
       begin
         FPlaylistPaths.Add(Source);
         lstPlaylist.Items.Add(ExtractFileName(Source));
@@ -947,6 +1459,11 @@ begin
     ClosePlayerMenus;
     Exit;
   end;
+  if (FCurrentMedia = nil) and (FPlaylistPaths.Count = 0) then
+  begin
+    mnuOpenFileClick(nil);
+    Exit;
+  end;
   FClickActionTick := GetTickCount64;
   FClickWasPlaying := (FMediaPlayer <> nil) and (libvlc_media_player_is_playing(FMediaPlayer) = 1);
   FClickWasFullscreen := FIsFullscreen;
@@ -974,6 +1491,7 @@ begin
     try
       if (FSettings.SingleClick = 0) and (FMediaPlayer <> nil) then
       begin
+        if FClickWasPlaying and not EnforceIPTVPolicy then Exit;
         libvlc_media_player_set_pause(FMediaPlayer, Ord(not FClickWasPlaying));
         if Assigned(btnPlay) then
           if FClickWasPlaying then btnPlay.IconKind := ikPause else btnPlay.IconKind := ikPlay;
@@ -1044,6 +1562,10 @@ begin
 
   SafeAdd(Media, popOpenFile); SafeAdd(Media, popOpenURL);
 
+  var Search := Group('Quick search');
+  Search.ShortCut := ShortCut(Ord('K'), [ssCtrl]);
+  Search.OnClick := OpenCommandPaletteClick;
+  SafeAdd(Tools, Search);
   SafeAdd(Tools, popMediaInfo); SafeAdd(Tools, popBookmarks);
   SafeAdd(Tools, popStatsHUD); SafeAdd(Tools, popPreferences); SafeAdd(Tools, popThemes);
 
@@ -1053,6 +1575,9 @@ begin
   SafeAdd(PopupMenuVideo.Items, Media);
   SafeAdd(PopupMenuVideo.Items, Playback);
   SafeAdd(PopupMenuVideo.Items, popVideo);
+  var Floating := Group('Floating player');
+  Floating.OnClick := ToggleFloatingPlayback;
+  SafeAdd(popVideo, Floating);
   SafeAdd(PopupMenuVideo.Items, popAudio);
   SafeAdd(PopupMenuVideo.Items, popSubtitle);
   SafeAdd(PopupMenuVideo.Items, popSep2);
@@ -1239,6 +1764,10 @@ begin
   pnlRoot.Color := DP_COLOR_BG;
   pnlVideoContainer.Color := clBlack;
   pnlVideo.Color := clBlack;
+  // A live theme switch must not repaint the video host white or rebuild the
+  // window LibVLC renders into (the picture vanished while audio continued).
+  pnlVideoContainer.Tag := PlayerThemeSkipTag;
+  pnlVideo.Tag := PlayerThemeSkipTag;
 
   PopupMenu := nil;
   pnlVideoContainer.PopupMenu := nil;
@@ -1299,6 +1828,7 @@ begin
     modernSeekBar.OnLeave := OnSeekBarLeave;
 
     FLastPlayPauseTick := 0;
+    FNetReopenAtMS := -1;
 
     tmrFullscreenHide := TTimer.Create(Self);
     tmrFullscreenHide.Interval := 3000;
@@ -1324,9 +1854,6 @@ begin
     cardSeekPreview.Width := 192;
     cardSeekPreview.Height := 148;
     cardSeekPreview.CornerRadius := 0;
-    cardSeekPreview.CardColor := $00181818;
-    FPreviewWindow.Color := cardSeekPreview.CardColor;
-    cardSeekPreview.BorderColor := $003C3C3C;
 
     imgSeekPreview := TRoundedPreviewImage.Create(cardSeekPreview);
     imgSeekPreview.Parent := cardSeekPreview;
@@ -1348,14 +1875,15 @@ begin
     lblSeekPreviewTime.Font.Name := 'Segoe UI';
     lblSeekPreviewTime.Font.Size := 11;
     lblSeekPreviewTime.Font.Style := [fsBold];
-    lblSeekPreviewTime.Font.Color := clWhite;
     lblSeekPreviewTime.Transparent := True;
+    ApplySeekPreviewTheme;
 
     // Time Label (Click toggles Remaining / Total duration - VLC / MPC-HC style)
-    lblTimeDisplay := TLabel.Create(Self);
+    lblTimeDisplay := TPlaybackTimeLabel.Create(Self);
     lblTimeDisplay.Parent := cardBottomDock;
     lblTimeDisplay.AutoSize := False;
     lblTimeDisplay.Alignment := taRightJustify;
+    lblTimeDisplay.Layout := tlCenter;
     lblTimeDisplay.Font.Name := 'Segoe UI';
     lblTimeDisplay.Font.Size := 10;
     lblTimeDisplay.Font.Color := DP_COLOR_MUTED;
@@ -1461,13 +1989,14 @@ begin
 
     // Right Features
     btnSpeed := TModernVectorButton.Create(Self);
+    btnSpeed.Name := 'DockSpeedButton';
     btnSpeed.Parent := cardBottomDock;
     btnSpeed.IconKind := ikNone;
     btnSpeed.BadgeText := '1.0x';
     btnSpeed.Width := 44;
     btnSpeed.Height := 32;
     btnSpeed.CornerRadius := 8;
-    btnSpeed.Hint := 'Speed: Click to cycle speed';
+    btnSpeed.Hint := 'Playback speed';
     btnSpeed.ShowHint := True;
     btnSpeed.OnClick := OnModernSpeedClick;
 
@@ -1480,6 +2009,7 @@ begin
     btnEqualizer.Hint := 'Equalizer & Audio Effects';
     btnEqualizer.ShowHint := True;
     btnEqualizer.OnClick := mnuEffectsClick;
+
 
     btnPlaylistToggle := TModernVectorButton.Create(Self);
     btnPlaylistToggle.Parent := cardBottomDock;
@@ -1504,7 +2034,7 @@ begin
 
   // 4. Modern Playlist Card
   pnlPlaylist.Width := 280;
-  pnlPlaylist.Color := clBlack;
+  pnlPlaylist.Color := pnlRoot.Color;
   pnlPlaylist.ParentBackground := False;
   pnlPlaylistHeader.Visible := False;
   pnlPlaylistBottom.Visible := False;
@@ -1546,6 +2076,9 @@ begin
     lstPlaylist.Style := lbOwnerDrawFixed;
     lstPlaylist.ItemHeight := 34;
     lstPlaylist.OnDrawItem := lstPlaylistDrawItem;
+    lstPlaylist.OnMouseUp := lstPlaylistMouseUp;
+    lstPlaylist.OnKeyDown := lstPlaylistKeyDown;
+    TIPTVListBox(lstPlaylist).InstallScroll(True);
 
     btnAddMedia := TModernVectorButton.Create(Self);
     btnAddMedia.Parent := cardPlaylist;
@@ -1704,8 +2237,11 @@ begin
     pnlVideoContainer.Align := alClient
   else
     pnlVideoContainer.Align := alNone;
-  // Keep the video output HWND at a stable size until the slide finishes.
-  if not FPlaylistAnimating then
+  if FPlaylistAnimating then
+    LayoutPlaylistMotion
+  // Settled layout also runs for fullscreen and non-animated visibility changes.
+  else
+
   begin
     if pnlPlaylist.Visible and PlayerIsArabic then
     begin
@@ -1778,8 +2314,12 @@ begin
       DockW := Logical(pnlBottom.ClientWidth) - 20;
 
     // Top Seek Row
-    PlaceMirrored(modernSeekBar, 14, 8, DockW - 160, 24);
-    PlaceMirrored(lblTimeDisplay, DockW - 140, 10, 126, 20);
+    // The clock grows with hours / remaining mode; the seek bar yields the
+    // space so they never overlap (01:02:55 / 01:52:46 was clipped).
+    FTimeLabelW := 120;
+    if Assigned(lblTimeDisplay) then FTimeLabelW := Max(120, Logical(lblTimeDisplay.RequiredWidth));
+    PlaceMirrored(modernSeekBar, 14, 8, Max(1, DockW - FTimeLabelW - 34), 24);
+    PlaceMirrored(lblTimeDisplay, DockW - FTimeLabelW - 14, 10, FTimeLabelW, 20);
 
     // Left Volume Group
     PlaceMirrored(btnMute, 14, 36, 36, 36);
@@ -1800,15 +2340,15 @@ begin
     PlaceMirrored(btnFullscreen, DockW - 46, 36, 36, 36);
     PlaceMirrored(btnPlaylistToggle, DockW - 88, 36, 36, 36);
     PlaceMirrored(btnEqualizer, DockW - 130, 36, 36, 36);
-    PlaceMirrored(btnSpeed, DockW - 180, 38, 44, 32);
+    PlaceMirrored(btnSpeed, DockW - 172, 36, 36, 36);
   end;
 
-  if (cardPlaylist <> nil) and pnlPlaylist.Visible then
+  if (cardPlaylist <> nil) and (pnlPlaylist.Visible or FPlaylistAnimating) then
   begin
     Place(cardPlaylist, 0, 0, Logical(pnlPlaylist.ClientWidth), Logical(pnlPlaylist.ClientHeight));
     PlaceMirrored(lblPlaylistHeading, 16, 12, 120, 20);
     PlaceMirrored(btnClosePlaylist, Logical(cardPlaylist.Width) - 34, 10, 24, 24);
-    PlaceMirrored(lstPlaylist, 10, 42, Logical(cardPlaylist.Width) - 18, Logical(cardPlaylist.Height) - 88);
+    PlaceMirrored(lstPlaylist, 10, 42, Logical(cardPlaylist.Width) - 34, Logical(cardPlaylist.Height) - 88);
 
     PlaceMirrored(btnAddMedia, 10, Logical(cardPlaylist.Height) - 38, 44, 30);
     PlaceMirrored(btnRemoveMedia, 60, Logical(cardPlaylist.Height) - 38, 44, 30);
@@ -1906,25 +2446,64 @@ begin
   end;
 end;
 
+const SeekCoalesceMS = 700;
+
 procedure TFrmMain.SeekTo(TimeMs: Int64);
 var
   Duration: Int64;
 begin
+  if FPCMContinuity<>nil then
+  begin ResumeOrdinaryFromPCM(TimeMs,FPCMContinuity.Snapshot.Paused);Exit;end;
+  ClearDecodedFrame(False);
+  Inc(FSeekSerial);
   FLocalRecordingFile := '';
   if (FMediaPlayer = nil) or (FCurrentMedia = nil) then Exit;
   if FIsFullscreen then TriggerFullscreenControls;
   Duration := libvlc_media_player_get_length(FMediaPlayer);
   TimeMs := Max(Int64(0), TimeMs);
   if Duration > 0 then TimeMs := Min(TimeMs, Duration - 1);
+  FSeekHLSRetryUsed := False;
+  FSeekHLSLastTime := -1;
+  // Rapid seeks (clicks, wheel, keys) are coalesced: while the previous
+  // set_time is still landing, only the newest target is kept and sent once it
+  // lands (or after SeekCoalesceMS). LibVLC otherwise runs every queued seek in
+  // turn, each one flushing and re-reading, so the picture lags far behind.
+  var Busy := (FPendingSeek >= 0) and (FSeekLastSendAt > 0) and
+    (GetTickCount64 - FSeekLastSendAt < SeekCoalesceMS) and
+    not SeekLanded(libvlc_media_player_get_time(FMediaPlayer));
   FPendingSeek := TimeMs;
   FSeekRequestedAt := GetTickCount64;
   FSeekSentAt := 0;
+  FSeekDeferred := False;
   if Assigned(libvlc_media_player_is_seekable) and
     (libvlc_media_player_is_seekable(FMediaPlayer) <> 0) then
   begin
-    libvlc_media_player_set_time(FMediaPlayer, TimeMs);
-    FSeekSentAt := GetTickCount64;
+    if Busy then FSeekDeferred := True
+    else SendPendingSeek;
   end;
+end;
+
+function TFrmMain.SeekLanded(CurTime: Int64): Boolean;
+begin
+  Result := (FSeekSentTarget >= 0) and (CurTime >= 0) and (Abs(CurTime - FSeekSentTarget) < 1200);
+end;
+
+procedure TFrmMain.SendPendingSeek;
+begin
+  if (FMediaPlayer = nil) or (FPendingSeek < 0) then Exit;
+  libvlc_media_player_set_time(FMediaPlayer, FPendingSeek);
+  FSeekSentAt := GetTickCount64; FSeekLastSendAt := FSeekSentAt;
+  FSeekSentTarget := FPendingSeek; FSeekDeferred := False;
+end;
+
+function TFrmMain.StoppedLocalLength: Int64;
+begin
+  Result := 0;
+  if (FStoppedLengthMS <= 0) or (FMediaPlayer = nil) or (FCurrentMedia = nil) or
+     (FStoppedFile = '') or (FStoppedFile <> FCurrentFile) or (FPCMContinuity <> nil) or
+     (FTimeShiftSession <> nil) then Exit;
+  if libvlc_media_player_get_state(FMediaPlayer) in [libvlc_Stopped, libvlc_NothingSpecial] then
+    Result := FStoppedLengthMS;
 end;
 
 procedure TFrmMain.OnModernSeek(Sender: TObject; NewPosition: Single);
@@ -1932,7 +2511,32 @@ var
   Duration, TargetTime, PreviousTime: Int64;
   Pct: Integer;
 begin
+  if IsNan(NewPosition) or IsInfinite(NewPosition) then Exit;
+  NewPosition := EnsureRange(NewPosition, Single(0), Single(1));
+  var StoppedMS := StoppedLocalLength;
+  if StoppedMS > 0 then
+  begin
+    // Stopped: the bar is off; a click does not restart the file.
+    OnSeekBarLeave(nil);
+    if Sender is TModernSeekBar then TModernSeekBar(Sender).Enabled := False;
+    Exit;
+  end;
+  if FPCMContinuity<>nil then
+  begin
+    if (Sender is TModernSeekBar) and TModernSeekBar(Sender).IsDragging then Exit;
+    var PCM:=FPCMContinuity.Snapshot;
+    if PCM.DurationMS>0 then ResumeOrdinaryFromPCM(Round(PCM.DurationMS*NewPosition),PCM.Paused);
+    Exit;
+  end;
   if (FMediaPlayer = nil) or (FCurrentMedia = nil) then Exit;
+  if FTimeShiftSession <> nil then
+  begin
+    if (Sender is TModernSeekBar) and TModernSeekBar(Sender).IsDragging then Exit;
+    var Window := FTimeShiftSession.Snapshot;
+    if Window.CanSeek and (Window.WindowMilliseconds > 0) then
+      SeekLocalTimeShift(Window.WindowMilliseconds - Round(Window.WindowMilliseconds * NewPosition), False);
+    Exit;
+  end;
   Duration := libvlc_media_player_get_length(FMediaPlayer);
   if Duration > 0 then
   begin
@@ -1943,7 +2547,13 @@ begin
     if not FSeekGestureActive then FSeekGestureStart:=PreviousTime;
     PreviousTime:=FSeekGestureStart;
     FSeekGestureActive:=(Sender is TModernSeekBar) and TModernSeekBar(Sender).IsDragging;
-    if FSeekGestureActive then Exit;
+    if FSeekGestureActive then
+    begin
+      // Local files follow the thumb while dragging (SeekTo coalesces, so the
+      // picture tracks the newest position); network sources seek on release.
+      if not FCurrentFile.Contains('://') and (FTimeShiftSession = nil) then SeekTo(TargetTime);
+      Exit;
+    end;
     SeekTo(TargetTime);
     ShowOSD(Format('%s%d s   %s   (%d%%)', [IfThen(TargetTime>=PreviousTime,'+',''),
       (TargetTime-PreviousTime) div 1000,FormatTime(TargetTime),Pct]));
@@ -1952,67 +2562,7 @@ begin
     libvlc_media_player_set_position(FMediaPlayer, NewPosition);
 end;
 
-procedure TFrmMain.OnSeekBarHover(Sender: TObject; Pos: Single; ScreenPt: TPoint);
-var
-  TargetMs, TotalLen: Int64;
-  CardW, CardH: Integer;
-  ThumbLoaded: Boolean;
-begin
-  if FClosing or not IsWindowVisible(Handle) or IsIconic(Handle) or
-     (cardSeekPreview = nil) or (FMediaPlayer = nil) then Exit;
-  TotalLen := libvlc_media_player_get_length(FMediaPlayer);
-  if TotalLen <= 0 then Exit;
 
-  TargetMs := Round(Pos * TotalLen);
-  var TimeCaption := FormatTime(TargetMs);
-  if lblSeekPreviewTime.Caption <> TimeCaption then
-    lblSeekPreviewTime.Caption := TimeCaption;
-
-  if not FIsAudioOnly and FileExists(FCurrentFile) then
-  begin
-    if FSeekDecoder = nil then FSeekDecoder := TSeekPreview.Create(FVlcInstance, imgSeekPreview);
-    FSeekDecoder.Request(FCurrentFile, TargetMs);
-  end;
-  ThumbLoaded := not FIsAudioOnly and FileExists(FCurrentFile);
-  if ThumbLoaded then
-  begin
-    imgSeekPreview.Visible := True;
-    CardW := 192;
-    CardH := 148;
-    imgSeekPreview.SetBounds(8, 8, 176, 99);
-    lblSeekPreviewTime.SetBounds(0, 114, 192, 22);
-  end
-  else
-  begin
-    imgSeekPreview.Visible := False;
-    CardW := 92;
-    CardH := 32;
-    lblSeekPreviewTime.SetBounds(0, 5, 92, 22);
-  end;
-
-  var ClientOrigin := ClientToScreen(Point(0, 0));
-  var Available := Rect(ClientOrigin.X + 10, ClientOrigin.Y + 10,
-    ClientOrigin.X + ClientWidth - 10, ClientOrigin.Y + ClientHeight - 10);
-  if (Available.Width < CardW) or (Available.Height < CardH) then
-  begin
-    OnSeekBarLeave(nil);
-    Exit;
-  end;
-  var PreviewLeft := EnsureRange(ScreenPt.X - CardW div 2, Available.Left, Available.Right - CardW);
-  var DockTop := cardBottomDock.ClientToScreen(Point(0, 0)).Y;
-  var PreviewTop := EnsureRange(DockTop - CardH - 12, Available.Top, Available.Bottom - CardH);
-  cardSeekPreview.Visible := True;
-  var PreviewBounds := Rect(PreviewLeft, PreviewTop, PreviewLeft + CardW, PreviewTop + CardH);
-  if FPreviewWindow.Visible then FPreviewWindow.Arrange(PreviewBounds)
-  else FPreviewWindow.Present(PreviewBounds);
-end;
-
-procedure TFrmMain.OnSeekBarLeave(Sender: TObject);
-begin
-  if Assigned(cardSeekPreview) then cardSeekPreview.Visible := False;
-  if Assigned(FPreviewWindow) then FPreviewWindow.Dismiss;
-  if Assigned(FSeekDecoder) then FSeekDecoder.Suspend;
-end;
 
 type
   TAudioDragCard = class(TModernCardPanel)
@@ -2062,7 +2612,7 @@ begin
   cardAlbumArt.Height := 170;
   cardAlbumArt.CornerRadius := 16;
   cardAlbumArt.CardColor := DP_COLOR_ELEVATED;
-  cardAlbumArt.BorderColor := DP_COLOR_ACCENT;
+  cardAlbumArt.BorderColor := DP_COLOR_BORDER;
 
   imgAlbumArt := TImage.Create(cardAlbumArt);
   imgAlbumArt.Parent := cardAlbumArt;
@@ -2079,7 +2629,9 @@ begin
   lblAudioTitle.Height := 46;
   lblAudioTitle.Alignment := taCenter;
   lblAudioTitle.AutoSize := False;
-  lblAudioTitle.WordWrap := True;
+  lblAudioTitle.WordWrap := False; // one line: a wrapped 2nd line was clipped over the artist
+  lblAudioTitle.EllipsisPosition := epEndEllipsis;
+  lblAudioTitle.Layout := tlCenter;
   lblAudioTitle.ShowAccelChar := False;
   lblAudioTitle.Font.Name := 'Segoe UI';
   lblAudioTitle.Font.Size := 13;
@@ -2290,16 +2842,13 @@ begin
 
   if (FCurrentMedia <> nil) and Assigned(libvlc_media_get_meta) then
   begin
-    P := libvlc_media_get_meta(FCurrentMedia, 0);
-    if P <> nil then Title := UTF8ToString(P);
-    P := libvlc_media_get_meta(FCurrentMedia, 1);
-    if P <> nil then Artist := UTF8ToString(P);
-    P := libvlc_media_get_meta(FCurrentMedia, 4);
-    if P <> nil then Album := UTF8ToString(P);
-    P := libvlc_media_get_meta(FCurrentMedia, 15);
-    if P <> nil then ArtPath := UTF8ToString(P);
+    Title := LibVLCNetworkSafeTitle(LibVLCMetadataText(FCurrentMedia, Ord(libvlc_meta_Title)), AFilePath);
+    Artist := LibVLCMetadataText(FCurrentMedia, Ord(libvlc_meta_Artist));
+    Album := LibVLCMetadataText(FCurrentMedia, Ord(libvlc_meta_Album));
+    ArtPath := LibVLCMetadataText(FCurrentMedia, Ord(libvlc_meta_ArtworkURL));
   end;
 
+  if FPlatformMedia.Title <> '' then Title := FPlatformMedia.Title;
   if Title = '' then Title := ChangeFileExt(ExtractFileName(AFilePath), '');
   var LowTitle := LowerCase(Title);
   if LowTitle.EndsWith('.mp3') or LowTitle.EndsWith('.flac') or LowTitle.EndsWith('.wav') or
@@ -2315,10 +2864,16 @@ begin
   lblAudioAlbum.Caption := Album;
 
   ArtLoaded := False;
-  if ArtPath.StartsWith('file:///') then
-    ArtPath := StringReplace(Copy(ArtPath, 9, MaxInt), '/', '\', [rfReplaceAll])
-  else if ArtPath.StartsWith('file://') then
-    ArtPath := StringReplace(Copy(ArtPath, 8, MaxInt), '/', '\', [rfReplaceAll]);
+  if StartsText('file:///',ArtPath) then
+  begin
+    ArtPath := StringReplace(Copy(ArtPath, 9, MaxInt), '/', '\', [rfReplaceAll]);
+    if StartsStr('\',ArtPath) then ArtPath:='\'+ArtPath;
+  end
+  else if StartsText('file://',ArtPath) then
+    ArtPath := '\\'+StringReplace(Copy(ArtPath, 8, MaxInt), '/', '\', [rfReplaceAll]);
+  // Native metadata can supply a remote artwork URL. Never probe/load that
+  // path synchronously; the vector artwork remains available immediately.
+  if ArtPath.Contains('://') or MediaPathNeedsBackgroundIO(ArtPath) then ArtPath:='';
 
   if (ArtPath <> '') and FileExists(ArtPath) then
   begin
@@ -2329,7 +2884,8 @@ begin
     end;
   end;
 
-  if not ArtLoaded then
+  if not ArtLoaded and not AFilePath.Contains('://') and
+    not MediaPathNeedsBackgroundIO(AFilePath) then
   begin
     Dir := ExtractFilePath(AFilePath);
     if FileExists(Dir + 'cover.jpg') then ArtPath := Dir + 'cover.jpg'
@@ -2420,32 +2976,39 @@ end;
 
 procedure TFrmMain.OnModernVolumeChange(Sender: TObject; NewVolume: Integer);
 begin
+  if FPCMContinuity<>nil then NewVolume:=EnsureRange(NewVolume,0,100);
+  if Assigned(lblVolPctDisplay) then
+  begin
+    lblVolPctDisplay.Caption := Format('%d%%', [NewVolume]);
+    if NewVolume > 100 then
+      lblVolPctDisplay.Font.Color := RGB($E7, $4C, $3C)
+    else
+      lblVolPctDisplay.Font.Color := DP_COLOR_MUTED;
+  end;
+  if Assigned(btnMute) then
+  begin
+    if NewVolume = 0 then
+    begin
+      btnMute.IconKind := ikMute;
+      btnMute.IsActive := True;
+    end
+    else
+    begin
+      btnMute.IconKind := ikVolume;
+      btnMute.IsActive := False;
+    end;
+  end;
+  if FPCMContinuity<>nil then
+  begin
+    FPendingVolume:=NewVolume;FMuted:=False;FPCMContinuity.SetVolume(NewVolume);
+    if modernVolumeSlider.Volume<>NewVolume then modernVolumeSlider.Volume:=NewVolume;
+    ShowOSD(Format('Volume: %d%%',[NewVolume]));Exit;
+  end;
   if FMediaPlayer = nil then Exit;
   try
     FPendingVolume := NewVolume;
     libvlc_audio_set_volume(FMediaPlayer, NewVolume);
     if NewVolume > 0 then libvlc_audio_set_mute(FMediaPlayer, 0);
-    if Assigned(lblVolPctDisplay) then
-    begin
-      lblVolPctDisplay.Caption := Format('%d%%', [NewVolume]);
-      if NewVolume > 100 then
-        lblVolPctDisplay.Font.Color := RGB($E7, $4C, $3C)
-      else
-        lblVolPctDisplay.Font.Color := DP_COLOR_MUTED;
-    end;
-    if Assigned(btnMute) then
-    begin
-      if NewVolume = 0 then
-      begin
-        btnMute.IconKind := ikMute;
-        btnMute.IsActive := True;
-      end
-      else
-      begin
-        btnMute.IconKind := ikVolume;
-        btnMute.IsActive := False;
-      end;
-    end;
     ShowOSD(Format('Volume: %d%%', [NewVolume]));
   except
   end;
@@ -2480,6 +3043,11 @@ begin
   else
     ShowOSD('Unmuted');
 
+  if FPCMContinuity<>nil then
+  begin
+    if FMuted then FPCMContinuity.SetVolume(0) else FPCMContinuity.SetVolume(FPendingVolume);
+    Exit;
+  end;
   if FMediaPlayer <> nil then
   begin
     try
@@ -2489,24 +3057,174 @@ begin
   end;
 end;
 
-procedure TFrmMain.OnModernSpeedClick(Sender: TObject);
-var
-  CurRate, NewRate: Single;
+procedure TFrmMain.OpenCommandPaletteClick(Sender: TObject);
 begin
-  if FMediaPlayer = nil then Exit;
-  CurRate := libvlc_media_player_get_rate(FMediaPlayer);
-  if CurRate < 0.70 then NewRate := 0.75
-  else if CurRate < 0.90 then NewRate := 1.00
-  else if CurRate < 1.15 then NewRate := 1.25
-  else if CurRate < 1.40 then NewRate := 1.50
-  else if CurRate < 1.80 then NewRate := 2.00
-  else if CurRate < 2.50 then NewRate := 0.50
-  else NewRate := 1.00;
+  OpenCommandPalette;
+end;
 
-  libvlc_media_player_set_rate(FMediaPlayer, NewRate);
-  if Assigned(btnSpeed) then
-    btnSpeed.BadgeText := Format('%.2gx', [NewRate]);
-  ShowOSD(Format('Speed: %.2gx', [NewRate]));
+procedure TFrmMain.OpenCommandPalette;
+var
+  IPTV: TMenuItem;
+  IsLiveStream: Boolean;
+begin
+  ClosePlayerMenus;
+  IPTV := TMenuItem.Create(nil);
+  try
+    IPTV.Caption := 'Live TV & IPTV';
+    IPTV.OnClick := mnuIPTVClick;
+    IsLiveStream := (FCurrentPlaylistIndex >= 0) and (FCurrentPlaylistIndex < FPlaylistPaths.Count) and
+      (FStalkerSources.ContainsKey(FPlaylistPaths[FCurrentPlaylistIndex]) or
+       StartsText('http://', PlaylistMediaPath(FPlaylistPaths[FCurrentPlaylistIndex])) or
+       StartsText('https://', PlaylistMediaPath(FPlaylistPaths[FCurrentPlaylistIndex]))) and
+      (FMediaPlayer <> nil) and (libvlc_media_player_get_length(FMediaPlayer) <= 0);
+    if IsLiveStream then
+      ShowCommandPalette(Self, [IPTV, mnuViewPlaylist, mnuNext, mnuPrevious, mnuRecord,
+        mnuFullscreen, mnuAspect, mnuAudioDelayPlus, mnuAudioDelayMinus, mnuPreferences, mnuOpenFile])
+    else if FCurrentMedia <> nil then
+      ShowCommandPalette(Self, [mnuJumpTime, mnuJumpFwd, mnuJumpBack, mnuAddSub,
+        mnuSubDelayPlus, mnuSubDelayMinus, mnuAudioDelayPlus, mnuAudioDelayMinus,
+        mnuSpeed, mnuAspect, mnuFullscreen, mnuSnapshot, mnuViewPlaylist, mnuPreferences, IPTV])
+    else
+      ShowCommandPalette(Self, [mnuOpenFile, mnuOpenURL, mnuRecentMedia, IPTV,
+        mnuPreferences, mnuEffects]);
+  finally
+    IPTV.Free;
+  end;
+end;
+
+procedure TFrmMain.OnModernSpeedClick(Sender: TObject);
+begin
+  if Assigned(FSpeedFlyout) and FSpeedFlyout.Visible then
+  begin
+    FSpeedFlyout.Dismiss;
+    Exit;
+  end;
+  if FSpeedFlyout = nil then
+  begin
+    FSpeedFlyout := TPlayerFlyout.Create(Self);
+    FSpeedEvents := TApplicationEvents.Create(Self);
+    FSpeedEvents.OnMessage := SpeedFlyoutMessage;
+    FSpeedSlider := TPlayerSlider.Create(FSpeedFlyout);
+    FSpeedSlider.Parent := FSpeedFlyout;
+    FSpeedSlider.Max := High(DockSpeedRates);
+    FSpeedSlider.TabStop := False;
+    FSpeedSlider.OnMouseUp := CommitDockSpeed;
+    for var I := 0 to High(DockSpeedRates) do
+    begin
+      var Tick := TLabel.Create(FSpeedFlyout);
+      Tick.Parent := FSpeedFlyout;
+      Tick.AutoSize := False;
+      Tick.Alignment := taCenter;
+      Tick.Font.Size := 8;
+      Tick.Caption := Format('%gx', [DockSpeedRates[I] / 100.0]);
+      Tick.Tag := I;
+    end;
+  end;
+  FSpeedFlyout.Color := DP_COLOR_SURFACE;
+  var Anchor := btnSpeed.ClientToScreen(Point(0, 0));
+  var TargetMonitor := Screen.MonitorFromPoint(Anchor);
+  var Area := TargetMonitor.WorkareaRect;
+  if FIsFullscreen then Area := TargetMonitor.BoundsRect;
+  var Gap := MulDiv(4, CurrentPPI, 96);
+  var Padding := MulDiv(8, CurrentPPI, 96);
+  var ButtonWidth := Min(MulDiv(30, CurrentPPI, 96),
+    (Area.Width - Padding * 2 + Gap) div Length(DockSpeedRates) - Gap);
+  var ButtonHeight := MulDiv(22, CurrentPPI, 96);
+  var Width := Padding * 2 + Length(DockSpeedRates) * ButtonWidth + High(DockSpeedRates) * Gap;
+  var Height := ButtonHeight + Padding * 2 + MulDiv(19, CurrentPPI, 96);
+  var X := EnsureRange(Anchor.X + btnSpeed.Width div 2 - Width div 2, Area.Left, Area.Right - Width);
+  var Y := Anchor.Y + btnSpeed.Height + Gap;
+  if Y + Height > Area.Bottom then Y := Anchor.Y - Height - Gap;
+  var CurrentRate: Single := 1;
+  if FMediaPlayer <> nil then CurrentRate := libvlc_media_player_get_rate(FMediaPlayer);
+  var Nearest := 0;
+  for var I := 1 to High(DockSpeedRates) do
+    if Abs(DockSpeedRates[I] / 100.0 - CurrentRate) <
+       Abs(DockSpeedRates[Nearest] / 100.0 - CurrentRate) then Nearest := I;
+  FSpeedSlider.Enabled := FCurrentMedia <> nil;
+  FSpeedSlider.OnChange := nil;
+  FSpeedSlider.Position := Nearest;
+  FSpeedSlider.OnChange := SelectDockSpeed;
+  var Edge := Padding + ButtonWidth div 2;
+  var TrackPadding := MulDiv(10, CurrentPPI, 96);
+  FSpeedSlider.SetBounds(Edge - TrackPadding, Padding, Width - 2 * (Edge - TrackPadding), ButtonHeight);
+  for var I := 0 to FSpeedFlyout.ControlCount - 1 do
+  begin
+    var Control := FSpeedFlyout.Controls[I];
+    if not (Control is TLabel) then Continue;
+    var Tick := TLabel(Control);
+    Tick.SetBounds(Padding + Tick.Tag * (ButtonWidth + Gap), Padding + ButtonHeight,
+      ButtonWidth, MulDiv(19, CurrentPPI, 96));
+    Tick.Font.Color := DP_COLOR_TEXT;
+  end;
+  FSpeedFlyout.Present(Rect(X, Max(Y, Area.Top), X + Width, Max(Y, Area.Top) + Height));
+end;
+
+procedure TFrmMain.SpeedFlyoutMessage(var Msg: TMsg; var Handled: Boolean);
+begin
+  if not Assigned(FSpeedFlyout) or not FSpeedFlyout.Visible then Exit;
+  if (Msg.message = WM_KEYDOWN) and (Msg.wParam = VK_ESCAPE) then
+  begin
+    FSpeedFlyout.Dismiss;
+    Handled := True;
+    Exit;
+  end;
+  if (Msg.message <> WM_LBUTTONDOWN) and (Msg.message <> WM_RBUTTONDOWN) and
+     (Msg.message <> WM_MBUTTONDOWN) and
+     (Msg.message <> WM_NCLBUTTONDOWN) then Exit;
+  var P := btnSpeed.ScreenToClient(Msg.pt);
+  if PtInRect(btnSpeed.ClientRect, P) or PtInRect(FSpeedFlyout.BoundsRect, Msg.pt) then Exit;
+  FSpeedFlyout.Dismiss;
+end;
+
+procedure TFrmMain.SelectDockSpeed(Sender: TObject);
+begin
+  if GetCapture = FSpeedSlider.Handle then Exit;
+  ApplyPlaybackRate(DockSpeedRates[FSpeedSlider.Position] / 100.0);
+end;
+
+procedure TFrmMain.CommitDockSpeed(Sender: TObject; Button: TMouseButton;
+  Shift: TShiftState; X, Y: Integer);
+begin
+  if Button = mbLeft then
+    ApplyPlaybackRate(DockSpeedRates[FSpeedSlider.Position] / 100.0);
+end;
+
+procedure TFrmMain.ApplyPlaybackRate(Rate: Single);
+begin
+  if LeavePCMForAction(procedure begin ApplyPlaybackRate(Rate);end) then Exit;
+  if (FMediaPlayer = nil) or (Abs(libvlc_media_player_get_rate(FMediaPlayer) - Rate) < 0.001) then Exit;
+  if libvlc_media_player_set_rate(FMediaPlayer, Rate) <> 0 then Exit;
+  // Rate is a Single: %g on its widened Double printed 1.30000007152557 (OSD and badge). Show 2 decimals.
+  if Assigned(btnSpeed) then btnSpeed.BadgeText := Format('%gx', [Round(Rate * 100) / 100.0]);
+  ShowOSD(Format('Speed: %gx', [Round(Rate * 100) / 100.0]));
+end;
+
+function PlaylistMotionTime: UInt64;
+var Counter, Frequency: Int64;
+begin
+  QueryPerformanceCounter(Counter);
+  QueryPerformanceFrequency(Frequency);
+  Result := UInt64(Counter * 1000 div Frequency);
+end;
+
+procedure TFrmMain.LayoutPlaylistMotion;
+var
+  HostWidth, HostHeight, PanelWidth, Occupied, PanelLeft, VideoLeft: Integer;
+begin
+  HostWidth := pnlRoot.ClientWidth;
+  HostHeight := pnlRoot.ClientHeight;
+  PanelWidth := MulDiv(280, CurrentPPI, 96);
+  Occupied := Min(Round(FPlaylistMotion.Value), Max(0,HostWidth-1));
+  PanelLeft := HostWidth-Occupied;
+  VideoLeft := 0;
+  if PlayerIsArabic then
+  begin
+    PanelLeft := Occupied-PanelWidth;
+    VideoLeft := Occupied;
+  end;
+  pnlPlaylist.SetBounds(PanelLeft,0,PanelWidth,HostHeight);
+  pnlVideoContainer.SetBounds(VideoLeft,0,Max(1,HostWidth-Occupied),HostHeight);
 end;
 
 procedure TFrmMain.SetPlaylistVisible(Visible, Animate: Boolean);
@@ -2515,7 +3233,7 @@ begin
   mnuViewPlaylist.Checked := Visible;
   popPlaylist.Checked := Visible;
   btnPlaylistToggle.IsActive := Visible;
-  if not Animate then
+  if not Animate or FIsFullscreen then
   begin
     FPlaylistAnimating := False;
     if Assigned(FPlaylistTimer) then FPlaylistTimer.Enabled := False;
@@ -2527,42 +3245,34 @@ begin
   begin
     FPlaylistTimer := TTimer.Create(Self);
     FPlaylistTimer.Enabled := False;
-    FPlaylistTimer.Interval := 16;
+    FPlaylistTimer.Interval := 10;
     FPlaylistTimer.OnTimer := PlaylistTick;
   end;
-  if not pnlPlaylist.Visible then
+  var PanelWidth := MulDiv(280,CurrentPPI,96);
+  var StartWidth := 0;
+  if FPlaylistAnimating then StartWidth := Round(FPlaylistMotion.Value)
+  else if pnlPlaylist.Visible then StartWidth := PanelWidth;
+  FPlaylistMotion.Reset(StartWidth);
+  var TargetWidth := 0;
+  if Visible then TargetWidth := PanelWidth;
+  FPlaylistMotion.MoveTo(TargetWidth,PlaylistMotionTime,285);
+  FPlaylistAnimating := FPlaylistMotion.Active;
+  FPlaylistTimer.Enabled := FPlaylistAnimating;
+  if FPlaylistAnimating then
   begin
-    FPlaylistAnimating := True;
-    if PlayerIsArabic then pnlPlaylist.Left := -pnlPlaylist.Width
-    else pnlPlaylist.Left := pnlPlaylist.Parent.ClientWidth;
+    pnlVideoContainer.Align := alNone;
+    if not pnlPlaylist.Visible then RepositionModernControls
+    else LayoutPlaylistMotion;
     pnlPlaylist.Visible := True;
-    RepositionModernControls;
+    pnlPlaylist.BringToFront;
   end;
-  if PlayerIsArabic then FPlaylistStartWidth := pnlPlaylist.Left + pnlPlaylist.Width
-  else FPlaylistStartWidth := pnlPlaylist.Parent.ClientWidth - pnlPlaylist.Left;
-  // The sliding panel covers the video while opening. Expand before closing
-  // so the disappearing panel reveals video instead of an empty strip.
-  if not Visible then
-    pnlVideoContainer.SetBounds(0, 0, pnlRoot.ClientWidth, pnlRoot.ClientHeight);
-  FPlaylistStartTick := GetTickCount64;
-  FPlaylistAnimating := True;
-  FPlaylistTimer.Enabled := True;
 end;
 
 procedure TFrmMain.PlaylistTick(Sender: TObject);
-var
-  Progress, Eased: Double;
-  TargetWidth: Integer;
 begin
-  Progress := Min(1.0, (GetTickCount64 - FPlaylistStartTick) / 180.0);
-  Eased := 1 - Power(1 - Progress, 3);
-  if FPlaylistTarget then TargetWidth := MulDiv(280, CurrentPPI, 96) else TargetWidth := 0;
-  var OccupiedWidth := Round(FPlaylistStartWidth + (TargetWidth - FPlaylistStartWidth) * Eased);
-  if PlayerIsArabic then
-    pnlPlaylist.Left := OccupiedWidth - pnlPlaylist.Width
-  else
-    pnlPlaylist.Left := pnlPlaylist.Parent.ClientWidth - OccupiedWidth;
-  if Progress >= 1 then
+  FPlaylistMotion.Advance(PlaylistMotionTime);
+  LayoutPlaylistMotion;
+  if not FPlaylistMotion.Active then
   begin
     FPlaylistTimer.Enabled := False;
     FPlaylistAnimating := False;
@@ -2639,7 +3349,306 @@ end;
 
 procedure TFrmMain.OnTitleCloseClick(Sender: TObject);
 begin
-  Close;
+  if not HideToTrayOnClose then Close;
+end;
+
+function TFrmMain.HideToTrayOnClose: Boolean;
+begin
+  Result := False;
+  if FClosing or GAppClosing or FCloseAfterOnlineSave then Exit;
+  var Store := TAppSettings.Create(ExtractFilePath(ParamStr(0)) + 'VLCModern.ini');
+  try
+    if not Store.ReadBool('General', 'CloseToTray', False) then Exit;
+  finally
+    Store.Free;
+  end;
+  if FTrayIcon = nil then
+  begin
+    FTrayIcon := TTrayIcon.Create(Self);
+    FTrayIcon.Icon.Assign(Application.Icon);
+    FTrayIcon.Hint := 'VLC Modern';
+    FTrayIcon.OnDblClick := RestoreFromTray;
+    FTrayMenu := TPopupMenu.Create(Self);
+    var TrayMenu := FTrayMenu;
+    var RestoreItem := TMenuItem.Create(TrayMenu);
+    RestoreItem.Caption := Translate('Restore player');
+    RestoreItem.OnClick := RestoreFromTray;
+    TrayMenu.Items.Add(RestoreItem);
+    var PlayItem := TMenuItem.Create(TrayMenu);
+    PlayItem.Caption := Translate('Play/Pause');
+    PlayItem.OnClick := mnuPlayPauseClick;
+    TrayMenu.Items.Add(PlayItem);
+    var StopItem := TMenuItem.Create(TrayMenu);
+    StopItem.Caption := Translate('Stop');
+    StopItem.OnClick := mnuStopClick;
+    TrayMenu.Items.Add(StopItem);
+    var ExitItem := TMenuItem.Create(TrayMenu);
+    ExitItem.Caption := Translate('Exit');
+    ExitItem.OnClick := mnuExitClick;
+    TrayMenu.Items.Add(ExitItem);
+    FTrayIcon.OnMouseUp := TrayMouseUp;
+  end;
+  ClosePlayerMenus;
+  if Assigned(FSpeedFlyout) then FSpeedFlyout.Dismiss;
+  if Assigned(FDockWindow) then FDockWindow.Dismiss;
+  if Assigned(FPreviewWindow) then FPreviewWindow.Dismiss;
+  FTrayIcon.Visible := True;
+  Hide;
+  UpdateFloatingControls(nil);
+  Result := True;
+end;
+
+procedure TFrmMain.TrayMouseUp(Sender: TObject; Button: TMouseButton;
+  Shift: TShiftState; X, Y: Integer);
+begin
+  if Button = mbRight then ShowPlayerMenu(Self, FTrayMenu.Items, Mouse.CursorPos);
+end;
+
+procedure TFrmMain.RestoreFromTray(Sender: TObject);
+begin
+  if WindowState = wsMinimized then WindowState := wsNormal;
+  Show;
+  BringToFront;
+  SetForegroundWindow(Handle);
+  if Assigned(FTrayIcon) then FTrayIcon.Visible := False;
+end;
+
+procedure TFrmMain.CloseFloatingPlayback(Sender: TObject);
+begin
+  ToggleFloatingPlayback(nil);
+  mnuStopClick(nil);
+end;
+
+// The timeline preview card follows the theme. Its fill is the palette
+// background, which TRoundedPreviewImage also paints behind its rounded
+// corners (dark keeps its exact previous look: $181818 with a $3C3C3C edge).
+procedure TFrmMain.ApplySeekPreviewTheme;
+begin
+  if not Assigned(cardSeekPreview) then Exit;
+  cardSeekPreview.CardColor := DP_COLOR_BG;
+  if PlayerLightTheme then cardSeekPreview.BorderColor := DP_COLOR_BORDER
+  else cardSeekPreview.BorderColor := $003C3C3C;
+  if Assigned(FPreviewWindow) then
+  begin
+    FPreviewWindow.Color := cardSeekPreview.CardColor;
+    if FPreviewWindow.HandleAllocated then EnableDwmRoundedCorners(FPreviewWindow.Handle);
+  end;
+  if Assigned(lblSeekPreviewTime) then
+    if PlayerLightTheme then lblSeekPreviewTime.Font.Color := DP_COLOR_TEXT
+    else lblSeekPreviewTime.Font.Color := clWhite;
+  if Assigned(imgSeekPreview) then imgSeekPreview.Invalidate;
+  cardSeekPreview.Invalidate;
+end;
+
+procedure TFrmMain.UpdateFloatingControls(Sender: TObject);
+const
+  TimelineColor = $00202020;
+  function Scale(Value: Integer): Integer;
+  begin
+    Result := MulDiv(Value, CurrentPPI, 96);
+  end;
+  procedure HideFloatingLayers;
+  begin
+    if Assigned(FFloatingOverlay) then FFloatingOverlay.Dismiss;
+    if Assigned(FFloatingBar) and FFloatingBar.Visible then FFloatingBar.Dismiss;
+  end;
+begin
+  var CursorPos: TPoint;
+  // While the window is dragged or resized the layers stay hidden; they
+  // return at the new bounds when the move ends, so nothing trails behind.
+  if not FFloatingPlayback or not Visible or FInteractiveSizing or (FResizeHit <> 0) or
+     not GetCursorPos(CursorPos) or not PtInRect(BoundsRect, CursorPos) then
+  begin
+    HideFloatingLayers;
+    Exit;
+  end;
+
+  if FFloatingOverlay = nil then
+  begin
+    // Icons are drawn with per-pixel alpha over the video (smooth edges, no
+    // hover disc); indexes: 0 restore, 1 fullscreen, 2 close, 3-5 transport.
+    FFloatingOverlay := TFloatingIconLayer.Create(Self);
+    FFloatingOverlay.AddIcon(ikReturnToPlayer, ToggleFloatingPlayback, 0.62);
+    FFloatingOverlay.AddIcon(ikFullscreen, mnuFullscreenClick, 0.6);
+    FFloatingOverlay.AddIcon(ikClose, CloseFloatingPlayback, 0.54);
+    FFloatingOverlay.AddIcon(ikJumpBack, mnuJumpBackClick, 0.6);
+    FFloatingOverlay.AddIcon(ikPlay, mnuPlayPauseClick, 0.72);
+    FFloatingOverlay.AddIcon(ikJumpFwd, mnuJumpFwdClick, 0.6);
+
+    // The timeline is its own opaque window: the compositor rounds and smooths
+    // its corners (Windows 11), so no edge is blended against the colour key.
+    FFloatingBar := TPlayerFlyout.Create(Self);
+    FFloatingBar.Color := TimelineColor;
+    FFloatingBar.HandleNeeded;
+    var BarBorder: DWORD := TimelineColor;
+    DwmSetWindowAttribute(FFloatingBar.Handle, 34, @BarBorder, SizeOf(BarBorder));
+    FFloatingTimeline := TModernCardPanel.Create(FFloatingBar);
+    FFloatingTimeline.Parent := FFloatingBar;
+    FFloatingTimeline.Align := alClient;
+    FFloatingTimeline.CardColor := TimelineColor;
+    FFloatingTimeline.BorderColor := TimelineColor;
+    FFloatingTimeline.CornerRadius := 0;
+
+    FFloatingSeek := TModernSeekBar.Create(FFloatingTimeline);
+    FFloatingSeek.Parent := FFloatingTimeline;
+    FFloatingSeek.OnSeek := OnModernSeek;
+    FFloatingTime := TLabel.Create(FFloatingTimeline);
+    FFloatingTime.Parent := FFloatingTimeline;
+    FFloatingTime.Font.Color := clWhite;
+    FFloatingTime.Font.Name := 'Segoe UI';
+    FFloatingTime.Font.Size := 9;
+    FFloatingTime.Font.Quality := fqClearTypeNatural;
+    FFloatingTime.BiDiMode := bdLeftToRight;
+    FFloatingTime.Transparent := True;
+  end;
+
+  var Area := BoundsRect;
+  var Inset := Scale(8);
+  var Size := Scale(32);
+  var TopRow := Inset;
+  var RestoreLeft := Inset;
+  var FullLeft := Area.Width - Inset - Size * 2 - Scale(2);
+  var CloseLeft := Area.Width - Inset - Size;
+  if PlayerIsArabic then
+  begin
+    RestoreLeft := Area.Width - Inset - Size;
+    CloseLeft := Inset;
+    FullLeft := Inset + Size + Scale(2);
+  end;
+  FFloatingOverlay.SetIconBounds(0, Bounds(RestoreLeft, TopRow, Size, Size));
+  FFloatingOverlay.SetIconBounds(1, Bounds(FullLeft, TopRow, Size, Size));
+  FFloatingOverlay.SetIconBounds(2, Bounds(CloseLeft, TopRow, Size, Size));
+  Size := Scale(44);
+  var Gap := Scale(10);
+  var CenterLeft := (Area.Width - (3 * Size + 2 * Gap)) div 2;
+  for var I := 3 to 5 do
+    FFloatingOverlay.SetIconBounds(I, Bounds(CenterLeft + (I - 3) * (Size + Gap),
+      (Area.Height - Size) div 2, Size, Size));
+
+  if (FMediaPlayer <> nil) and (libvlc_media_player_is_playing(FMediaPlayer) <> 0) then
+    FFloatingOverlay.SetIconKind(4, ikPause)
+  else FFloatingOverlay.SetIconKind(4, ikPlay);
+  var Duration: Int64 := 0;
+  if FMediaPlayer <> nil then Duration := libvlc_media_player_get_length(FMediaPlayer);
+  var CanSeek := (Duration > 0) and (libvlc_media_player_is_seekable(FMediaPlayer) <> 0);
+  if CanSeek then
+  begin
+    var CurrentTime := Max(Int64(0), libvlc_media_player_get_time(FMediaPlayer));
+    if not FFloatingSeek.IsDragging then
+      FFloatingSeek.Position := EnsureRange(CurrentTime / Duration, 0.0, 1.0);
+    var TimeText := FormatTime(CurrentTime) +
+      ' / ' + FormatTime(Duration);
+    if FFloatingTime.Caption <> TimeText then FFloatingTime.Caption := TimeText;
+    var TrackWidth := Area.Width - 2 * Inset;
+    var TrackHeight := Scale(30);
+    var Padding := Scale(12);
+    var SeekGap := Scale(10);
+    var SeekLeft := Padding;
+    FFloatingTime.Top := Max(0, (TrackHeight - FFloatingTime.Height) div 2);
+    FFloatingTime.Left := TrackWidth - Padding - FFloatingTime.Width;
+    if PlayerIsArabic then
+    begin
+      FFloatingTime.Left := Padding;
+      SeekLeft := Padding + FFloatingTime.Width + SeekGap;
+    end;
+    // Same 24 px hit strip as the main bar (owner: a 13 px strip missed
+    // clicks and drags that the main bar takes).
+    var SeekHeight := Min(TrackHeight, Scale(24));
+    FFloatingSeek.SetBounds(SeekLeft, (TrackHeight - SeekHeight) div 2,
+      Max(1, TrackWidth - 2 * Padding - FFloatingTime.Width - SeekGap), SeekHeight);
+    var BarRect := Rect(Area.Left + Inset, Area.Bottom - Inset - TrackHeight,
+      Area.Right - Inset, Area.Bottom - Inset);
+    if not FFloatingBar.Visible or (FFloatingBar.RestingBounds <> BarRect) then
+    begin
+      FFloatingBar.Present(BarRect);
+      if not (TOSVersion.Check(10) and (TOSVersion.Build >= 22000)) then
+      begin
+        var Radius := Scale(10) * 2;
+        SetWindowRgn(FFloatingBar.Handle,
+          CreateRoundRectRgn(0, 0, BarRect.Width + 1, BarRect.Height + 1, Radius, Radius), True);
+      end;
+    end;
+  end
+  else if FFloatingBar.Visible then FFloatingBar.Dismiss;
+  if not FFloatingOverlay.Shown or (FFloatingOverlay.RestingBounds <> Area) then
+  begin
+    FFloatingOverlay.Present(Area);
+    // Keep the timeline above the transparent overlay so it receives the mouse.
+    if FFloatingBar.Visible then
+      SetWindowPos(FFloatingBar.Handle, HWND_TOP, 0, 0, 0, 0,
+        SWP_NOMOVE or SWP_NOSIZE or SWP_NOACTIVATE);
+  end;
+end;
+
+procedure TFrmMain.ToggleFloatingPlayback(Sender: TObject);
+const
+  PositionFlags = SWP_NOMOVE or SWP_NOSIZE or SWP_NOACTIVATE;
+begin
+  if FFloatingPlayback then
+  begin
+    FFloatingPlayback := False;
+    Color := FFloatingWindowColor;
+    var DefaultBorder: DWORD := $FFFFFFFF;
+    DwmSetWindowAttribute(Handle, 34, @DefaultBorder, SizeOf(DefaultBorder));
+    FFloatingHover.Enabled := False;
+    UpdateFloatingControls(nil);
+    if Assigned(modernTitleBar) then modernTitleBar.Visible := FFloatingTitleVisible;
+    Constraints.MinWidth := FFloatingMinWidth;
+    Constraints.MinHeight := FFloatingMinHeight;
+    BoundsRect := FFloatingBounds;
+    WindowState := FFloatingState;
+    pnlMenuBar.Visible := FFloatingMenu;
+    pnlBottom.Visible := FFloatingDock;
+    SetPlaylistVisible(FFloatingPlaylist, False);
+    if FFloatingWasTopmost then SetWindowPos(Handle, HWND_TOPMOST, 0, 0, 0, 0, PositionFlags)
+    else SetWindowPos(Handle, HWND_NOTOPMOST, 0, 0, 0, 0, PositionFlags);
+  end
+  else
+  begin
+    if FIsFullscreen then mnuFullscreenClick(nil);
+    FFloatingState := WindowState;
+    if WindowState <> wsNormal then WindowState := wsNormal;
+    FFloatingBounds := BoundsRect;
+    FFloatingWasTopmost := (GetWindowLong(Handle, GWL_EXSTYLE) and WS_EX_TOPMOST) <> 0;
+    FFloatingMenu := pnlMenuBar.Visible;
+    FFloatingDock := pnlBottom.Visible;
+    FFloatingPlaylist := FPlaylistTarget;
+    FFloatingMinWidth := Constraints.MinWidth;
+    FFloatingMinHeight := Constraints.MinHeight;
+    FFloatingPlayback := True;
+    FFloatingWindowColor := Color;
+    Color := clBlack;
+    var FloatingBorder: DWORD := $00202020;
+    DwmSetWindowAttribute(Handle, 34, @FloatingBorder, SizeOf(FloatingBorder));
+    FFloatingTitleVisible := Assigned(modernTitleBar) and modernTitleBar.Visible;
+    if Assigned(modernTitleBar) then modernTitleBar.Visible := False;
+    if FFloatingHover = nil then
+    begin
+      FFloatingHover := TTimer.Create(Self);
+      FFloatingHover.Enabled := False;
+      FFloatingHover.Interval := 60;
+      FFloatingHover.OnTimer := UpdateFloatingControls;
+    end;
+
+    var Area := Monitor.WorkareaRect;
+    Constraints.MinWidth := Min(Area.Width, MulDiv(320, CurrentPPI, 96));
+    Constraints.MinHeight := Min(Area.Height, MulDiv(200, CurrentPPI, 96));
+    pnlMenuBar.Visible := False;
+    pnlBottom.Visible := False;
+    SetPlaylistVisible(False, False);
+    var Gap := MulDiv(16, CurrentPPI, 96);
+    var W := Min(Area.Width, MulDiv(420, CurrentPPI, 96));
+    var H := Min(Area.Height, MulDiv(270, CurrentPPI, 96));
+    SetBounds(Max(Area.Left, Area.Right - W - Gap),
+      Max(Area.Top, Area.Bottom - H - Gap), W, H);
+    SetWindowPos(Handle, HWND_TOPMOST, 0, 0, 0, 0, PositionFlags);
+  end;
+  if FFloatingPlayback then
+  begin
+    UpdateFloatingControls(nil);
+    FFloatingHover.Enabled := True;
+  end;
+  if Assigned(FFloatingMenuItem) then FFloatingMenuItem.Checked := FFloatingPlayback;
 end;
 
 procedure TFrmMain.AdjustVolume(Delta: Integer);
@@ -2672,8 +3681,7 @@ var
   G: TGPGraphics;
   Path: TGPGraphicsPath;
   Brush: TGPSolidBrush;
-  Pen: TGPPen;
-  BgColor, PenColor: TGPColor;
+  BgColor: TGPColor;
   ItemText: string;
   TextRect: TRect;
   IsCurrent: Boolean;
@@ -2689,16 +3697,8 @@ begin
   try
     G.SetSmoothingMode(SmoothingModeAntiAlias);
 
-    if (odSelected in State) or (odFocused in State) then
-    begin
-      BgColor := MakeGDIColor(DP_COLOR_HOVER);     // Elevated #244457
-      PenColor := MakeGDIColor(DP_COLOR_BORDER);     // Accent border #00AFA5
-    end
-    else
-    begin
-      BgColor := MakeGDIColor(DP_COLOR_SURFACE);     // Surface #1D3646
-      PenColor := MakeGDIColor(DP_COLOR_SURFACE);    // Border #375263
-    end;
+    if (odSelected in State) or IsCurrent then BgColor := MakeGDIColor(DP_COLOR_HOVER)
+    else BgColor := MakeGDIColor(DP_COLOR_SURFACE);
 
     Path := TGPGraphicsPath.Create;
     try
@@ -2715,19 +3715,13 @@ begin
         Brush.Free;
       end;
 
-      Pen := TGPPen.Create(PenColor, 1.0);
-      try
-        G.DrawPath(Pen, Path);
-      finally
-        Pen.Free;
-      end;
     finally
       Path.Free;
     end;
 
     if IsCurrent then
     begin
-      Brush := TGPSolidBrush.Create(MakeColor(255, 0, $AF, $A5));
+      Brush := TGPSolidBrush.Create(MakeGDIColor(DP_COLOR_MUTED));
       try
         var DotX := Rect.Left + 12;
         if PlayerIsArabic then DotX := Rect.Right - 20;
@@ -2746,7 +3740,7 @@ begin
   ListBox.Canvas.Font.Size := 9;
   if IsCurrent then
   begin
-    ListBox.Canvas.Font.Color := DP_COLOR_ACCENT;
+    ListBox.Canvas.Font.Color := DP_COLOR_TEXT;
     ListBox.Canvas.Font.Style := [fsBold];
   end
   else
@@ -2782,11 +3776,11 @@ begin
 end;
 
 procedure TFrmMain.FormCreate(Sender: TObject);
-var
-  PluginsDir: string;
 begin
   GAppClosing:=False;
   ReloadPlayerPreferences;
+  InitializePremiumCore;
+  InitializeAudioRouting;
   EnableDwmRoundedCorners(Handle);
 
   DragAcceptFiles(Handle, True);
@@ -2815,15 +3809,22 @@ begin
     pnlRoot.WindowProc := RootDropWndProc;
   end;
   FPlaylistPaths := TStringList.Create;
+  FIPTVResumeKeys := TDictionary<string, string>.Create;
+  FIPTVPlaybackURLs := TDictionary<string,string>.Create;
+  FIPTVPlaybackOptions := TDictionary<string,TArray<string>>.Create;
+  FIPTVPolicyRefs := TDictionary<string,TIPTVPolicyReference>.Create;
+  FIPTVFiniteMedia := TDictionary<string,Boolean>.Create;
+  FIPTVNextLookupGeneration:=-1;
   FStalkerSources := TDictionary<string, TStalkerPlaylistSource>.Create;
   FStalkerTimer := TTimer.Create(Self);
   FStalkerTimer.Enabled := False;
-  FStalkerTimer.Interval := 80;
+  FStalkerTimer.Interval := 15;
   FStalkerTimer.OnTimer := PollStalkerPlayback;
   FImports := TQueue<IMediaImport>.Create;
   FManualSubtitles := TStringList.Create;
   FGeneratedSubtitles := TStringList.Create;
   FPlaylistOptions := TObjectDictionary<string, TStringList>.Create([doOwnsValues]);
+  FActiveRendererIndex := -1;
   FCurrentPlaylistIndex := -1;
   FPendingVolume := -1;
   FPendingSeek := -1;
@@ -2845,6 +3846,16 @@ begin
   lblOSD.Visible := False;
 
   var OnlineSave := TMenuItem.Create(Self);
+  var Search := TMenuItem.Create(Self);
+  Search.Caption := 'Quick search';
+  Search.ShortCut := ShortCut(Ord('K'), [ssCtrl]);
+  Search.OnClick := OpenCommandPaletteClick;
+  mnuTools.Insert(0, Search);
+  FFloatingMenuItem := TMenuItem.Create(Self);
+  FFloatingMenuItem.Caption := 'Floating player';
+  FFloatingMenuItem.ShortCut := ShortCut(Ord('M'), [ssCtrl, ssShift]);
+  FFloatingMenuItem.OnClick := ToggleFloatingPlayback;
+  mnuView.Add(FFloatingMenuItem);
   OnlineSave.Caption := 'Save YouTube Video...';
   OnlineSave.OnClick := SaveOnlineVideoClick;
   mnuTools.Add(OnlineSave);
@@ -2879,26 +3890,12 @@ begin
   RepositionModernControls;
   UpdateRecentMediaMenu;
 
-  try
-    ApplyPendingComponents;
-  except
-    on E: Exception do PlayerMessage('Could not activate playback plugins: ' + LocalizeExceptionText(E));
-  end;
-  // Setup LibVLC
-  PluginsDir := PlaybackPluginsPath;
-  SetLibVLCPluginPath(PluginsDir);
-
-  if not LoadLibVLC('') then
-  begin
-    PlayerMessage('Failed to load libvlc.dll! Make sure libvlc.dll, libvlccore.dll and plugins folder are next to the executable.');
-    Exit;
-  end;
-
+  BeginPlaybackRuntimeInitialization;
   FPendingVolume := FSettings.StartupVolume;
   modernVolumeSlider.Volume := FSettings.StartupVolume;
   tbVolume.Position := FSettings.StartupVolume;
 
-  PopulateThemesMenu(mnuThemes);
+  // Tools > Theme / Style opens the interface window directly (no submenu arrow).
   PopulateThemesMenu(popThemes);
 
   if FSettings.RememberWindow then
@@ -2936,61 +3933,73 @@ begin
       OpenScreenCapture
     else if StartsText('/volume=', P) then
     begin
-      tbVolume.Position := EnsureRange(StrToIntDef(Copy(P, 9, MaxInt), 100), 0, 200);
-      if FMediaPlayer <> nil then libvlc_audio_set_volume(FMediaPlayer, tbVolume.Position);
+      FPendingVolume := EnsureRange(StrToIntDef(Copy(P, 9, MaxInt), 100), 0, 200);
+      tbVolume.Position := FPendingVolume;
+      modernVolumeSlider.Volume := FPendingVolume;
     end
     else if StartsText('/seek=', P) then
-      FPendingResume := StrToInt64Def(Copy(P, 7, MaxInt), 0) * 1000
+      FInitialSeekMS := EnsureRange(StrToInt64Def(Copy(P, 7, MaxInt), 0),
+        Int64(0), High(Int64) div 1000) * 1000
     else if StartsText('/sub=', P) then
     begin
       var SubPath := Trim(Copy(P, 6, MaxInt));
       if StartsStr('"', SubPath) and EndsStr('"', SubPath) then
         SubPath := Copy(SubPath, 2, Length(SubPath) - 2);
-      if FileExists(SubPath) and (FMediaPlayer <> nil) then
-        libvlc_video_set_subtitle_file(FMediaPlayer, PAnsiChar(UTF8Encode(SubPath)));
+      if (SubPath<>'') and (MediaPathNeedsBackgroundIO(SubPath) or FileExists(SubPath)) then
+        FInitialSubtitlePath := SubPath;
     end
-    else if FileExists(P) or P.Contains('://') then
+    // Extension first: FileExists on a UNC/redirected path would block the UI thread until the SMB timeout.
+    else if (P<>'') and MatchText(LowerCase(ExtractFileExt(P)), ['.m3u', '.m3u8', '.pls']) and
+      (MediaPathNeedsBackgroundIO(P) or FileExists(P)) then
+    begin
+      // Playlist files are expanded by the importer (as with drag-and-drop), not queued as one media item.
+      if FCmdPlaylistImports = nil then FCmdPlaylistImports := TStringList.Create;
+      FCmdPlaylistImports.Add(P);
+    end
+    else if (P<>'') and (P.Contains('://') or MediaPathNeedsBackgroundIO(P) or FileExists(P)) then
     begin
       FPlaylistPaths.Add(P);
-      lstPlaylist.Items.Add(ExtractFileName(P));
+      lstPlaylist.Items.Add(MediaDisplayName(P));
     end;
   end;
 
+  UpdateRendererMenu(mnuRenderer); // gives Renderer its submenu before the first open
   tmrUpdate.Enabled := True;
 end;
 
 procedure TFrmMain.FormShow(Sender: TObject);
 begin
   PublishPlayerWindow(Handle);
+  DragAcceptFiles(Handle, True);
+  if Assigned(pnlVideo) and pnlVideo.HandleAllocated then DragAcceptFiles(pnlVideo.Handle, True);
+  if Assigned(pnlVideoContainer) and pnlVideoContainer.HandleAllocated then DragAcceptFiles(pnlVideoContainer.Handle, True);
+  if Assigned(lstPlaylist) and lstPlaylist.HandleAllocated then DragAcceptFiles(lstPlaylist.Handle, True);
+  if Assigned(pnlRoot) and pnlRoot.HandleAllocated then DragAcceptFiles(pnlRoot.Handle, True);
   if not FShownOnce then
   begin
     FShownOnce := True;
-    if not PlaybackPluginsInstalled and not TDirectory.Exists(
-      PlayerDataPath('plugins.pending')) then
-    begin
-      var Store := TAppSettings.Create(ExtractFilePath(ParamStr(0)) + 'VLCModern.ini');
-      try
-        var Key := 'Prompted-' + THashSHA2.GetHashString(LowerCase(ExtractFilePath(ParamStr(0))));
-        if not Store.ReadBool('RuntimeComponents', Key, False) then
+    if not PlayerSafeMode then StartScheduledUpdateChecks(Self);
+    if PlayerSafeMode then
+      TThread.ForceQueue(nil,TThreadProcedure(procedure
         begin
-          Store.WriteBool('RuntimeComponents', Key, True);
-          TThread.ForceQueue(nil,
-            procedure
-            begin
-              if not GAppClosing then ShowRuntimeComponents(Self);
-            end);
-        end;
-      finally Store.Free; end;
-    end;
-
+          if GAppClosing then Exit;
+          PlayerMessage('Safe session: optional effects and automatic startup actions are disabled. Saved preferences were retained. '+
+            'Use Tools > Media library and playback > Diagnostics and system > Recover last session to choose whether to reopen media.');
+        end));
     if Assigned(FTaskbarMgr) and not FTaskbarMgr.ButtonsAdded then
       FTaskbarMgr.InitButtons(Handle);
 
     TThread.ForceQueue(nil,
-      procedure
+      TThreadProcedure(procedure
       begin
         if not GAppClosing then InitEQPresetsMenu;
-      end);
+      end));
+
+    if FCmdPlaylistImports <> nil then
+    begin
+      var Imports := FCmdPlaylistImports; FCmdPlaylistImports := nil;
+      try FPlayNextImport := True; QueueMediaFiles(Imports); finally Imports.Free; end;
+    end;
 
     // Attach HWND safely after window is fully rendered
     if (FMediaPlayer <> nil) and pnlVideo.HandleAllocated then
@@ -3001,14 +4010,7 @@ begin
       end;
     end;
 
-    if (FPlaylistPaths.Count > 0) or FSettings.StartFullscreen then
-      TThread.ForceQueue(nil,
-        procedure
-        begin
-          if GAppClosing or not IsWindowVisible(Handle) then Exit;
-          if (FCurrentMedia = nil) and (FPlaylistPaths.Count > 0) then PlayMediaAtIndex(0);
-          if FSettings.StartFullscreen and not FIsFullscreen then mnuFullscreenClick(nil);
-        end);
+    QueueInitialPlayback;
 
   end;
 end;
@@ -3021,6 +4023,8 @@ var
   Bmp: TBitmap;
   Png: TPngImage;
 begin
+  if (FDecodedFrameImage<>nil) and FDecodedFrameImage.Visible then
+  begin Vcl.Clipbrd.Clipboard.Assign(FDecodedFrameImage.Picture.Bitmap);ShowOSD('Decoded frame copied to clipboard.');Exit;end;
   if FMediaPlayer = nil then Exit;
   TempDir := IncludeTrailingPathDelimiter(TPath.GetTempPath);
   TempFile := TempDir + Format('vlc_snap_%d_%d.png', [GetCurrentProcessId, GetTickCount]);
@@ -3058,6 +4062,25 @@ end;
 
 procedure TFrmMain.FormCloseQuery(Sender: TObject; var CanClose: Boolean);
 begin
+  if not FClosing then
+  begin
+    OnSeekBarLeave(nil);
+    if FSeekDecoder <> nil then FSeekDecoder.Close;
+    FTimeShiftDeferredOpen:=nil;
+    StopLocalTimeShift;
+    if (FMultiviewWindow<>nil) and not FMultiviewWindow.Idle then FMultiviewWindow.BeginClose;
+    if (FIsolatedPlayer<>nil) and not FIsolatedPlayer.IsIdle then FIsolatedPlayer.BeginClose;
+    if (FClipExportJob<>nil) and not FClipExportJob.Snapshot.Finished then FClipExportJob.Cancel;
+    if ((FSeekDecoder<>nil) and not FSeekDecoder.Finished) or
+      ((FTimeShiftDraining<>nil) and not FTimeShiftDraining.InputStopped) or
+      ((FMultiviewWindow<>nil) and not FMultiviewWindow.Idle) or
+      ((FIsolatedPlayer<>nil) and not FIsolatedPlayer.IsIdle) or
+      ((FClipExportJob<>nil) and not FClipExportJob.Snapshot.Finished) then
+    begin
+      CanClose:=False;FCloseAfterPremiumJobs:=True;
+      ShowOSD('Closing background playback connections...');Exit;
+    end;
+  end;
   if Assigned(FOnlineVideoSaveProgress) and (FOnlineVideoSaveProgress.Task <> nil) then
   begin
     CanClose := False;
@@ -3070,11 +4093,14 @@ begin
     CanClose := True;
     Exit;
   end;
+  if FFloatingPlayback then ToggleFloatingPlayback(nil);
   FClosing := True;
   GAppClosing := True;
   FUIReady := False;
 
   // 1. Immediately disable all active timers
+  EndStalkerPulse;
+  EndRecordingStalkerPulse;
   if Assigned(tmrUpdate) then tmrUpdate.Enabled := False;
   if Assigned(tmrOSD) then tmrOSD.Enabled := False;
   if Assigned(FPlaylistTimer) then FPlaylistTimer.Enabled := False;
@@ -3200,8 +4226,132 @@ begin
   Application.Terminate;
 end;
 
+{$IFDEF QA_HOOK}
+type
+  TQASeekBarCrack = class(TModernSeekBar);
+{$ENDIF}
+
 procedure TFrmMain.WndProc(var Message: TMessage);
 begin
+{$IFDEF QA_HOOK}
+  // QA-only: compiled into the isolated test build only (-DQA_HOOK); absent from release builds.
+  // Lets the private-desktop harness trigger modifier-key commands without real input.
+  if Message.Msg = WM_APP + $5A then
+  begin
+    case Message.WParam of
+      1: AdjustSpeed(+0.1);
+      2: AdjustSpeed(-0.1);
+      3: TakeCleanSnapshot;
+      4: mnuABRepeatClick(nil);
+      5: GenerateAnimatedGif;
+      6: GenerateThumbnailSheet;
+      7: begin
+           var L := TStringList.Create;
+           try L.Add(GetEnvironmentVariable('VLCQA_IMPORT')); FPlayNextImport := True; QueueMediaFiles(L); finally L.Free; end;
+         end;
+      8: begin
+           var D := 'imports=' + IntToStr(FImports.Count) + ' playlist=' + IntToStr(FPlaylistPaths.Count) + ' player=' + BoolToStr(FMediaPlayer <> nil, True) + ' tmr=' + BoolToStr(tmrUpdate.Enabled, True) + ' closing=' + BoolToStr(FClosing, True) + ' pcm=' + BoolToStr(FPCMContinuity <> nil, True) + ' trans=' + IntToStr(FPCMTransitions) + ' idx=' + IntToStr(FCurrentPlaylistIndex) + ' src=' + ExtractFileName(FCurrentFile);
+           if FImports.Count > 0 then D := D + ' finished=' + BoolToStr(FImports.Peek.Finished, True) + ' err=' + FImports.Peek.ErrorText;
+           TFile.WriteAllText(ExtractFilePath(ParamStr(0)) + 'qa_import.txt', D);
+         end;
+      9: begin
+           var D := 'hud.visible=' + BoolToStr(lblStatsHUD.Visible, True) + ' parentshowing=' + BoolToStr(lblStatsHUD.Parent.Showing, True) +
+             ' parent=' + lblStatsHUD.Parent.ClassName + '/' + lblStatsHUD.Parent.Name + ' rect=' + IntToStr(lblStatsHUD.Left) + ',' + IntToStr(lblStatsHUD.Top) + ',' +
+             IntToStr(lblStatsHUD.Width) + 'x' + IntToStr(lblStatsHUD.Height) + ' caption=' + Copy(StringReplace(lblStatsHUD.Caption, #13#10, '|', [rfReplaceAll]), 1, 120) +
+             ' player=' + BoolToStr(FMediaPlayer <> nil, True);
+           TFile.WriteAllText(ExtractFilePath(ParamStr(0)) + 'qa_hud.txt', D);
+         end;
+      11: begin
+           var D := 'screenPPI=' + IntToStr(Screen.PixelsPerInch) + ' desk=' + IntToStr(Screen.DesktopWidth) + 'x' + IntToStr(Screen.DesktopHeight) + sLineBreak;
+           for var FI := 0 to Screen.FormCount - 1 do
+             D := D + Screen.Forms[FI].ClassName + ' ppi=' + IntToStr(Screen.Forms[FI].CurrentPPI) + ' win=' + IntToStr(Screen.Forms[FI].Left) + ',' + IntToStr(Screen.Forms[FI].Top) + ',' +
+               IntToStr(Screen.Forms[FI].Width) + 'x' + IntToStr(Screen.Forms[FI].Height) + ' client=' + IntToStr(Screen.Forms[FI].ClientWidth) + 'x' + IntToStr(Screen.Forms[FI].ClientHeight) +
+               ' wa=' + IntToStr(Screen.Forms[FI].Monitor.WorkareaRect.Width) + sLineBreak;
+           TFile.WriteAllText(ExtractFilePath(ParamStr(0)) + 'qa_forms.txt', D);
+         end;
+      20: begin
+           // QA-only virtual pointer: enters the production TModernSeekBar.MouseMove
+           // path (hover -> OnSeekBarHover -> seek preview) at LParam/1000 of the bar.
+           var Bar := modernSeekBar;
+           var HoverX := EnsureRange(MulDiv(Bar.Width, Integer(Message.LParam), 1000), 0, Bar.Width - 1);
+           TQASeekBarCrack(Bar).MouseMove([], HoverX, Bar.Height div 2);
+         end;
+      21: modernSeekBar.Perform(CM_MOUSELEAVE, 0, 0);
+      22: begin
+           var D := 'hoverActive=' + BoolToStr(FSeekHoverActive, True) + ' ready=' + BoolToStr(FPlaybackStartupReady, True) +
+             ' previewWnd=' + BoolToStr(Assigned(FPreviewWindow) and FPreviewWindow.Visible, True) +
+             ' card=' + BoolToStr(Assigned(cardSeekPreview) and cardSeekPreview.Visible, True) +
+             ' hasFrame=' + BoolToStr(Assigned(FSeekDecoder) and FSeekDecoder.HasFrame, True) +
+             ' phase=' + IntToStr(Ord(FPlaybackSession.Phase)) + ' len=' + IntToStr(libvlc_media_player_get_length(FMediaPlayer)) +
+             ' status=' + SeekPreviewStatus + ' file=' + FCurrentFile;
+           TFile.WriteAllText(ExtractFilePath(ParamStr(0)) + 'qa_seek.txt', D, TEncoding.UTF8);
+         end;
+      24: begin
+           // QA-only: what the vout renders (snapshot) and which child windows sit in pnlVideo.
+           if FMediaPlayer <> nil then
+             libvlc_video_take_snapshot(FMediaPlayer, 0, PAnsiChar(AnsiString(ExtractFilePath(ParamStr(0)) + 'qa_snap' + IntToStr(GetTickCount64 mod 100000) + '.png')), 0, 0);
+           var CW := '';
+           var Child := GetWindow(pnlVideo.Handle, GW_CHILD);
+           while Child <> 0 do
+           begin
+             var Cls: array[0..127] of Char; var R: TRect;
+             GetClassName(Child, Cls, 128); GetWindowRect(Child, R);
+             CW := CW + Format('[%s vis=%s %dx%d@%d,%d]', [Cls, BoolToStr(IsWindowVisible(Child), True), R.Width, R.Height, R.Left, R.Top]);
+             Child := GetWindow(Child, GW_HWNDNEXT);
+           end;
+           TFile.AppendAllText(ExtractFilePath(ParamStr(0)) + 'qa_ts.txt', 'children ' + CW + ' pnl=' + IntToStr(pnlVideo.Width) + 'x' + IntToStr(pnlVideo.Height) + sLineBreak);
+         end;
+      23: begin
+           var TS := 'tick=' + IntToStr(GetTickCount64) + ' session=' + BoolToStr(FTimeShiftSession <> nil, True);
+           if FTimeShiftSession <> nil then
+           begin
+             var Sn := FTimeShiftSession.Snapshot;
+             TS := TS + ' buffered=' + IntToStr(Sn.BufferedBytes) + ' window=' + IntToStr(Sn.WindowMilliseconds) +
+               ' finished=' + BoolToStr(Sn.Finished, True) + ' err=' + Sn.ErrorCode + ' canseek=' + BoolToStr(Sn.CanSeek, True);
+           end;
+           if FTimeShiftPlayback <> nil then TS := TS + ' delay=' + IntToStr(TimeShiftDelayMS);
+           if (FCurrentMedia <> nil) and Assigned(libvlc_media_get_stats) then
+           begin
+             var St: TLibVLCMediaStats;
+             if libvlc_media_get_stats(FCurrentMedia, @St) <> 0 then
+               TS := TS + Format(' read=%d demux=%d decV=%d decA=%d disp=%d lost=%d corrupt=%d discont=%d', [St.ReadBytes, St.DemuxReadBytes, St.DecodedVideo, St.DecodedAudio, St.DisplayedPictures, St.LostPictures, St.DemuxCorrupted, St.DemuxDiscontinuity]);
+           end;
+           TS := TS + ' vlcTime=' + IntToStr(libvlc_media_player_get_time(FMediaPlayer)) + ' pos=' + FloatToStr(libvlc_media_player_get_position(FMediaPlayer));
+           TS := TS + ' vlcState=' + IntToStr(Ord(libvlc_media_player_get_state(FMediaPlayer)));
+           TFile.AppendAllText(ExtractFilePath(ParamStr(0)) + 'qa_ts.txt', TS + sLineBreak);
+         end;
+      25: if Assigned(FrmIPTV) then
+            TFile.WriteAllText(ExtractFilePath(ParamStr(0)) + 'qa_iptv.txt', FrmIPTV.QAState, TEncoding.UTF8);
+      12: if Assigned(FrmIPTV) then FrmIPTV.btnWatchClick(nil);
+      13: if FMediaPlayer <> nil then
+          begin
+            EnsureVideoAdjustEnabled;
+            TFile.AppendAllText(ExtractFilePath(ParamStr(0)) + 'qa_adjust.txt', Format('before contrast=%.3f bright=%.3f gamma=%.3f sat=%.3f hue=%.3f'+sLineBreak, [libvlc_video_get_adjust_float(FMediaPlayer, libvlc_adjust_Contrast), libvlc_video_get_adjust_float(FMediaPlayer, libvlc_adjust_Brightness), libvlc_video_get_adjust_float(FMediaPlayer, libvlc_adjust_Gamma), libvlc_video_get_adjust_float(FMediaPlayer, libvlc_adjust_Saturation), libvlc_video_get_adjust_float(FMediaPlayer, libvlc_adjust_Hue)], TFormatSettings.Invariant));
+            case Message.LParam of
+              1: libvlc_video_set_adjust_float(FMediaPlayer, libvlc_adjust_Contrast, 1.15);
+              2: libvlc_video_set_adjust_float(FMediaPlayer, libvlc_adjust_Gamma, 1.10);
+              3: libvlc_video_set_adjust_float(FMediaPlayer, libvlc_adjust_Saturation, 1.10);
+              4: libvlc_video_set_adjust_float(FMediaPlayer, libvlc_adjust_Saturation, 0.0);
+              5: libvlc_video_set_adjust_float(FMediaPlayer, libvlc_adjust_Brightness, 0.95);
+              6: libvlc_video_set_adjust_float(FMediaPlayer, libvlc_adjust_Hue, 0.0);
+              7: libvlc_video_set_adjust_float(FMediaPlayer, libvlc_adjust_Contrast, 1.0);
+              8: libvlc_video_set_adjust_float(FMediaPlayer, libvlc_adjust_Contrast, 1.05);
+              9: libvlc_video_set_adjust_float(FMediaPlayer, libvlc_adjust_Contrast, 0.9);
+            end;
+          end;
+      10: if FMediaPlayer <> nil then
+           TFile.AppendAllText(ExtractFilePath(ParamStr(0)) + 'qa_time.txt',
+             'time=' + IntToStr(libvlc_media_player_get_time(FMediaPlayer)) + ' state=' + IntToStr(Ord(libvlc_media_player_get_state(FMediaPlayer))) + sLineBreak);
+    end;
+    Message.Result := 1;
+    Exit;
+  end;
+{$ENDIF}
+  if (Message.Msg = WM_CLOSE) and HideToTrayOnClose then
+  begin
+    Message.Result := 0;
+    Exit;
+  end;
   if FClosing or GAppClosing then
   begin
     case Message.Msg of
@@ -3224,6 +4374,50 @@ begin
         end;
       end;
     end;
+  end;
+  case Message.Msg of
+    WM_NCLBUTTONDOWN:
+      if (WindowState = wsNormal) and not FIsFullscreen and
+         (Message.WParam >= HTLEFT) and (Message.WParam <= HTBOTTOMRIGHT) then
+      begin
+        FResizeHit := Message.WParam;
+        FResizeStart := Point(SmallInt(LoWord(Message.LParam)), SmallInt(HiWord(Message.LParam)));
+        GetWindowRect(Handle, FResizeBounds);
+        Winapi.Windows.SetCapture(Handle);
+        Perform(WM_ENTERSIZEMOVE, 0, 0);
+        Message.Result := 0;
+        Exit;
+      end;
+    WM_MOUSEMOVE:
+      if FResizeHit <> 0 then
+      begin
+        var Cursor := ClientToScreen(Point(SmallInt(LoWord(Message.LParam)),
+          SmallInt(HiWord(Message.LParam))));
+        var DX := Cursor.X-FResizeStart.X;
+        var DY := Cursor.Y-FResizeStart.Y;
+        var R := FResizeBounds;
+        var MinW := Max(1, Constraints.MinWidth);
+        var MinH := Max(1, Constraints.MinHeight);
+        if FResizeHit in [HTLEFT, HTTOPLEFT, HTBOTTOMLEFT] then
+          R.Left := Min(R.Right-MinW, R.Left+DX)
+        else if FResizeHit in [HTRIGHT, HTTOPRIGHT, HTBOTTOMRIGHT] then
+          R.Right := Max(R.Left+MinW, R.Right+DX);
+        if FResizeHit in [HTTOP, HTTOPLEFT, HTTOPRIGHT] then
+          R.Top := Min(R.Bottom-MinH, R.Top+DY)
+        else if FResizeHit in [HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT] then
+          R.Bottom := Max(R.Top+MinH, R.Bottom+DY);
+        SetWindowPos(Handle, 0, R.Left, R.Top, R.Width, R.Height,
+          SWP_NOZORDER or SWP_NOACTIVATE);
+        Message.Result := 0;
+        Exit;
+      end;
+    WM_LBUTTONUP, WM_CANCELMODE, WM_CAPTURECHANGED:
+      if FResizeHit <> 0 then
+      begin
+        FResizeHit := 0;
+        if GetCapture = Handle then ReleaseCapture;
+        Perform(WM_EXITSIZEMOVE, 0, 0);
+      end;
   end;
   if Message.Msg = WM_ENTERSIZEMOVE then
   begin
@@ -3254,6 +4448,26 @@ begin
   FClosing := True;
   GAppClosing := True;
   FUIReady := False;
+  if FAudioDevices<>nil then FAudioDevices.Cancel;
+  FAudioDevices:=nil;
+  ClosePremiumCore;
+  EndStalkerPulse;
+  EndRecordingStalkerPulse;
+  FIPTVAfterInit := nil;
+  if FIPTVInitTask <> nil then FIPTVInitTask.Cancel;
+  if FIPTVStateTask <> nil then FIPTVStateTask.Cancel;
+  FPlatformRecoveryBudget.Complete(FPlatformMedia.StableID);
+  TYtDlpResolver.CancelPending;
+  TYtDlpResolver.Shutdown(1500);
+  TOpenSubtitlesDownloader.Shutdown(1500);
+  if FMediaExportJob <> nil then
+  begin
+    FMediaExportJob.Cancel;
+    // Capture workers never Synchronize with VCL, so this cannot create a
+    // main-thread callback deadlock. Never unload native code while it runs.
+    FMediaExportJob.WaitFor(INFINITE);
+    FMediaExportJob := nil;
+  end;
   UnpublishPlayerWindow(Handle);
 
   if Assigned(FOldVideoWndProc) and Assigned(pnlVideo) then
@@ -3298,6 +4512,11 @@ begin
   FreeAndNil(FrmPreferences);
   FreeAndNil(FrmIPTV);
   FreeAndNil(FrmOpenMedia);
+  if FIPTVRecordingResolve<>nil then FIPTVRecordingResolve.Cancel;
+  FIPTVRecordingResolve:=nil;
+  if FIPTVRecorder<>nil then FIPTVRecorder.Close;
+  FreeAndNil(FIPTVRecorder);
+  FIPTVRecordingJobs:=nil;
 
   if FMediaPlayer <> nil then
   begin
@@ -3345,6 +4564,21 @@ begin
   FreeAndNil(FPlaylistPaths);
   FStalkerTimer.Enabled := False;
   FStalkerRequest := nil;
+  FIPTVRecoveryActive := False;
+  FIPTVConnection := nil;
+  FreeAndNil(FIPTVRecovery);
+  FreeAndNil(FIPTVFiniteMedia);
+  if IPTVSubsystemReady and not CloseIPTVUserState(1500) then
+  begin
+    GlobalLog('IPTV viewing changes could not be committed or journaled.');
+    MessageBox(0,'Some IPTV viewing changes could not be saved. Check free disk space and the library data directory.',
+      'IPTV save error',MB_OK or MB_ICONERROR);
+  end;
+  ShutdownIPTVTasks(3000);
+  FreeAndNil(FIPTVPolicyRefs);
+  FreeAndNil(FIPTVPlaybackOptions);
+  FreeAndNil(FIPTVPlaybackURLs);
+  FreeAndNil(FIPTVResumeKeys);
   FreeAndNil(FStalkerSources);
   FreeAndNil(FPlaylistOptions);
   if Assigned(FPlatformCacheFiles) then
@@ -3491,6 +4725,13 @@ var
   IsPlaying: Boolean;
   State: libvlc_state_t;
 begin
+  if Msg.Msg = WM_VIDEO_EFFECT_FRAME then
+  begin
+    if not FClosing and FGPUShaderActive and Assigned(FGPUShader) then
+      FGPUShader.RenderPendingFrame;
+    Msg.Result := 0;
+    Exit;
+  end;
   if Msg.Msg = WM_DROPFILES then
   begin
     WMDropFiles(TWMDropFiles(Msg));
@@ -3552,21 +4793,112 @@ begin
     FOldPlaylistWndProc(Msg);
 end;
 
-procedure TFrmMain.OnTimeDisplayClick(Sender: TObject);
+procedure TFrmMain.UpdatePlaybackTimeDisplay(CurrentTime, Duration: Int64);
 begin
-  FShowRemainingTime := not FShowRemainingTime;
-  if (FMediaPlayer <> nil) and Assigned(libvlc_media_player_get_time) and Assigned(libvlc_media_player_get_length) then
+  if FTimeShiftSession <> nil then
   begin
-    var CurTime := libvlc_media_player_get_time(FMediaPlayer);
-    var TotalLen := libvlc_media_player_get_length(FMediaPlayer);
+    var Window := FTimeShiftSession.Snapshot;
+    var Lag := Int64(0);
+    if FTimeShiftPlayback <> nil then Lag := TimeShiftDelayMS;
+    Lag := EnsureRange(Lag, Int64(0), Window.WindowMilliseconds);
+    var Text := FormatTime(Window.WindowMilliseconds - Lag) + ' / ' + FormatTime(Window.WindowMilliseconds);
+    lblTime.Caption := Text;
+    if Assigned(modernSeekBar) then modernSeekBar.Enabled := Window.CanSeek;
     if Assigned(lblTimeDisplay) then
     begin
-      if FShowRemainingTime and (TotalLen > CurTime) then
-        lblTimeDisplay.Caption := Format('%s / -%s', [FormatTime(CurTime), FormatTime(TotalLen - CurTime)])
-      else
-        lblTimeDisplay.Caption := Format('%s / %s', [FormatTime(CurTime), FormatTime(TotalLen)]);
+      lblTimeDisplay.Caption := Text;
+      lblTimeDisplay.SetLive(Translate('LIVE'), (Lag < 1500) and (FMediaPlayer <> nil) and
+        (libvlc_media_player_get_state(FMediaPlayer) = libvlc_Playing));
+    end;
+    Exit;
+  end;
+  var HasMedia := FCurrentMedia <> nil;
+  var IsLive := HasMedia and (Duration <= 0) and
+    ((FStalkerPlaybackGeneration = FPlatformRequest) and (FStalkerPlaybackGeneration <> 0) or
+     StartsText('http://', FCurrentFile) or StartsText('https://', FCurrentFile));
+  var CanSeek := (not IsLive or not Assigned(libvlc_media_player_is_seekable) or
+    ((FMediaPlayer <> nil) and (libvlc_media_player_is_seekable(FMediaPlayer) <> 0))) and
+    (StoppedLocalLength <= 0);
+  if Assigned(modernSeekBar) and (modernSeekBar.Enabled <> CanSeek) then
+    modernSeekBar.Enabled := CanSeek;
+  // Open the preview decoder once per local video while it plays, so the
+  // first hover (even a still pointer right after opening) is instant.
+  // Warm counts only once the decoder really holds a picture of this file:
+  // a refused first attempt (size not parsed yet) is retried, not forgotten.
+  if (FSeekWarmFile = '?' + FCurrentFile) and (FSeekDecoder <> nil) and FSeekDecoder.HasFrame then
+    FSeekWarmFile := FCurrentFile; // '?' + file: requested, picture not there yet
+  if (FSeekWarmFile <> FCurrentFile) and (GetTickCount64 >= FSeekWarmNext) and HasMedia and not IsLive and (Duration > 0) and
+     (FMediaPlayer <> nil) and (libvlc_media_player_get_state(FMediaPlayer) = libvlc_Playing) and
+     not FSeekHoverActive and not PlayerSafeMode and not FIsAudioOnly and (FPCMContinuity = nil) and
+     (FTimeShiftSession = nil) and (FCurrentFile <> '') and not FCurrentFile.Contains('://') and
+     FileExists(FCurrentFile) then
+  begin
+    FSeekWarmFile := '?' + FCurrentFile;
+    FSeekWarmNext := GetTickCount64 + 700;
+    if FSeekDecoder = nil then
+    begin
+      FSeekDecoder := TSeekPreview.Create(imgSeekPreview);
+      FSeekDecoder.OnChanged := SeekPreviewChanged;
+    end;
+    FSeekDecoder.RequestSource(BuildSeekPreviewRequest(Duration div 2, Duration));
+  end;
+  // A pointer already resting on the bar when the video becomes seekable gets
+  // its preview now instead of waiting for the next mouse movement. A hover
+  // whose first request was refused (file still opening/buffering, video size
+  // not parsed yet) is re-sent here until a picture arrives; before, only a
+  // mouse movement sent it again (owner: still pointer never got a picture).
+  var SeekRetry := FSeekHoverActive and FSeekPictureCapable and
+    ((FSeekDecoder = nil) or not FSeekDecoder.HasFrame or
+     (Abs(FSeekDecoder.ImagePositionMS - FSeekHoverTarget) > 1500));
+  if CanSeek and (not FSeekHoverActive or SeekRetry) and HasMedia and not IsLive and (Duration > 0) and
+     Assigned(modernSeekBar) and modernSeekBar.Visible and IsWindowVisible(Handle) then
+  begin
+    var Cursor := Mouse.CursorPos;
+    var BarRect := TRect.Create(modernSeekBar.ClientToScreen(Point(0, 0)),
+      modernSeekBar.ClientToScreen(Point(modernSeekBar.Width, modernSeekBar.Height)));
+    if PtInRect(BarRect, Cursor) and (modernSeekBar.Parent <> nil) and (WindowFromPoint(Cursor) = modernSeekBar.Parent.Handle) then
+    begin
+      var Edge := MulDiv(10, modernSeekBar.CurrentPPI, 96);
+      var TrackW := modernSeekBar.Width - 2 * Edge;
+      if TrackW > 0 then
+        OnSeekBarHover(modernSeekBar,
+          EnsureRange((Cursor.X - BarRect.Left - Edge) / TrackW, 0.0, 1.0), Cursor);
     end;
   end;
+
+  var ClockText := FormatTime(Max(Int64(0), CurrentTime));
+  var PlainTime := ClockText;
+  var Status := '';
+  if IsLive then
+  begin
+    Status := Translate('LIVE');
+    if PlayerIsArabic then Status := #$0645#$0628#$0627#$0634#$0631;
+  end
+  else
+  begin
+    PlainTime := ClockText + ' / ' + FormatTime(Max(Int64(0), Duration));
+  end;
+  if IsLive then lblTime.Caption := Status + '  '#$2022'  ' + ClockText
+  else lblTime.Caption := PlainTime;
+
+  if not Assigned(lblTimeDisplay) then Exit;
+  var DisplayTime := PlainTime;
+  if not IsLive and FShowRemainingTime and (Duration > CurrentTime) then
+    DisplayTime := ClockText + ' / -' + FormatTime(Duration - Max(Int64(0), CurrentTime));
+  if lblTimeDisplay.Caption <> DisplayTime then lblTimeDisplay.Caption := DisplayTime;
+  lblTimeDisplay.Font.Color := DP_COLOR_MUTED;
+  lblTimeDisplay.SetLive(Status, IsLive and (FMediaPlayer <> nil) and
+    (libvlc_media_player_get_state(FMediaPlayer) = libvlc_Playing));
+  if Max(120, MulDiv(lblTimeDisplay.RequiredWidth, 96, CurrentPPI)) <> FTimeLabelW then
+    RepositionModernControls;
+end;
+
+procedure TFrmMain.OnTimeDisplayClick(Sender: TObject);
+begin
+  if (FMediaPlayer = nil) or (FCurrentMedia = nil) then Exit;
+  var Duration := libvlc_media_player_get_length(FMediaPlayer);
+  if Duration > 0 then FShowRemainingTime := not FShowRemainingTime;
+  UpdatePlaybackTimeDisplay(libvlc_media_player_get_time(FMediaPlayer), Duration);
 end;
 
 
@@ -3640,7 +4972,10 @@ var
   SearchRec: TSearchRec;
   Idx: Integer;
 begin
-  if (FCurrentFile = '') or (Pos('://', FCurrentFile) > 0) or not FileExists(FCurrentFile) then Exit;
+  if (FCurrentFile = '') or (Pos('://', FCurrentFile) > 0) then Exit;
+  if MediaPathNeedsBackgroundIO(FCurrentFile) then
+  begin ShowOSD('Choose network media through the playlist or library. Folder-neighbor scanning is disabled for this source.'); Exit; end;
+  if not FileExists(FCurrentFile) then Exit;
   Dir := IncludeTrailingPathDelimiter(ExtractFilePath(FCurrentFile));
   CurName := ExtractFileName(FCurrentFile);
   Files := TStringList.Create;
@@ -3682,7 +5017,10 @@ var
   SearchRec: TSearchRec;
   Idx: Integer;
 begin
-  if (FCurrentFile = '') or (Pos('://', FCurrentFile) > 0) or not FileExists(FCurrentFile) then Exit;
+  if (FCurrentFile = '') or (Pos('://', FCurrentFile) > 0) then Exit;
+  if MediaPathNeedsBackgroundIO(FCurrentFile) then
+  begin ShowOSD('Choose network media through the playlist or library. Folder-neighbor scanning is disabled for this source.'); Exit; end;
+  if not FileExists(FCurrentFile) then Exit;
   Dir := IncludeTrailingPathDelimiter(ExtractFilePath(FCurrentFile));
   CurName := ExtractFileName(FCurrentFile);
   Files := TStringList.Create;
@@ -3730,7 +5068,7 @@ begin
     if List.Count > 0 then
     begin
       Path := List.ValueFromIndex[0];
-      if (Path <> '') and (FileExists(Path) or (Pos('://', Path) > 0)) then
+      if (Path <> '') and (Path.Contains('://') or MediaPathNeedsBackgroundIO(Path) or FileExists(Path)) then
       begin
         PlayFile(Path);
         ShowOSD('Reopened: ' + ExtractFileName(Path));
@@ -3751,6 +5089,7 @@ var
   FoundCurrent: Boolean;
   TrackName: string;
 begin
+  if LeavePCMForAction(procedure begin CycleAudioTrack;end) then Exit;
   if (FMediaPlayer = nil) or not Assigned(libvlc_audio_get_track_description) or not Assigned(libvlc_audio_set_track) then Exit;
   CurId := -1;
   if Assigned(libvlc_audio_get_track) then
@@ -3784,9 +5123,8 @@ begin
     end;
     if NextId <> -1 then
     begin
-      libvlc_audio_set_track(FMediaPlayer, NextId);
       if TrackName = '' then TrackName := Format('Track %d', [NextId]);
-      ShowOSD('Audio Track: ' + TrackName);
+      ApplyAudioTrackChoice(NextId,TrackName);
     end;
   finally
     if Assigned(libvlc_track_description_list_release) then
@@ -3799,8 +5137,8 @@ const
   ChannelNames: array[1..5] of string = ('Stereo', 'Reverse Stereo', 'Left Only', 'Right Only', 'Dolby Surround');
 var
   Cur, NextCh: Integer;
-  Store: TAppSettings;
 begin
+  if LeavePCMForAction(procedure begin CycleAudioChannel;end) then Exit;
   if FMediaPlayer = nil then Exit;
   Cur := FSettings.ChannelMode;
   if (Cur < 1) or (Cur > 5) then
@@ -3813,20 +5151,7 @@ begin
   NextCh := Cur + 1;
   if (NextCh < 1) or (NextCh > 5) then NextCh := 1;
 
-  FSettings.ChannelMode := NextCh;
-  Store := TAppSettings.Create(ExtractFilePath(ParamStr(0)) + 'VLCModern.ini');
-  try
-    Store.WriteInteger('Audio', 'ChannelMode', NextCh);
-  finally
-    Store.Free;
-  end;
-
-  if Assigned(libvlc_audio_set_channel) then
-  begin
-    if libvlc_audio_set_channel(FMediaPlayer, NextCh) = 0 then
-      FAudioPreferencesApplied := True;
-  end;
-  ShowOSD('Audio Channel: ' + ChannelNames[NextCh]);
+  ApplyAudioChannelChoice(NextCh,ChannelNames[NextCh]);
 end;
 
 procedure TFrmMain.CycleSubtitleTrack;
@@ -3953,7 +5278,7 @@ begin
   if Crops[NextIdx] = 'Default' then
     libvlc_video_set_crop_geometry(FMediaPlayer, nil)
   else
-    libvlc_video_set_crop_geometry(FMediaPlayer, PAnsiChar(AnsiString(Crops[NextIdx])));
+    libvlc_video_set_crop_geometry(FMediaPlayer, PAnsiChar(LibVLCRatio(Crops[NextIdx])));
   ShowOSD('Crop: ' + Crops[NextIdx]);
 end;
 
@@ -3984,9 +5309,12 @@ begin
             lstPlaylist.Items.Add(ExtractFileName(Path));
           end;
       finally lstPlaylist.Items.EndUpdate; end;
-      if (FPlaylistPaths.Count > First) and ((FCurrentPlaylistIndex < 0) or
+      if (FPlaylistPaths.Count > First) and (FPlayNextImport or (FCurrentPlaylistIndex < 0) or
           not (libvlc_media_player_get_state(FMediaPlayer) in [libvlc_Playing, libvlc_Paused])) then
+      begin
+        FPlayNextImport := False;
         PlayMediaAtIndex(First);
+      end;
       FManualSubtitles.AddStrings(Subtitles);
       if Request.ErrorText <> '' then ShowOSD(Request.ErrorText)
       else if Paths.Count = 0 then ShowOSD('No playable media found in the dropped source.');
@@ -4009,18 +5337,40 @@ begin
         Sources.Add(Path);
       end;
     finally DragFinish(Msg.Drop); end;
-    QueueMediaFiles(Sources);
+    if Sources.Count = 1 then
+      ShowOSD(Translate('Opening: ') + ExtractFileName(Sources[0]))
+    else if Sources.Count > 1 then
+      ShowOSD(Format(Translate('Queued %d items'), [Sources.Count]));
+    FPlayNextImport := True;
+    if (Sources.Count = 1) and (Sources[0]<>'') and
+       (Sources[0].Contains('://') or MediaPathNeedsBackgroundIO(Sources[0]) or FileExists(Sources[0])) and
+       (not MediaPathNeedsBackgroundIO(Sources[0]) or IsLocalMediaExtension(ExtractFileExt(Sources[0]))) and
+       not MatchText(LowerCase(ExtractFileExt(Sources[0])),
+         ['.srt', '.ass', '.ssa', '.vtt', '.sub', '.idx', '.m3u', '.m3u8', '.pls', '.xspf']) then
+    begin
+      FPlayNextImport := False;
+      FPlaylistPaths.Add(Sources[0]);
+      lstPlaylist.Items.Add(ExtractFileName(Sources[0]));
+      PlayMediaAtIndex(FPlaylistPaths.Count - 1);
+    end
+    else
+      QueueMediaFiles(Sources);
   finally Sources.Free; end;
 end;
 
 function TFrmMain.SeekPreviewStatus:string;
 begin
-  if FSeekDecoder=nil then Result:='no decoder' else Result:=FSeekDecoder.DiagnosticState;
+  if FSeekDecoder=nil then Result:='preview: idle; hover a seekable video' else Result:=FSeekDecoder.DiagnosticState;
 end;
 
 procedure TFrmMain.ShowOSD(const AText: string);
 begin
-  if (AText = '') or FClosing or not FSettings.ShowOSD or FSuppressTransientOSD then Exit;
+  {$IFDEF QA_HOOK}
+  // QA builds only: mirror OSD text to a file so the private-desktop harness can read it.
+  if (AText <> '') and (GetEnvironmentVariable('VLCQA_OSDLOG') <> '') then
+    try TFile.AppendAllText(GetEnvironmentVariable('VLCQA_OSDLOG'), FormatDateTime('hh:nn:ss ', Now) + AText + sLineBreak, TEncoding.UTF8); except end;
+  {$ENDIF}
+  if (AText = '') or FClosing or FFloatingPlayback or not FSettings.ShowOSD or FSuppressTransientOSD then Exit;
   if not FSettings.ShowSpeedOSD and StartsText('Speed:', AText) then Exit;
   ShowVideoTextOSD(pnlVideo, LocalizeMessageText(AText));
   if Assigned(lblOSD) then lblOSD.Visible := False;
@@ -4044,11 +5394,59 @@ end;
 procedure TFrmMain.ReloadPlayerPreferences;
 begin
   FSettings := TPlayerSettings.Load(ExtractFilePath(ParamStr(0)) + 'VLCModern.ini');
+  var GlobalAudio:=FSettings;
+  if FAudioProfileActive and FAudioGlobalReady then
+  begin
+    if AudioSettingsEquivalent(GlobalAudio,FAudioGlobalSettings) then
+      ApplyAudioDeviceProfile(FActiveAudioProfile,FSettings)
+    else
+    begin
+      FAudioProfileActive:=False; FAudioProfilePending:=False; FAudioDelayPending:=False; FAudioProfileDelay:=0;
+      FActiveAudioProfile:=Default(TAudioDeviceProfile); // explicit edits win
+    end;
+  end;
+  if FAudioGlobalReady and (GlobalAudio.AudioPassthrough<>FAudioGlobalSettings.AudioPassthrough) then
+    FAudioPCMOverride:=False; // an explicit changed preference wins
+  FAudioGlobalSettings:=GlobalAudio; FAudioGlobalReady:=True;
+  if FAudioRoute.FallbackActive or FAudioPCMOverride then FSettings.AudioPassthrough:=False;
+  ApplySafeSessionPreferences;
   FPreferencesDirty:=FPreferencesStamp<>PreferencesStamp;
   ConfigureTextOSD(FSettings.OSDDuration, FSettings.OSDFontSize);
   FVideoPreferencesApplied := False;
   FAudioPreferencesApplied := False;
   FAfterPlayback := FSettings.AfterPlayback;
+  var PrevLight := PlayerLightTheme;
+  InitializePlayerAppearance;
+  if PrevLight <> PlayerLightTheme then
+  begin
+    ApplyPlayerAppearance(Self);
+    for var I := 0 to ComponentCount - 1 do
+      if Components[I] is TModernCardPanel then
+      begin
+        TModernCardPanel(Components[I]).CardColor := DP_COLOR_SURFACE;
+        TModernCardPanel(Components[I]).BorderColor := DP_COLOR_BORDER;
+      end;
+    ApplySeekPreviewTheme;
+    if Assigned(FrmIPTV) then
+    begin
+      ApplyPlayerAppearance(FrmIPTV);
+      for var I := 0 to FrmIPTV.ComponentCount - 1 do
+        if FrmIPTV.Components[I] is TModernCardPanel then
+        begin
+          TModernCardPanel(FrmIPTV.Components[I]).CardColor := DP_COLOR_SURFACE;
+          TModernCardPanel(FrmIPTV.Components[I]).BorderColor := DP_COLOR_BORDER;
+        end;
+      if FrmIPTV.HandleAllocated then
+        RedrawWindow(FrmIPTV.Handle, nil, 0, RDW_INVALIDATE or RDW_ALLCHILDREN);
+    end;
+    if Assigned(FrmPreferences) then
+    begin
+      ApplyPlayerAppearance(FrmPreferences);
+      if FrmPreferences.HandleAllocated then
+        RedrawWindow(FrmPreferences.Handle, nil, 0, RDW_INVALIDATE or RDW_ALLCHILDREN);
+    end;
+    RedrawWindow(Handle, nil, 0, RDW_INVALIDATE or RDW_ALLCHILDREN);
+  end;
 end;
 
 function TFrmMain.EnsurePlaybackEngine: Boolean;
@@ -4056,6 +5454,26 @@ var Args: TArray<PAnsiChar>; Key: string; NewInstance: Plibvlc_instance_t;
     NewPlayer: Plibvlc_media_player_t; Volume, Muted: Integer;
 begin
   var Options := FSettings.EngineOptions;
+  {$IFDEF QA_HOOK}
+  // QA builds only: write the final mixed PCM (after every audio filter) to a
+  // WAV file instead of a sound device, so effects can be measured offline.
+  var QAAudioFile := GetEnvironmentVariable('VLCQA_AFILE');
+  if QAAudioFile <> '' then
+    Options := Options + [UTF8String('--aout=afile'), UTF8String('--audiofile-file=' + QAAudioFile),
+      UTF8String('--audiofile-format=s16'), UTF8String('--audiofile-channels=2'),
+      UTF8String('--file-logging'), UTF8String('--logfile=' + QAAudioFile + '.log'),
+      UTF8String('--log-verbose=2'), UTF8String('--verbose=2')];
+  if QAAudioFile <> '' then
+  begin
+    for var I := High(Options) downto 0 do
+      if Options[I] = '--quiet' then Delete(Options, I, 1);
+    var Dump := TStringList.Create;
+    try
+      for var Option in Options do Dump.Add(UTF8ToString(Option));
+      Dump.SaveToFile(QAAudioFile + '.opts');
+    finally Dump.Free; end;
+  end;
+  {$ENDIF}
   Key := '';
   SetLength(Args, Length(Options));
   for var I := 0 to High(Options) do
@@ -4064,8 +5482,15 @@ begin
     Key := Key + UTF8ToString(Options[I]) + #10;
   end;
   if (FMediaPlayer <> nil) and (Key = FEngineOptionsKey) then Exit(True);
+  // A recorder borrows this instance. Apply new engine options only after its
+  // recording or URL resolution completes; changing settings must not interrupt it.
+  if (FVlcInstance<>nil) and (FMediaPlayer<>nil) and
+    (((FIPTVRecorder<>nil) and FIPTVRecorder.Busy) or
+     ((FIPTVRecordingResolve<>nil) and not FIPTVRecordingResolve.Cancelled)) then Exit(True);
   Result := False;
-  NewInstance := libvlc_new(Length(Args), @Args[0]);
+  if not Assigned(libvlc_new) or not Assigned(libvlc_media_player_new) then Exit;
+  if Length(Args) = 0 then NewInstance := libvlc_new(0, nil)
+  else NewInstance := libvlc_new(Length(Args), @Args[0]);
   if NewInstance = nil then Exit;
   NewPlayer := libvlc_media_player_new(NewInstance);
   if NewPlayer = nil then
@@ -4078,6 +5503,13 @@ begin
     if Volume < 0 then Volume := FSettings.StartupVolume;
     Muted := libvlc_audio_get_mute(FMediaPlayer);
   end;
+  if FPendingVolume >= 0 then Volume := FPendingVolume;
+  // The idle recorder must forget its borrowed pointer before this instance
+  // is released. A later due job recreates it against the replacement lazily.
+  EndRecordingStalkerPulse;
+  if FIPTVRecordingResolve<>nil then FIPTVRecordingResolve.Cancel;
+  FIPTVRecordingResolve:=nil;
+  FreeAndNil(FIPTVRecorder);
   FreeAndNil(FSeekDecoder);
   if FMediaPlayer <> nil then libvlc_media_player_release(FMediaPlayer);
   if FVlcInstance <> nil then libvlc_release(FVlcInstance);
@@ -4085,6 +5517,11 @@ begin
   FMediaPlayer := NewPlayer;
   if FGPUShaderActive and Assigned(FGPUShader) then FGPUShader.AttachToPlayer(FMediaPlayer);
   FEngineOptionsKey := Key;
+  // The player's own empty "audio-filter" variable hides the engine option;
+  // without this no audio effect (night mode, karaoke, surround...) is applied.
+  for var AudioOption in FSettings.AudioOptions do
+    if AudioOption.StartsWith('audio-filter=') then
+      LibVLCSetPlayerAudioFilter(FMediaPlayer, Copy(AudioOption, Length('audio-filter=') + 1, MaxInt));
   libvlc_video_set_mouse_input(FMediaPlayer, 0);
   libvlc_video_set_key_input(FMediaPlayer, 0);
   libvlc_audio_set_mute(FMediaPlayer, Ord(Muted = 1));
@@ -4093,21 +5530,23 @@ begin
 end;
 
 procedure TFrmMain.ApplyAudioEffects;
-var
-  Time: Int64;
-  Paused: Boolean;
-  Source: string;
 begin
+  if LeavePCMForAction(procedure begin ApplyAudioEffects;end) then Exit;
   ReloadPlayerPreferences;
-  if (FMediaPlayer = nil) or (FCurrentMedia = nil) then Exit;
-  if not (libvlc_media_player_get_state(FMediaPlayer) in [libvlc_Playing, libvlc_Paused]) then Exit;
-  Time := libvlc_media_player_get_time(FMediaPlayer);
-  Paused := libvlc_media_player_get_state(FMediaPlayer) = libvlc_Paused;
-  Source := FCurrentFile;
-  PlayFile(Source);
-  FPendingResume := 0;
-  if (Time > 0) and not Source.Contains('://') then SeekTo(Time);
-  if Paused then libvlc_media_player_set_pause(FMediaPlayer, 1);
+  if (FMediaPlayer=nil) or (FCurrentMedia=nil) then Exit;
+  if not AudioEffectsPermitted and Assigned(libvlc_media_player_set_equalizer) then
+    libvlc_media_player_set_equalizer(FMediaPlayer,nil);
+  if not (libvlc_media_player_get_state(FMediaPlayer) in [libvlc_Playing,libvlc_Paused]) then Exit;
+  var Position:=Max(Int64(0),libvlc_media_player_get_time(FMediaPlayer));
+  var Paused:=libvlc_media_player_get_state(FMediaPlayer)=libvlc_Paused;
+  var IsPlatform:=FPlatformMedia.OriginalURL<>'';
+  var CanSeek:=libvlc_media_player_is_seekable(FMediaPlayer)<>0;
+  RestartCurrentMedia;
+  if not IsPlatform then
+  begin
+    if CanSeek then FPendingResume:=Position;
+    FDeferredPause:=Paused;
+  end;
 end;
 
 procedure TFrmMain.JumpSeconds(Seconds: Integer);
@@ -4115,9 +5554,9 @@ var Current, Target, Duration: Int64;
 begin
   if FMediaPlayer = nil then Exit;
   if FPendingSeek >= 0 then Current := FPendingSeek
-  else Current := Max(Int64(0), libvlc_media_player_get_time(FMediaPlayer));
+  else Current := Max(Int64(0), PlaybackPositionMS);
   Target := Max(Int64(0), Current + Int64(Seconds) * 1000);
-  Duration := libvlc_media_player_get_length(FMediaPlayer);
+  Duration := PlaybackDurationMS;
   if Duration > 0 then Target := Min(Target, Duration);
   SeekTo(Target);
   ShowOSD(Format('%s%d s   %s', [IfThen(Target >= Current, '+', ''), (Target - Current) div 1000, FormatTime(Target)]));
@@ -4145,7 +5584,7 @@ begin
 end;
 
 procedure TFrmMain.PlayFile(const AFilePath: string; AOptions: TStrings;
-  const SourceURL: string; NativeGeometry: Boolean; const MediaName: string);
+  const SourceURL: string; NativeGeometry: Boolean; const MediaName, IPTVResumeKey, IPTVPolicyKey: string);
 var
   Utf8Path: UTF8String;
   Ini: TAppSettings;
@@ -4153,6 +5592,54 @@ var
   ResumeMode: Integer;
   StoredOptions: TStringList;
 begin
+  FTimeShiftDeferredOpen:=nil;
+  if FCloseAfterPremiumJobs then Exit;
+  if FPlaybackRuntimePending then
+  begin
+    FInitialPlaybackScheduled:=True;
+    var CopiedOptions:TArray<string>:=nil;
+    if AOptions<>nil then CopiedOptions:=AOptions.ToStringArray;
+    var Prepared:=FPreparedPlatformMedia;var HavePrepared:=FPreparedPlatformValid;
+    FPlaybackDeferredOpen:=procedure
+      begin
+        var Options:TStringList:=nil;
+        try
+          if Length(CopiedOptions)>0 then begin Options:=TStringList.Create;Options.AddStrings(CopiedOptions);end;
+          FPreparedPlatformMedia:=Prepared;FPreparedPlatformValid:=HavePrepared;
+          try PlayFile(AFilePath,Options,SourceURL,NativeGeometry,MediaName,IPTVResumeKey,IPTVPolicyKey);
+          finally FPreparedPlatformValid:=False;FPreparedPlatformMedia:=Default(TPlatformResolvedMedia);end;
+        finally Options.Free;end;
+      end;
+    ShowOSD('Verifying the playback components in the background...');Exit;
+  end;
+  if not FPlaybackStartupReady then
+  begin ShowOSD('Import a matching playback runtime in Optional component versions, then restart.');Exit;end;
+  if FPCMContinuity<>nil then
+  begin
+    var CopiedOptions:TArray<string>:=nil;
+    if AOptions<>nil then CopiedOptions:=AOptions.ToStringArray;
+    var Prepared:=FPreparedPlatformMedia;var HavePrepared:=FPreparedPlatformValid;
+    var Later:TProc:=procedure
+      begin
+        var Options:TStringList:=nil;
+        try
+          if Length(CopiedOptions)>0 then begin Options:=TStringList.Create;Options.AddStrings(CopiedOptions);end;
+          FPreparedPlatformMedia:=Prepared;FPreparedPlatformValid:=HavePrepared;
+          try PlayFile(AFilePath,Options,SourceURL,NativeGeometry,MediaName,IPTVResumeKey,IPTVPolicyKey);
+          finally FPreparedPlatformValid:=False;FPreparedPlatformMedia:=Default(TPlatformResolvedMedia);end;
+        finally Options.Free;end;
+      end;
+    if DeferUntilPCMStops(Later) then Exit;
+  end;
+  if (FIsolatedPlayer<>nil) and not FIsolatedPlayer.IsIdle then
+  begin ShowOSD('Close the isolated player before opening another source in the main player.');Exit;end;
+  FClosureDeferredAction:=nil;
+  FPCMLastSource:='';ClearDecodedFrame(False);
+  FIPTVAutoplayPortalPending:=False;
+  FDeferredPause:=False;
+  if (IPTVPolicyKey<>'') and not IPTVPolicyAllowed(IPTVPolicyKey) then Exit;
+  if (FMultiviewWindow<>nil) and not FMultiviewWindow.Idle then
+  begin ShowOSD('Close the multiview tiles before returning to the main player.'); Exit; end;
   if not SameText(AFilePath, FCurrentFile) then FLocalRecordingFile := '';
   if not PlaybackPluginsInstalled then
   begin
@@ -4165,61 +5652,109 @@ begin
     Exit;
   end;
 
-  if (Pos('://', AFilePath) = 0) and not FileExists(AFilePath) then
+  var BackgroundIdentity:=MediaPathNeedsBackgroundIO(AFilePath);
+  // UNC/mapped/unknown devices open through VLC without a VCL filesystem
+  // probe. A disconnected share must not freeze this controller preflight.
+  if (Pos('://', AFilePath) = 0) and not BackgroundIdentity and not FileExists(AFilePath) then
   begin
     ShowOSD('File not found: ' + ExtractFileName(AFilePath));
     Exit;
   end;
+  SavePlaybackPosition;
+  OnSeekBarLeave(nil);
+  if (FTimeShiftSession<>nil) or (FTimeShiftPlayback<>nil) then StopLocalTimeShift;
+  if (FTimeShiftDraining<>nil) and not FTimeShiftDraining.InputStopped and
+    (IPTVPolicyKey<>'') then
+  begin
+    var CopiedOptions:TArray<string>:=nil;
+    if AOptions<>nil then CopiedOptions:=AOptions.ToStringArray;
+    FTimeShiftDeferredRequest:=FPlatformRequest;
+    FTimeShiftDeferredOpen:=procedure
+      begin
+        var Options:TStringList:=nil;
+        try
+          if Length(CopiedOptions)>0 then
+          begin
+            Options:=TStringList.Create;
+            Options.AddStrings(CopiedOptions);
+          end;
+          PlayFile(AFilePath,Options,SourceURL,NativeGeometry,MediaName,IPTVResumeKey,IPTVPolicyKey);
+        finally Options.Free;end;
+      end;
+    ShowOSD('Waiting for the previous timeshift connection to close...');
+    Exit;
+  end;
+  if FLocalNextTask<>nil then FLocalNextTask.Cancel;
+  FLocalNextPending:=False;
+  FSeriesSkipKey:=LocalSeriesKey(AFilePath);
+  FSeriesSkip:=ReadSeriesSkipRule(FSeriesSkipKey);
+  var Descriptor:=Default(TMediaDescriptor);
+  Descriptor.Location:=AFilePath; Descriptor.OriginalLocation:=SourceURL;
+  Descriptor.Title:=MediaName; Descriptor.SourceID:=FActiveIPTVPolicy.Scope;
+  Descriptor.Kind:=msLocal;
+  if AFilePath.Contains('://') then Descriptor.Kind:=msNetwork;
+  if IPTVPolicyKey<>'' then begin Descriptor.Kind:=msIPTV; Descriptor.ContentID:=IPTVResumeKey; end;
+  if FPreparedPlatformValid then
+  begin
+    Descriptor.Kind:=msPlatform; Descriptor.ContentID:=FPreparedPlatformMedia.StableID;
+    Descriptor.Location:=FPreparedPlatformMedia.URL; Descriptor.AudioLocation:=FPreparedPlatformMedia.AudioURL;
+    Descriptor.OriginalLocation:=FPreparedPlatformMedia.OriginalURL; Descriptor.Title:=FPreparedPlatformMedia.Title;
+    Descriptor.IsLive:=FPreparedPlatformMedia.IsLive; Descriptor.Seekable:=FPreparedPlatformMedia.IsSeekable;
+    Descriptor.Height:=FPreparedPlatformMedia.Height; Descriptor.FPS:=FPreparedPlatformMedia.FPS;
+    Descriptor.UserAgent:=FPreparedPlatformMedia.UserAgent; Descriptor.Referrer:=FPreparedPlatformMedia.Referrer;
+    Descriptor.AudioUserAgent:=FPreparedPlatformMedia.AudioUserAgent; Descriptor.AudioReferrer:=FPreparedPlatformMedia.AudioReferrer;
+
+  end
+  else
+  begin
+    if (SourceURL='') and TYtDlpResolver.IsSupportedSiteUrl(AFilePath) then Descriptor.Kind:=msPlatform;
+    if (Descriptor.Kind<>msPlatform) or not FPlatformOverride.AppliesTo(AFilePath) then
+      FPlatformOverride.Clear;
+    if AFilePath<>FPlatformRestoreURL then
+    begin FPlatformRestoreMS:=0; FPlatformRestorePause:=False; FPlatformRestoreURL:=''; end;
+
+  end;
+  if not FDecoderRetryOpening then begin FDecoderFallback.Reset; FDecoderOverride:=''; end;
+  if not SameText(FCurrentFile,AFilePath) then FEffectsSDRConfirmed:=False;
+  if (IPTVPolicyKey='') or (IPTVPolicyKey<>FIPTVTrackedPolicyKey) then
+  begin
+    if FIPTVFailoverTask<>nil then FIPTVFailoverTask.Cancel;
+    Inc(FIPTVFailoverSerial);
+    FIPTVFailoverPending:=False; FIPTVExpectedAutoItem:='';
+    FIPTVTrackedEntry:=Default(TLibraryEntry); FIPTVTrackedPolicyKey:='';
+    if FIPTVFailover<>nil then FIPTVFailover.Reset;
+  end;
   Inc(FPlatformRequest);
+  FPlatformRecoveryBudget.Complete(FPlatformMedia.StableID);
+  TYtDlpResolver.CancelPending;
+  TOpenSubtitlesDownloader.CancelPending;
+  if FSubtitleMergeTask<>nil then FSubtitleMergeTask.Cancel;
+  EndStalkerPulse;
+  if FIPTVStateTask <> nil then FIPTVStateTask.Cancel;
   if (SourceURL = '') and TYtDlpResolver.IsSupportedSiteUrl(AFilePath) then
   begin
+    // Save the old identity before replacing it. Do not let old native frames
+    // or a second save write their position into the new platform identity.
+    libvlc_media_player_stop(FMediaPlayer);
+    FPlaybackStarted:=False; FPendingResume:=0; FPendingSeek:=-1;
+    FIPTVConnection:=nil; FIPTVRecoveryActive:=False;
+    FPlatformMedia:=Default(TPlatformResolvedMedia);
+    FPlatformRenewUsed:=False; FPlatformRenewing:=False; FPlatformLastMS:=0;
+    FPlaybackSession.BeginRequest(Descriptor,True);
     var Request := FPlatformRequest;
     ShowOSD('Preparing video via yt-dlp...');
     var OrigUrl := AFilePath;
-    TYtDlpResolver.ResolveAsync(OrigUrl,
-      procedure(const DirectUrl, VideoTitle, UserAgent, ErrorMsg: string; Success: Boolean)
+    var Alive: TFunc<Boolean> := FPremiumAlive;
+    TYtDlpResolver.ResolvePlaybackAsync(OrigUrl, CurrentPlatformPolicy(OrigUrl),
+      TPlatformPlaybackComplete(procedure(const Resolved: TPlatformResolvedMedia; const ErrorMsg: string; Success: Boolean)
       begin
-        var IsCached := Success and FileExists(DirectUrl);
-        if GAppClosing or (Request <> FPlatformRequest) then
-        begin
-          if IsCached then System.SysUtils.DeleteFile(DirectUrl);
-          Exit;
+        if not Alive() or (Request<>FPlatformRequest) then Exit;
+        if Success then PlayResolvedPlatform(Resolved)
+        else begin
+          FPlaybackSession.Fail(FPlaybackSession.Ticket,'platform_resolve_failed');
+          ShowOSD('Online video: '+ErrorMsg);
         end;
-        if Success and (DirectUrl <> '') then
-        begin
-          if IsCached then
-          begin
-            if FPlatformCacheFiles = nil then FPlatformCacheFiles := TStringList.Create;
-            FPlatformCacheFiles.Add(DirectUrl);
-            AddRecentMedia(OrigUrl);
-          end;
-          var StreamOptions := TStringList.Create;
-          try
-            if UserAgent <> '' then StreamOptions.Add(':http-user-agent=' + UserAgent);
-            PlayFile(DirectUrl, StreamOptions, OrigUrl, NativeGeometry);
-            var SourceHost := LowerCase(TURI.Create(OrigUrl).Host);
-            if (FCurrentFile = DirectUrl) and DirectUrl.StartsWith('https://') and
-               ((SourceHost = 'youtu.be') or SourceHost.EndsWith('.youtu.be') or
-                (SourceHost = 'youtube.com') or SourceHost.EndsWith('.youtube.com')) then
-            begin
-              FOnlineVideoURL := DirectUrl;
-              FOnlineVideoAgent := UserAgent;
-              FOnlineVideoTitle := VideoTitle;
-            end;
-          finally
-            StreamOptions.Free;
-          end;
-          if VideoTitle <> '' then
-          begin
-            if Assigned(modernTitleBar) then
-              modernTitleBar.TitleText := 'VLC Modern - ' + VideoTitle;
-            Caption := 'VLC Modern - ' + VideoTitle;
-            ShowOSD('Playing: ' + VideoTitle);
-          end;
-        end
-        else
-          if PlayerIsArabic then ShowOSD(ErrorMsg) else ShowOSD('yt-dlp: ' + ErrorMsg);
-      end);
+      end));
     Exit;
   end;
   OnSeekBarLeave(nil);
@@ -4230,7 +5765,39 @@ begin
     StoredOptions.Assign(AOptions);
     FPlaylistOptions.AddOrSetValue(AFilePath, StoredOptions);
   end;
-  SavePlaybackPosition;
+  var PreviousIPTVLease:=FIPTVConnection;
+  if not PrepareIPTVPlayback(IPTVPolicyKey,IPTVResumeKey,AFilePath.Contains('://')) then Exit;
+  var ActivePolicy := Default(TIPTVPolicyReference);
+  if not FIPTVPolicyRefs.TryGetValue(IPTVPolicyKey,ActivePolicy) and
+    (IPTVPolicyKey=FActiveIPTVPolicyKey) then ActivePolicy := FActiveIPTVPolicy;
+  FActiveIPTVPolicy := ActivePolicy;
+  FActiveIPTVPolicyKey := IPTVPolicyKey;
+  Descriptor.SourceID:=ActivePolicy.Scope;
+  if FPreparedPlatformValid then
+  begin
+    FPlatformMedia:=FPreparedPlatformMedia;
+    if not FPlaybackSession.Resolve(FPlaybackSession.Ticket,Descriptor) then FPlaybackSession.BeginRequest(Descriptor,False);
+  end
+  else
+  begin
+    FPlatformMedia:=Default(TPlatformResolvedMedia);
+    FPlatformRenewUsed:=False; FPlatformRenewing:=False; FPlatformLastMS:=0;
+    FPlaybackSession.BeginRequest(Descriptor,False);
+  end;
+  // A new source starts in VLC's native output; effect eligibility is media-specific.
+  if FGPUShaderActive and not SameText(FCurrentFile,AFilePath) then
+  begin
+    libvlc_media_player_stop(FMediaPlayer);
+    libvlc_video_set_callbacks(FMediaPlayer,nil,nil,nil,nil);
+    libvlc_video_set_format_callbacks(FMediaPlayer,nil,nil);
+    FGPUShaderActive:=False;
+    if FGPUShader<>nil then begin FGPUShader.Flags:=[];FGPUShader.ReleaseDevice;end;
+    if mnuGPUAnime4K<>nil then mnuGPUAnime4K.Checked:=False;
+    if mnuGPUCAS<>nil then mnuGPUCAS.Checked:=False;
+    if mnuGPUDeband<>nil then mnuGPUDeband.Checked:=False;
+    if mnuGPUACES<>nil then mnuGPUACES.Checked:=False;
+    if mnuGPUCRT<>nil then mnuGPUCRT.Checked:=False;
+  end;
   AttachVideoInput(Handle, pnlVideo.Handle);
 
   var NewSource := not SameText(FCurrentFile, AFilePath);
@@ -4239,12 +5806,14 @@ begin
   if FCurrentMedia <> nil then
   begin
     try
-      libvlc_media_player_stop(FMediaPlayer);
-      libvlc_media_release(FCurrentMedia);
+      try libvlc_media_player_stop(FMediaPlayer);
+      finally libvlc_media_release(FCurrentMedia);end;
     except
     end;
     FCurrentMedia := nil;
-  end;
+  end
+  else if PreviousIPTVLease<>nil then libvlc_media_player_stop(FMediaPlayer);
+  PreviousIPTVLease:=nil;
 
   if Assigned(FPlatformCacheFiles) and not SameText(FCurrentFile, AFilePath) then
   begin
@@ -4261,13 +5830,52 @@ begin
     Exit;
   end;
   FPlaybackStarted := False;
+  FLocalPlaybackKey:='';
+  CancelIPTVTasks('premium:local-identity');
+  if not AFilePath.Contains('://') then
+  begin
+    if BackgroundIdentity then
+    begin
+      var IdentitySource:=AFilePath; var IdentityRequest:=FPlatformRequest;
+      var IdentityAlive:TFunc<Boolean>:=FPremiumAlive;
+      try
+        ScheduleIPTVTask('premium:local-identity',tpBackground,
+          procedure(const Cancel:IIPTVCancelToken)
+          begin
+            if Cancel.Cancelled or not IdentityAlive() then Exit;
+            var FileKey:string; var FileSize,FileModified:Int64;
+            // A Windows SMB attribute request is cancellable only between OS
+            // calls. Never wait for it on the UI thread or start another pool.
+            if not ReadMediaFileIdentity(IdentitySource,FileKey,FileSize,FileModified) or
+              Cancel.Cancelled or not IdentityAlive() then Exit;
+            TThread.Queue(nil,TThreadProcedure(procedure
+              begin
+                if not IdentityAlive() or Cancel.Cancelled then Exit;
+                if (IdentityRequest<>FPlatformRequest) or
+                  not SameText(IdentitySource,FCurrentFile) then Exit;
+                FLocalPlaybackKey:=FileKey;
+                LoadAutomaticEpisodeMarkers(IdentitySource,IdentityRequest);
+              end));
+          end);
+      except
+        // Optional history identity may remain absent; native playback still
+        // reports the actual result of opening the selected file.
+      end;
+    end
+    else
+    begin
+      var FileSize,FileModified:Int64;
+      ReadMediaFileIdentity(AFilePath,FLocalPlaybackKey,FileSize,FileModified);
+    end;
+  end;
   FOpeningSkipped := False;
   FEndingSkipped := False;
   FAudioPreferencesApplied := False;
+  FAudioDelayPending:=FAudioProfileActive;
   FPlaybackFailed := False;
   FVideoPreferencesApplied := False;
   FSeekGestureActive := False;
-  if NewSource then FPrimarySubtitlePath := '';
+  if NewSource then begin FPrimarySubtitlePath := ''; FSecondarySubtitlePath := ''; end;
   // Reopening a stopped source starts a new video session, even for the same path.
   if NewSource or ReopeningStopped then
   begin
@@ -4283,16 +5891,21 @@ begin
   else if NativeGeometry then
     FNativeVideoGeometry := True;
   FCurrentFile := AFilePath;
+  if not BackgroundIdentity then LoadAutomaticEpisodeMarkers(AFilePath,FPlatformRequest);
+  FIPTVResumeKey := IPTVResumeKey;
+  FIPTVTracksApplied:=False; FIPTVNextPending:=False;
+  FIPTVUserProfile := IPTVActiveProfile;
+  LoadIPTVPlaybackState;
   FOnlineVideoURL := '';
   FOnlineVideoAgent := '';
   FOnlineVideoTitle := '';
   var DisplayPath := AFilePath;
   if SourceURL <> '' then DisplayPath := SourceURL;
-  var DisplayName := ExtractFileName(AFilePath);
+  var DisplayName := MediaDisplayName(AFilePath);
   if MediaName <> '' then DisplayName := MediaName;
   if MediaName = '' then AddRecentMedia(DisplayPath);
   if MediaName <> '' then DisplayPath := MediaName;
-  GlobalLog('Playback started: ' + DisplayPath);
+  GlobalLog('Playback started: ' + RedactIPTVDiagnostic(DisplayPath));
   FATime := -1;
   FBTime := -1;
 
@@ -4317,12 +5930,23 @@ begin
         for var Option in StoredOptions do
           if Option.StartsWith(':http-user-agent=') then
             StreamAgent := Copy(Option, Length(':http-user-agent=') + 1, MaxInt);
-      FSettings.ApplyMedia(FCurrentMedia, AFilePath.Contains('://'), StreamAgent);
+      FSettings.ApplyMedia(FCurrentMedia, AFilePath.Contains('://'), StreamAgent, AFilePath);
+      var AudioBackendResult:=-1;
+      FAudioNativeEndpoints:=False;
+      {$IFDEF QA_HOOK}
+      if GetEnvironmentVariable('VLCQA_AFILE')<>'' then
+        AudioBackendResult:=libvlc_audio_output_set(FMediaPlayer,'afile')
+      else
+      {$ENDIF}
       case FSettings.AudioOutput of
-        0, 1: libvlc_audio_output_set(FMediaPlayer, 'mmdevice');
-        2: libvlc_audio_output_set(FMediaPlayer, 'directsound');
-        3: libvlc_audio_output_set(FMediaPlayer, 'waveout');
+        0,1: begin
+          AudioBackendResult:=libvlc_audio_output_set(FMediaPlayer,'mmdevice');
+          FAudioNativeEndpoints:=AudioBackendResult=0;
+        end;
+        2: AudioBackendResult:=libvlc_audio_output_set(FMediaPlayer,'directsound');
+        3: AudioBackendResult:=libvlc_audio_output_set(FMediaPlayer,'waveout');
       end;
+      if AudioBackendResult<>0 then ShowOSD('The requested audio backend is unavailable; the runtime will use its available output.');
 
       if FPlaylistOptions.TryGetValue(AFilePath, StoredOptions) then
         for var Option in StoredOptions do
@@ -4331,15 +5955,43 @@ begin
           var Utf8Option := UTF8Encode(Option);
           libvlc_media_add_option(FCurrentMedia, PAnsiChar(Utf8Option));
         end;
+      if FIPTVRecoveryActive and (FIPTVRecovery.NetworkCachingMS>1000) then
+      begin
+        var AdaptiveOption := UTF8Encode(':network-caching='+UIntToStr(FIPTVRecovery.NetworkCachingMS));
+        libvlc_media_add_option(FCurrentMedia,PAnsiChar(AdaptiveOption));
+      end;
+      if FDecoderOverride<>'' then
+      begin
+        var DecodeOption:=UTF8Encode(':avcodec-hw='+FDecoderOverride);
+        libvlc_media_add_option(FCurrentMedia,PAnsiChar(DecodeOption));
+      end;
+      if FPreparedPlatformValid and (FPreparedPlatformMedia.AudioURL<>'') then
+      begin
+        if not Assigned(libvlc_media_slaves_add) then
+        begin FPlaybackFailed:=True; ShowOSD('The installed VLC runtime cannot attach separate audio before playback.'); Exit; end;
+        var AudioURI:=UTF8Encode(FPreparedPlatformMedia.AudioURL);
+        if libvlc_media_slaves_add(FCurrentMedia,1,4,PAnsiChar(AudioURI))<>0 then
+        begin FPlaybackFailed:=True; ShowOSD('The selected audio stream could not be attached.'); Exit; end;
+      end;
       libvlc_media_player_set_media(FMediaPlayer, FCurrentMedia);
       libvlc_video_set_aspect_ratio(FMediaPlayer, nil);
       libvlc_video_set_crop_geometry(FMediaPlayer, nil);
       libvlc_video_set_scale(FMediaPlayer, 0);
-      if FSettings.AudioDeviceID <> '' then
+      if Assigned(libvlc_audio_output_device_set) then
       begin
-        var DeviceID := UTF8Encode(FSettings.AudioDeviceID);
-        libvlc_audio_output_device_set(FMediaPlayer, nil, PAnsiChar(DeviceID));
+        var DeviceID:=UTF8Encode(FSettings.AudioDeviceID);
+        if FAudioRoute.FallbackActive then DeviceID:='';
+        if DeviceID='' then libvlc_audio_output_device_set(FMediaPlayer,nil,nil)
+        else libvlc_audio_output_device_set(FMediaPlayer,nil,PAnsiChar(DeviceID));
+        if not FAudioRoute.FallbackActive then FAudioRoute.Request(FSettings.AudioDeviceID,GetTickCount64);
       end;
+      if (FActiveRendererIndex>=0) and (FRendererItems<>nil) and
+        (FActiveRendererIndex<FRendererItems.Count) and Assigned(libvlc_media_player_set_renderer) then
+        if libvlc_media_player_set_renderer(FMediaPlayer,FRendererItems[FActiveRendererIndex])<>0 then
+        begin
+          FActiveRendererIndex:=-1;libvlc_media_player_set_renderer(FMediaPlayer,nil);
+          ShowOSD('The cast renderer is unavailable. Using local output.');
+        end;
       if libvlc_media_player_play(FMediaPlayer) <> 0 then
       begin
         FPlaybackFailed := True;
@@ -4347,14 +5999,18 @@ begin
         Exit;
       end;
 
-      if Assigned(FrmEffects) then
-        FrmEffects.InitializeWithPlayer;
+      if not AudioEffectsPermitted then
+      begin
+        if Assigned(libvlc_media_player_set_equalizer) then libvlc_media_player_set_equalizer(FMediaPlayer,nil);
+      end
+      else if Assigned(FrmEffects) then FrmEffects.InitializeWithPlayer;
 
       var Ext := LowerCase(ExtractFileExt(AFilePath));
       var IsAudio := (Ext = '.mp3') or (Ext = '.flac') or (Ext = '.wav') or
                      (Ext = '.ogg') or (Ext = '.m4a') or (Ext = '.aac') or
                      (Ext = '.wma') or (Ext = '.opus') or (Ext = '.alac') or
                      (Ext = '.aiff') or (Ext = '.ape') or (Ext = '.mid');
+      if FPreparedPlatformValid and FPreparedPlatformMedia.AudioOnly then IsAudio:=True;
       if IsAudio then
         SwitchToAudioMode(AFilePath)
       else
@@ -4374,8 +6030,20 @@ begin
       Caption := 'VLC Modern - ' + DisplayName;
       if FSettings.ShowFilename then ShowOSD('Playing: ' + DisplayName);
 
-      // Resume playback check
-      if not AFilePath.Contains('://') then
+      FNetLastPosMS := 0;
+      if FNetResumeMS = 0 then FNetReopenAtMS := -1;
+      if FNetResumeMS > 0 then
+      begin
+        if (FCurrentPlaylistIndex >= 0) and (FCurrentPlaylistIndex < FPlaylistPaths.Count) and
+           (FPlaylistPaths[FCurrentPlaylistIndex] = FNetResumeKey) then
+        begin
+          FPendingResume := FNetResumeMS;
+          FNetLastPosMS := FNetResumeMS;
+        end;
+        FNetResumeMS := 0;
+      end
+      // Local file history applies to files opened outside the IPTV library.
+      else if (IPTVResumeKey = '') and not AFilePath.Contains('://') then
       begin
         var ResumeState: TFilePlaybackState;
         if ResumeStore.LoadState(AFilePath, ResumeState) and (ResumeState.Position > 15000) and (FSettings.ResumeMode <> 2) then
@@ -4415,62 +6083,181 @@ begin
   end;
 end;
 
-procedure TFrmMain.WatchPlaylistStream(const URL, MediaName: string; Options: TStrings);
+function TFrmMain.PlaylistMediaPath(const Key:string):string;
 begin
-  var Index := FPlaylistPaths.IndexOf(URL);
-  if Index < 0 then
-  begin
-    Index := FPlaylistPaths.Add(URL);
-    lstPlaylist.Items.Add(MediaName);
-  end
-  else
-    lstPlaylist.Items[Index] := MediaName;
-  PlayMediaAtIndex(Index, Options);
+  if not FIPTVPlaybackURLs.TryGetValue(Key,Result) then Result := Key;
 end;
 
-procedure TFrmMain.PlayMediaAtIndex(AIndex: Integer; AOptions: TStrings);
+procedure TFrmMain.RegisterIPTVPolicy(const Key,Scope,Category:string);
+begin
+  if Scope='' then Exit;
+  var P := Default(TIPTVPolicyReference); P.Scope := Scope; P.Category := Category;
+  FIPTVPolicyRefs.AddOrSetValue(Key,P);
+  if FIPTVTrackingDispatch and (FIPTVTrackedEntry.SourceKey=Scope) then
+  begin FIPTVTrackedPolicyKey:=Key; FIPTVTrackingDispatch:=False; end;
+end;
+
+function TFrmMain.IPTVPolicyAllowed(const Key:string):Boolean;
+begin
+  var P:TIPTVPolicyReference;
+  if not FIPTVPolicyRefs.TryGetValue(Key,P) then
+  begin
+    if (Key=FActiveIPTVPolicyKey) and (FActiveIPTVPolicy.Scope<>'') then P := FActiveIPTVPolicy
+    else Exit(True);
+  end;
+  if Assigned(FrmIPTV) then Exit(FrmIPTV.PermitPolicyCategory(P.Scope,P.Category));
+  var Policy := TChannelPolicy.Create(IPTVCacheDirectory('channel-policy'),P.Scope);
+  try Result := Policy.MayAccess(P.Category); finally Policy.Free; end;
+end;
+
+procedure TFrmMain.WatchPlaylistStream(const URL, MediaName: string; Options: TStrings;
+  const ResumeKey, PolicyScope, PolicyCategory: string; FiniteMedia:Boolean);
+begin
+  var Key := URL;
+  if (ResumeKey<>'') or (PolicyScope<>'') then
+  begin
+    var Identity := ResumeKey;
+    if Identity='' then Identity := THashSHA2.GetHashString(PolicyScope+#0+PolicyCategory+#0+URL);
+    Key := 'iptv-playlist:'+Identity;
+    FIPTVPlaybackURLs.AddOrSetValue(Key,URL);
+    RegisterIPTVPolicy(Key,PolicyScope,PolicyCategory);
+  end;
+  FIPTVFiniteMedia.AddOrSetValue(Key,FiniteMedia or (ResumeKey<>''));
+  if Assigned(Options) then FIPTVPlaybackOptions.AddOrSetValue(Key,Options.ToStringArray)
+  else FIPTVPlaybackOptions.Remove(Key);
+  var Index := FPlaylistPaths.IndexOf(Key);
+  if Index < 0 then
+  begin
+    Index := FPlaylistPaths.Add(Key);
+    lstPlaylist.Items.Add(MediaName);
+  end
+  else lstPlaylist.Items[Index] := MediaName;
+  PlayMediaAtIndex(Index,Options,ResumeKey);
+end;
+
+procedure TFrmMain.PlayMediaAtIndex(AIndex: Integer; AOptions: TStrings; const ResumeKey: string; StalkerPreviewStart: Boolean);
 begin
   if (AIndex >= 0) and (AIndex < FPlaylistPaths.Count) then
   begin
+    if not IPTVPolicyAllowed(FPlaylistPaths[AIndex]) then Exit;
+    FIPTVAutoplayPortalPending:=False;
     FCurrentPlaylistIndex := AIndex;
     lstPlaylist.ItemIndex := AIndex;
     var Path := FPlaylistPaths[AIndex];
+    var PlaybackKey := ResumeKey;
+    if ResumeKey <> '' then FIPTVResumeKeys.AddOrSetValue(Path, ResumeKey)
+    else FIPTVResumeKeys.TryGetValue(Path, PlaybackKey);
     var MediaName := lstPlaylist.Items[AIndex];
     var Source: TStalkerPlaylistSource;
     if FStalkerSources.TryGetValue(Path, Source) then
     begin
+      EndStalkerPulse;
       FStalkerRetryUsed := False;
+      FStalkerPreviewStart := StalkerPreviewStart;
       Inc(FPlatformRequest);
       FStalkerRequestGeneration := FPlatformRequest;
+      FStalkerResumeKey := PlaybackKey;
       FStalkerPlaylistKey := Path;
       FStalkerRequest := DownloadStalker(Source.Portal, Source.MAC, Source.Command);
       FStalkerTimer.Enabled := True;
       Exit;
     end;
+    Path := PlaylistMediaPath(Path);
+    if StartsText('iptv-playlist:',Path) then Exit;
     if MediaName = ExtractFileName(Path) then MediaName := '';
-    PlayFile(Path, AOptions, '', False, MediaName);
+    var SavedOptions: TStringList := nil;
+    var EffectiveOptions := AOptions;
+    try
+      var Values: TArray<string>;
+      if (EffectiveOptions=nil) and FIPTVPlaybackOptions.TryGetValue(FPlaylistPaths[AIndex],Values) then
+      begin
+        SavedOptions := TStringList.Create;
+        for var Value in Values do
+          // Recording is a one-shot action, never an implicit playlist replay.
+          if not StartsText(':sout',Value) then SavedOptions.Add(Value);
+        EffectiveOptions := SavedOptions;
+      end;
+      PlayFile(Path, EffectiveOptions, '', False, MediaName, PlaybackKey,FPlaylistPaths[AIndex]);
+    finally SavedOptions.Free; end;
   end;
 end;
 
-procedure TFrmMain.WatchStalkerChannel(const Portal, MAC, Command, MediaName: string);
+procedure TFrmMain.WatchStalkerChannel(const Portal, MAC, Command, MediaName, ResumeKey: string; PreviewStart: Boolean; const PolicyScope, PolicyCategory:string);
 begin
   if (Portal = '') or (MAC = '') or (Command = '') then Exit;
+  var FoundKey := '';
   for var Entry in FStalkerSources do
     if SameText(Entry.Value.Portal, Portal) and SameText(Entry.Value.MAC, MAC) and
        (Entry.Value.Command = Command) then
     begin
-      PlayMediaAtIndex(FPlaylistPaths.IndexOf(Entry.Key));
-      Exit;
+      var ExistingResume:string;
+      FIPTVResumeKeys.TryGetValue(Entry.Key,ExistingResume);
+      if ExistingResume<>ResumeKey then Continue;
+      FoundKey := Entry.Key;
+      Break;
     end;
+  if (FoundKey <> '') and (FPlaylistPaths.IndexOf(FoundKey) >= 0) then
+  begin
+    RegisterIPTVPolicy(FoundKey,PolicyScope,PolicyCategory);
+    var KeepOne := TStringList.Create;
+    try KeepOne.Add(FoundKey); DropOtherOnlineEntries(KeepOne); finally KeepOne.Free; end;
+    PlayMediaAtIndex(FPlaylistPaths.IndexOf(FoundKey), nil, ResumeKey, PreviewStart);
+    Exit;
+  end;
+  DropOtherOnlineEntries(nil);
   var Source: TStalkerPlaylistSource;
   Source.Portal := Portal;
   Source.MAC := MAC;
   Source.Command := Command;
   var Key := 'stalker-playlist:' + TGUID.NewGuid.ToString;
   FStalkerSources.Add(Key, Source);
+  RegisterIPTVPolicy(Key,PolicyScope,PolicyCategory);
   var Index := FPlaylistPaths.Add(Key);
   lstPlaylist.Items.Add(MediaName);
-  PlayMediaAtIndex(Index);
+  PlayMediaAtIndex(Index, nil, ResumeKey, PreviewStart);
+end;
+
+procedure TFrmMain.WatchStalkerSeason(const Portal, MAC, Command, Title, SeasonKey: string;
+  const Episodes: TArray<string>; Selected: Integer; const PolicyScope,PolicyCategory:string);
+begin
+  if (Portal = '') or (MAC = '') or (Command = '') or
+     (Selected < 0) or (Selected >= Length(Episodes)) then Exit;
+
+  var Source: TStalkerPlaylistSource;
+  Source.Portal := Portal;
+  Source.MAC := MAC;
+  var StartIndex := -1;
+  var SeasonKeys := TStringList.Create;
+  try
+    for var Episode in Episodes do
+      SeasonKeys.Add('stalker-playlist:' + THashSHA2.GetHashString(Portal+#0+MAC+#0+SeasonKey+#0+Episode));
+    DropOtherOnlineEntries(SeasonKeys);
+  finally SeasonKeys.Free; end;
+  lstPlaylist.Items.BeginUpdate;
+  try
+    for var I := 0 to High(Episodes) do
+    begin
+      var Episode := Episodes[I];
+      var ResumeKey := THashSHA2.GetHashString(SeasonKey+'/'+Episode);
+      var Key := 'stalker-playlist:' +
+        THashSHA2.GetHashString(Portal+#0+MAC+#0+SeasonKey+#0+Episode);
+      Source.Command := 'episode:'+Episode+':'+Command;
+      FStalkerSources.AddOrSetValue(Key,Source);
+      RegisterIPTVPolicy(Key,PolicyScope,PolicyCategory);
+      FIPTVResumeKeys.AddOrSetValue(Key,ResumeKey);
+
+      var Index := FPlaylistPaths.IndexOf(Key);
+      if Index < 0 then
+      begin
+        Index := FPlaylistPaths.Add(Key);
+        lstPlaylist.Items.Add(Title+' - '+Translate('Episode')+' '+Episode);
+      end;
+      if I = Selected then StartIndex := Index;
+    end;
+  finally
+    lstPlaylist.Items.EndUpdate;
+  end;
+  PlayMediaAtIndex(StartIndex);
 end;
 
 procedure TFrmMain.PollStalkerPlayback(Sender: TObject);
@@ -4478,21 +6265,67 @@ begin
   if (FStalkerRequest = nil) or not FStalkerRequest.Finished then Exit;
   FStalkerTimer.Enabled := False;
   var Request := FStalkerRequest;
+  var AutomaticNext:=FIPTVAutoplayPortalPending;
+  FIPTVAutoplayPortalPending:=False;
   FStalkerRequest := nil;
   if FClosing or (FStalkerRequestGeneration <> FPlatformRequest) then Exit;
   var Index := FPlaylistPaths.IndexOf(FStalkerPlaylistKey);
-  if (Index < 0) or (Index <> FCurrentPlaylistIndex) then Exit;
+  if (Index < 0) or (Index <> FCurrentPlaylistIndex) or not IPTVPolicyAllowed(FStalkerPlaylistKey) then
+  begin
+    if AutomaticNext and (FMediaPlayer<>nil) and
+      (libvlc_media_player_get_state(FMediaPlayer)=libvlc_Ended) then mnuStopClick(nil);
+    Exit;
+  end;
   if Request.ErrorText <> '' then
   begin
+    // Only an automatic episode transition owns the ended source. A failed
+    // manual channel lookup must not stop the user's still-playing media.
+    if AutomaticNext and (FMediaPlayer<>nil) and
+      (libvlc_media_player_get_state(FMediaPlayer)=libvlc_Ended) then mnuStopClick(nil);
     ShowOSD(Request.ErrorText);
     Exit;
   end;
   var Options := TStringList.Create;
   try
-    Options.Add(':network-caching=1500');
-    Options.Add(':http-user-agent=' + StalkerStreamUserAgent);
-    PlayFile(Request.Content, Options, '', False, lstPlaylist.Items[Index]);
+    if FStalkerResumeKey <> '' then
+      Options.Add(':network-caching=1000')
+    else if FStalkerPreviewStart then
+    begin
+      Options.Add(':network-caching=200');
+      Options.Add(':avcodec-threads=1');
+    end
+    else
+    begin
+      Options.Add(':network-caching=200');
+      Options.Add(':live-caching=200');
+      Options.Add(':clock-jitter=0');
+      Options.Add(':clock-synchro=0');
+    end;
+    var Agent := StalkerStreamUserAgent;
+    var Source: TStalkerPlaylistSource;
+    if FStalkerSources.TryGetValue(FStalkerPlaylistKey, Source) then
+    begin
+      var PortalURI := TURI.Create(Source.Portal);
+      var MediaURI := TURI.Create(Request.Content);
+      if not SameText(PortalURI.Host, MediaURI.Host) or
+         (SameText(PortalURI.Scheme, 'https') and SameText(MediaURI.Scheme, 'http')) then
+        Agent := 'KSPlayer';
+    end;
+    Options.Add(':http-user-agent=' + Agent);
+    var TargetResumeKey:=FStalkerResumeKey;
+    PlayFile(Request.Content, Options, '', False, lstPlaylist.Items[Index], TargetResumeKey,FStalkerPlaylistKey);
+    if AutomaticNext and ((FCurrentFile<>Request.Content) or
+      (FIPTVResumeKey<>TargetResumeKey) or (FCurrentMedia=nil) or FPlaybackFailed) then
+    begin
+      if (FMediaPlayer<>nil) and
+        ((libvlc_media_player_get_state(FMediaPlayer)=libvlc_Ended) or
+         FPlaybackFailed or (FCurrentMedia=nil)) then mnuStopClick(nil);
+      Exit;
+    end;
     FStalkerPlaybackGeneration := FPlatformRequest;
+    FStalkerLinkStartedAt := GetTickCount64;
+    if (FCurrentFile=Request.Content) and (FCurrentMedia<>nil) and not FPlaybackFailed then
+      BeginStalkerPulse;
   finally
     Options.Free;
   end;
@@ -4500,13 +6333,42 @@ end;
 
 function TFrmMain.RetryStalkerPlayback: Boolean;
 begin
-  Result := not FStalkerRetryUsed and not FPlaybackStarted and
+  if FIPTVRecoveryActive then Exit(False);
+  // A live transport may finish even though its channel is still on air.
+  // Renew the link after established playback; bound retries for short failures.
+  var EstablishedLive := FPlaybackStarted and (FStalkerResumeKey = '') and
+    (GetTickCount64 - FStalkerLinkStartedAt >= 15000);
+  Result := (EstablishedLive or (not FStalkerRetryUsed and not FPlaybackStarted)) and
     (FStalkerPlaybackGeneration <> 0) and (FStalkerPlaybackGeneration = FPlatformRequest) and
     (FCurrentPlaylistIndex >= 0) and (FCurrentPlaylistIndex < FPlaylistPaths.Count) and
     FStalkerSources.ContainsKey(FPlaylistPaths[FCurrentPlaylistIndex]);
   if not Result then Exit;
   PlayMediaAtIndex(FCurrentPlaylistIndex);
   FStalkerRetryUsed := True;
+end;
+
+function TFrmMain.CurrentNetworkVOD: Boolean;
+begin
+  Result := (FMediaPlayer <> nil) and (FTimeShiftSession = nil) and (FPCMContinuity = nil) and
+    (FPlatformMedia.OriginalURL = '') and
+    (FCurrentPlaylistIndex >= 0) and (FCurrentPlaylistIndex < FPlaylistPaths.Count) and
+    (FStalkerSources.ContainsKey(FPlaylistPaths[FCurrentPlaylistIndex]) or IsHTTPReference(FCurrentFile)) and
+    (libvlc_media_player_get_length(FMediaPlayer) > 0);
+end;
+
+function TFrmMain.ReopenNetworkAt(PositionMS: Int64): Boolean;
+begin
+  // One reopen per position: a source that keeps failing at the same point
+  // falls through to the normal end/error handling instead of looping.
+  Result := (PositionMS > 0) and ((FNetReopenAtMS < 0) or (Abs(PositionMS - FNetReopenAtMS) > 10000)) and
+    (FCurrentPlaylistIndex >= 0) and (FCurrentPlaylistIndex < FPlaylistPaths.Count);
+  if not Result then Exit;
+  FNetReopenAtMS := PositionMS;
+  FNetResumeMS := PositionMS;
+  FNetResumeKey := FPlaylistPaths[FCurrentPlaylistIndex];
+  FPausedAtTick := 0;
+  ShowOSD(Translate('Resume Playback Position:') + ' ' + FormatTime(PositionMS));
+  PlayMediaAtIndex(FCurrentPlaylistIndex);
 end;
 
 procedure TFrmMain.mnuOpenFileClick(Sender: TObject);
@@ -4630,7 +6492,12 @@ end;
 
 procedure TFrmMain.mnuProgramGuideClick(Sender: TObject);
 begin
-  mnuIPTVClick(Sender);
+  RunWithIPTV(procedure
+    begin
+      if FrmIPTV = nil then FrmIPTV := TFrmIPTV.Create(Self);
+      FrmIPTV.OpenProgrammeGuide;
+      ShowIPTVWindow;
+    end);
 end;
 
 procedure TFrmMain.mnuPluginsClick(Sender: TObject);
@@ -4743,18 +6610,70 @@ begin
   RepositionModernControls;
 end;
 
+function TFrmMain.IPTVRemainingTime(const ResumeKey: string): Int64;
+begin
+  // Other catalog items supply RemainingMS in their SQL page DTO. This getter
+  // is deliberately constant-time and never opens storage during painting.
+  Result := 0;
+  if not FSettings.SaveHistory or (ResumeKey = '') or (ResumeKey <> FIPTVResumeKey) then Exit;
+  Result := FIPTVCachedRemaining;
+  if (FMediaPlayer <> nil) and Assigned(libvlc_media_player_get_length) and
+    Assigned(libvlc_media_player_get_time) then
+  begin
+    var Duration := libvlc_media_player_get_length(FMediaPlayer);
+    var Position := libvlc_media_player_get_time(FMediaPlayer);
+    if (Duration > 0) and (Position >= 0) then Result := Max(Int64(0), Duration - Position);
+  end;
+end;
+
 procedure TFrmMain.SavePlaybackPosition;
 var
   Ini: TAppSettings;
   CurTime, TotalLen: Int64;
   State: TFilePlaybackState;
 begin
+  if FPCMContinuity<>nil then begin SavePCMPlaybackState;Exit;end;
   if not FSettings.SaveHistory then Exit;
+  SavePremiumPlaybackState;
+  if IPTVSubsystemReady and FIPTVStateReady and (FIPTVResumeKey <> '') and (FMediaPlayer <> nil) and FPlaybackStarted and
+     (FPendingResume = 0) and Assigned(libvlc_media_player_is_seekable) and
+     (libvlc_media_player_get_state(FMediaPlayer) in [libvlc_Playing, libvlc_Paused, libvlc_Ended]) and
+     (libvlc_media_player_is_seekable(FMediaPlayer) <> 0) then
+  begin
+    CurTime := libvlc_media_player_get_time(FMediaPlayer);
+    TotalLen := libvlc_media_player_get_length(FMediaPlayer);
+    if (CurTime >= 0) and (TotalLen > 0) and ((FPendingSeek < 0) or (Abs(CurTime - FPendingSeek) < 1200)) then
+    begin
+      var Profile:=FIPTVUserProfile; if Profile='' then Profile:='default';
+      var ItemKey:=FIPTVResumeKey; var Position:=CurTime; var Duration:=TotalLen;
+      var Completed:=(TotalLen-CurTime<=5000) or (libvlc_media_player_get_state(FMediaPlayer)=libvlc_Ended);
+      if QueueIPTVProgress(Profile,ItemKey,Position,Duration,Completed) then
+      begin
+        FIPTVStateWriteWarning := False;
+        FIPTVCachedRemaining := Max(Int64(0), Duration - Position);
+      end
+      else if not FIPTVStateWriteWarning then
+      begin
+        FIPTVStateWriteWarning := True;
+        ShowOSD('Viewing progress could not be queued. Check the IPTV library save status.');
+        GlobalLog('IPTV progress queue rejected an update; no UI-thread SQL fallback was attempted.');
+      end;
+      // The SQLite writer owns progress and its encrypted shutdown journal.
+      // Rewriting legacy registry values here would block playback and can
+      // resurrect state that the viewer deleted after migration.
+    end;
+  end;
   if (FMediaPlayer <> nil) and (FCurrentFile <> '') and not FCurrentFile.Contains('://') then
   begin
     CurTime := libvlc_media_player_get_time(FMediaPlayer);
     TotalLen := libvlc_media_player_get_length(FMediaPlayer);
-    if CurTime > 15000 then
+    if (TotalLen > 0) and (CurTime >= TotalLen - 10000) then
+    begin
+      ResumeStore.DeleteState(FCurrentFile);
+      Ini := TAppSettings.Create(ExtractFilePath(ParamStr(0)) + 'VLCModern.ini');
+      try Ini.DeleteKey('Positions',ExtractFileName(FCurrentFile)); finally Ini.Free; end;
+    end
+    else if CurTime > 15000 then
     begin
       Ini := TAppSettings.Create(ExtractFilePath(ParamStr(0)) + 'VLCModern.ini');
       try
@@ -4775,10 +6694,6 @@ begin
         State.Volume := libvlc_audio_get_volume(FMediaPlayer);
       State.LastPlayed := Now;
       ResumeStore.SaveState(FCurrentFile, State);
-    end
-    else if (TotalLen > 0) and (CurTime >= TotalLen - 10000) then
-    begin
-      ResumeStore.DeleteState(FCurrentFile);
     end;
   end;
 end;
@@ -4795,8 +6710,34 @@ begin
   Dlg := TFrmOpenMedia.Create(Self);
   try
     Dlg.PageControl1.ActivePage := Dlg.tabNetwork;
+    var PrevLang := PlayerLanguageChoice;
     if Dlg.ShowModal = mrOk then
     begin
+      var Ini := TAppSettings.Create(ExtractFilePath(ParamStr(0)) + 'VLCModern.ini');
+      var NewLang: string;
+      try
+        NewLang := Ini.ReadString('Interface', 'Language', PrevLang);
+      finally
+        Ini.Free;
+      end;
+      if not SameText(PrevLang, NewLang) then
+      begin
+        var ConfirmTitle := Translate('Confirm');
+        var ConfirmBody := Translate('Restart VLC Modern now to apply the new language?');
+        if PlayerIsArabic then
+        begin
+          ConfirmTitle := 'تأكيد إعادة التشغيل';
+          ConfirmBody := 'هل تريد إعادة تشغيل VLC Modern الآن لتطبيق اللغة الجديدة؟';
+        end;
+        if PlayerConfirm(ConfirmTitle, ConfirmBody) then
+        begin
+          var ExePath := ParamStr(0);
+          var CmdArgs := '/c timeout /t 1 /nobreak >nul && start "" "' + ExePath + '"';
+          ShellExecute(0, 'open', 'cmd.exe', PChar(CmdArgs), PChar(ExtractFilePath(ExePath)), SW_HIDE);
+          Close;
+          Exit;
+        end;
+      end;
       FPlaylistPaths.Add(Dlg.SelectedMRL);
       lstPlaylist.Items.Add(Dlg.SelectedMRL);
       PlayMediaAtIndex(FPlaylistPaths.Count - 1, Dlg.Options);
@@ -4807,10 +6748,14 @@ begin
   end;
 end;
 
-procedure TFrmMain.mnuIPTVClick(Sender: TObject);
+procedure TFrmMain.ShowIPTVWindow;
 begin
-  if FrmIPTV = nil then
-    FrmIPTV := TFrmIPTV.Create(Self);
+  if FrmIPTV.Visible or FrmIPTV.KeepOpenDuringPlayback then
+  begin
+    FrmIPTV.Show;
+    FrmIPTV.BringToFront;
+    Exit;
+  end;
   try
     FrmIPTV.ShowModal;
   finally
@@ -4818,16 +6763,77 @@ begin
   end;
 end;
 
+function TFrmMain.EnforceIPTVPolicy: Boolean;
+begin
+  Result := True;
+  if (FStalkerRequest<>nil) and not IPTVPolicyAllowed(FStalkerPlaylistKey) then
+  begin
+    Inc(FPlatformRequest); FStalkerTimer.Enabled := False; FStalkerRequest := nil;
+  end;
+  var Key := FActiveIPTVPolicyKey;
+  if (Key='') or IPTVPolicyAllowed(Key) then Exit;
+  Result := False;
+  if (FMediaPlayer<>nil) and
+    (libvlc_media_player_get_state(FMediaPlayer) in [libvlc_Opening,libvlc_Buffering,libvlc_Playing,libvlc_Paused]) then
+  begin
+    mnuStopClick(nil);
+    ShowOSD(Translate('Playback stopped by the parental lock.'));
+  end;
+end;
+
+procedure TFrmMain.OnIPTVLibraryTools(Sender: TObject);
+begin
+  RunWithIPTV(procedure
+    begin
+      if FrmIPTV=nil then FrmIPTV := TFrmIPTV.Create(Self);
+      FrmIPTV.ShowLibraryActions(btnMenuIPTV);
+    end);
+end;
+
+procedure TFrmMain.OnIPTVLibraryToolAction(Sender: TObject);
+begin
+  if not (Sender is TMenuItem) then Exit;
+  var Code := TMenuItem(Sender).Tag;
+  if Code <= 0 then Exit;
+  // "Download selected movie" while a Stalker movie plays downloads that movie.
+  var Source: TStalkerPlaylistSource; var Title := ''; var ItemKey := '';
+  var Playing := (Code = 10) and (FCurrentPlaylistIndex >= 0) and (FCurrentPlaylistIndex < FPlaylistPaths.Count) and
+    FStalkerSources.TryGetValue(FPlaylistPaths[FCurrentPlaylistIndex], Source) and StartsText('vod:', Source.Command);
+  if Playing then
+  begin
+    if FCurrentPlaylistIndex < lstPlaylist.Items.Count then Title := lstPlaylist.Items[FCurrentPlaylistIndex];
+    if not FIPTVResumeKeys.TryGetValue(FPlaylistPaths[FCurrentPlaylistIndex], ItemKey) or (ItemKey = '') then
+      ItemKey := THashSHA2.GetHashString(Source.Portal + #0 + Source.Command);
+  end;
+  var Scope := FActiveIPTVPolicy.Scope; var Category := FActiveIPTVPolicy.Category;
+  RunWithIPTV(procedure
+    begin
+      if FrmIPTV=nil then FrmIPTV := TFrmIPTV.Create(Self);
+      if Playing and FrmIPTV.DownloadPlayingStalker(Source.Portal, Source.MAC, Source.Command,
+        Title, ItemKey, Scope, Category) then Exit;
+      FrmIPTV.RunLibraryAction(Code);
+    end);
+end;
+
+procedure TFrmMain.mnuIPTVClick(Sender: TObject);
+begin
+  RunWithIPTV(procedure
+    begin
+      if FrmIPTV = nil then FrmIPTV := TFrmIPTV.Create(Self);
+      FrmIPTV.OpenSourcePicker;
+      ShowIPTVWindow;
+    end);
+end;
+
 procedure TFrmMain.OnLiveTVSource(Sender: TObject);
 begin
-  if FrmIPTV = nil then
-    FrmIPTV := TFrmIPTV.Create(Self);
-  try
-    FrmIPTV.OpenConnectionSource(TMenuItem(Sender).Tag);
-    FrmIPTV.ShowModal;
-  finally
-    if Enabled and not FClosing then Winapi.Windows.SetFocus(Handle);
-  end;
+  var SourceKind := TMenuItem(Sender).Tag;
+  RunWithIPTV(procedure
+    begin
+      if FrmIPTV = nil then FrmIPTV := TFrmIPTV.Create(Self);
+      FrmIPTV.OpenConnectionSource(SourceKind);
+      ShowIPTVWindow;
+    end);
 end;
 
 procedure TFrmMain.OnLiveTVMenu(Sender: TObject);
@@ -4849,6 +6855,14 @@ begin
     Item:=TMenuItem.Create(Menu); Item.Caption:='-'; Menu.Items.Add(Item);
     Item:=TMenuItem.Create(Menu); Item.Caption:='Open Live TV and IPTV...';
     Item.OnClick:=mnuIPTVClick; Menu.Items.Add(Item);
+    Item:=TMenuItem.Create(Menu);
+    // No shortcut hint: Ctrl+Shift+T opens these tools only inside the IPTV
+    // window; in the player it reopens the last closed file.
+    // A submenu (arrow) lists the library tools in place, instead of closing
+    // this menu and opening a second popup.
+    Item.Caption:=Translate('IPTV library tools');
+    TFrmIPTV.AddLibraryActionItems(Item, OnIPTVLibraryToolAction, False);
+    Menu.Items.Add(Item);
   end;
   var MenuAnchorX := 0;
   if PlayerIsArabic then MenuAnchorX := btnMenuIPTV.Width;
@@ -4863,8 +6877,34 @@ begin
   Dlg := TFrmOpenMedia.Create(Self);
   try
     Dlg.PageControl1.ActivePage := Dlg.tabDisc;
+    var PrevLang := PlayerLanguageChoice;
     if Dlg.ShowModal = mrOk then
     begin
+      var Ini := TAppSettings.Create(ExtractFilePath(ParamStr(0)) + 'VLCModern.ini');
+      var NewLang: string;
+      try
+        NewLang := Ini.ReadString('Interface', 'Language', PrevLang);
+      finally
+        Ini.Free;
+      end;
+      if not SameText(PrevLang, NewLang) then
+      begin
+        var ConfirmTitle := Translate('Confirm');
+        var ConfirmBody := Translate('Restart VLC Modern now to apply the new language?');
+        if PlayerIsArabic then
+        begin
+          ConfirmTitle := 'تأكيد إعادة التشغيل';
+          ConfirmBody := 'هل تريد إعادة تشغيل VLC Modern الآن لتطبيق اللغة الجديدة؟';
+        end;
+        if PlayerConfirm(ConfirmTitle, ConfirmBody) then
+        begin
+          var ExePath := ParamStr(0);
+          var CmdArgs := '/c timeout /t 1 /nobreak >nul && start "" "' + ExePath + '"';
+          ShellExecute(0, 'open', 'cmd.exe', PChar(CmdArgs), PChar(ExtractFilePath(ExePath)), SW_HIDE);
+          Close;
+          Exit;
+        end;
+      end;
       FPlaylistPaths.Add(Dlg.SelectedMRL);
       lstPlaylist.Items.Add(Dlg.SelectedMRL);
       PlayMediaAtIndex(FPlaylistPaths.Count - 1, Dlg.Options);
@@ -4882,8 +6922,34 @@ begin
   Dlg := TFrmOpenMedia.Create(Self);
   try
     Dlg.PageControl1.ActivePage := Dlg.tabCapture;
+    var PrevLang := PlayerLanguageChoice;
     if Dlg.ShowModal = mrOk then
     begin
+      var Ini := TAppSettings.Create(ExtractFilePath(ParamStr(0)) + 'VLCModern.ini');
+      var NewLang: string;
+      try
+        NewLang := Ini.ReadString('Interface', 'Language', PrevLang);
+      finally
+        Ini.Free;
+      end;
+      if not SameText(PrevLang, NewLang) then
+      begin
+        var ConfirmTitle := Translate('Confirm');
+        var ConfirmBody := Translate('Restart VLC Modern now to apply the new language?');
+        if PlayerIsArabic then
+        begin
+          ConfirmTitle := 'تأكيد إعادة التشغيل';
+          ConfirmBody := 'هل تريد إعادة تشغيل VLC Modern الآن لتطبيق اللغة الجديدة؟';
+        end;
+        if PlayerConfirm(ConfirmTitle, ConfirmBody) then
+        begin
+          var ExePath := ParamStr(0);
+          var CmdArgs := '/c timeout /t 1 /nobreak >nul && start "" "' + ExePath + '"';
+          ShellExecute(0, 'open', 'cmd.exe', PChar(CmdArgs), PChar(ExtractFilePath(ExePath)), SW_HIDE);
+          Close;
+          Exit;
+        end;
+      end;
       FPlaylistPaths.Add(Dlg.SelectedMRL);
       lstPlaylist.Items.Add(Dlg.SelectedMRL);
       PlayMediaAtIndex(FPlaylistPaths.Count - 1, Dlg.Options);
@@ -4913,7 +6979,7 @@ begin
   if FrmBookmarks = nil then
     FrmBookmarks := TFrmBookmarks.Create(Self);
   if FMediaPlayer <> nil then
-    FrmBookmarks.CurrentTimeMs := libvlc_media_player_get_time(FMediaPlayer);
+    FrmBookmarks.CurrentTimeMs := PlaybackPositionMS;
   FrmBookmarks.OnJumpToTime := OnBookmarkJump;
   HidePlaybackOSD;
   FrmBookmarks.ShowModal;
@@ -4930,7 +6996,13 @@ end;
 
 procedure TFrmMain.WarmPreferences(Sender:TObject);
 begin
-  if FClosing then Exit;
+  if FClosing then
+  begin
+    if Assigned(FPreferencesWarmTimer) then FPreferencesWarmTimer.Enabled := False;
+    Exit;
+  end;
+  if (Sender <> nil) and (FStalkerTimer.Enabled or (GetQueueStatus(QS_INPUT) <> 0)) then Exit;
+  if Assigned(FPreferencesWarmTimer) then FPreferencesWarmTimer.Enabled := False;
   if Assigned(FrmPreferences) and FrmPreferences.Showing then Exit;
   if FrmPreferences=nil then FrmPreferences:=TFrmPreferences.Create(Self)
   else if FPreferencesDirty and not FrmPreferences.Showing then FrmPreferences.LoadPreferences;
@@ -4953,25 +7025,73 @@ begin
 end;
 
 procedure TFrmMain.mnuPreferencesClick(Sender: TObject);
+begin
+  ShowPreferences(False);
+end;
+
+procedure TFrmMain.ShowUpdatePreferences;
+begin
+  if FClosing or GAppClosing then Exit;
+  if not Visible or (WindowState = wsMinimized) then RestoreFromTray(nil);
+  SetForegroundWindow(Handle);
+  if Assigned(FrmPreferences) and FrmPreferences.Showing then
+  begin
+    FrmPreferences.OpenUpdates;
+    FrmPreferences.BringToFront;
+    SetForegroundWindow(FrmPreferences.Handle);
+  end
+  else ShowPreferences(True);
+end;
+
+procedure TFrmMain.ShowPreferences(CheckUpdates: Boolean);
 var
   Dlg: TFrmPreferences;
 
 begin
+  if LeavePCMForAction(procedure begin ShowPreferences(CheckUpdates);end) then Exit;
   QueryPerformanceCounter(FPreferencesOpenStarted);
   if FrmPreferences = nil then WarmPreferences(nil);
   Dlg := FrmPreferences;
   if FPreferencesDirty then begin
     Dlg.LoadPreferences; FPreferencesStamp:=PreferencesStamp; FPreferencesDirty:=False; end;
   try
-    EnableDwmRoundedCorners(Dlg.Handle);
     if GetEnvironmentVariable('VLC_PREFERENCES_TIMING_LOG') <> '' then
     begin
       FPreferencesOpenProbe := TTimer.Create(Self);
       FPreferencesOpenProbe.Interval := 1;
       FPreferencesOpenProbe.OnTimer := MeasurePreferencesOpen;
     end;
+    if CheckUpdates then Dlg.OpenUpdates;
+    var PrevLang := PlayerLanguageChoice;
     if Dlg.ShowModal = mrOk then
+    begin
+      var Ini := TAppSettings.Create(ExtractFilePath(ParamStr(0)) + 'VLCModern.ini');
+      var NewLang: string;
+      try
+        NewLang := Ini.ReadString('Interface', 'Language', PrevLang);
+      finally
+        Ini.Free;
+      end;
+      if not SameText(PrevLang, NewLang) then
+      begin
+        var ConfirmTitle := Translate('Confirm');
+        var ConfirmBody := Translate('Restart VLC Modern now to apply the new language?');
+        if PlayerIsArabic then
+        begin
+          ConfirmTitle := 'تأكيد إعادة التشغيل';
+          ConfirmBody := 'هل تريد إعادة تشغيل VLC Modern الآن لتطبيق اللغة الجديدة؟';
+        end;
+        if PlayerConfirm(ConfirmTitle, ConfirmBody) then
+        begin
+          var ExePath := ParamStr(0);
+          var CmdArgs := '/c timeout /t 1 /nobreak >nul && start "" "' + ExePath + '"';
+          ShellExecute(0, 'open', 'cmd.exe', PChar(CmdArgs), PChar(ExtractFilePath(ExePath)), SW_HIDE);
+          Close;
+          Exit;
+        end;
+      end;
       ShowOSD('Preferences saved successfully.');
+    end;
   finally
     FreeAndNil(FPreferencesOpenProbe);
     if Enabled and not FClosing then Winapi.Windows.SetFocus(Handle);
@@ -4984,8 +7104,14 @@ var
   FRec: TSearchRec;
   Ext: string;
 begin
-  if SelectDirectory('Select Media Directory', '', Dir) then
+  if PlayerChooseFolder('Select Media Directory', Dir) then
   begin
+    if MediaPathNeedsBackgroundIO(Dir) then
+    begin
+      var Sources:=TStringList.Create;
+      try Sources.Add(Dir); QueueMediaFiles(Sources); finally Sources.Free; end;
+      Exit;
+    end;
     if FindFirst(IncludeTrailingPathDelimiter(Dir) + '*.*', faAnyFile, FRec) = 0 then
     begin
       try
@@ -5010,12 +7136,12 @@ end;
 
 procedure TFrmMain.mnuSavePlaylistClick(Sender: TObject);
 begin
-  if SaveDialogPlaylist.Execute then
+  if ExecutePlayerFileDialog(SaveDialogPlaylist) then
   begin
     var ExportPaths := TStringList.Create;
     try
       for var Path in FPlaylistPaths do
-        if not FStalkerSources.ContainsKey(Path) then ExportPaths.Add(Path);
+        if not FStalkerSources.ContainsKey(Path) and not FIPTVPlaybackURLs.ContainsKey(Path) then ExportPaths.Add(Path);
       ExportPaths.SaveToFile(SaveDialogPlaylist.FileName, TEncoding.UTF8);
     finally
       ExportPaths.Free;
@@ -5030,15 +7156,22 @@ var
   I: Integer;
   Line: string;
 begin
-  if OpenDialogPlaylist.Execute then
+  if ExecutePlayerFileDialog(OpenDialogPlaylist) then
   begin
+    if MediaPathNeedsBackgroundIO(OpenDialogPlaylist.FileName) then
+    begin
+      var Sources:=TStringList.Create;
+      try Sources.Add(OpenDialogPlaylist.FileName); QueueMediaFiles(Sources); finally Sources.Free; end;
+      Exit;
+    end;
     Lines := TStringList.Create;
     try
       Lines.LoadFromFile(OpenDialogPlaylist.FileName, TEncoding.UTF8);
       for I := 0 to Lines.Count - 1 do
       begin
         Line := Trim(Lines[I]);
-        if (Line <> '') and not Line.StartsWith('#') and FileExists(Line) then
+        if (Line <> '') and not Line.StartsWith('#') and
+          (Line.Contains('://') or MediaPathNeedsBackgroundIO(Line) or FileExists(Line)) then
         begin
           FPlaylistPaths.Add(Line);
           lstPlaylist.Items.Add(ExtractFileName(Line));
@@ -5062,37 +7195,48 @@ var
   NowTick: UInt64;
 begin
   if not Enabled or not IsWindowEnabled(Handle) then Exit;
+  if FPCMContinuity<>nil then
+  begin
+    var PCM:=FPCMContinuity.Snapshot;
+    if not PCM.Cancelled and not PCM.Finished then FPCMContinuity.SetPaused(not PCM.Paused);
+    Exit;
+  end;
+  if FPCMLastSource<>'' then
+  begin var Source:=FPCMLastSource;FPCMLastSource:='';PlayFile(Source);Exit;end;
+  ClearDecodedFrame(True);
   if (FCurrentPlaylistIndex >= 0) and (FCurrentPlaylistIndex < FPlaylistPaths.Count) and
      FStalkerSources.ContainsKey(FPlaylistPaths[FCurrentPlaylistIndex]) then
   begin
     if FStalkerRequest <> nil then Exit;
     if (FMediaPlayer = nil) or
-       (libvlc_media_player_get_state(FMediaPlayer) <> libvlc_Playing) then
+       (libvlc_media_player_get_state(FMediaPlayer) in [libvlc_NothingSpecial, libvlc_Stopped, libvlc_Ended, libvlc_Error]) then
     begin
+      if (FMediaPlayer <> nil) and (libvlc_media_player_get_state(FMediaPlayer) in [libvlc_Ended, libvlc_Error]) and
+         (FNetLastPosMS > 0) and ReopenNetworkAt(FNetLastPosMS) then Exit;
       PlayMediaAtIndex(FCurrentPlaylistIndex);
       Exit;
     end;
+  end;
+  if (FCurrentMedia = nil) and (FPlaylistPaths.Count = 0) then
+  begin
+    mnuOpenFileClick(nil);
+    Exit;
   end;
   if FMediaPlayer = nil then Exit;
 
   NowTick := GetTickCount64;
   FLastPlayPauseTick := NowTick;
 
-  if (FCurrentMedia = nil) and (FPlaylistPaths.Count = 0) then
-  begin
-    mnuOpenFileClick(nil);
-    Exit;
-  end;
-
   if libvlc_media_player_is_playing(FMediaPlayer) = 1 then
   begin
     libvlc_media_player_pause(FMediaPlayer);
+    FPausedAtTick := NowTick;
     if Assigned(btnPlay) then
     begin
       btnPlay.IconKind := ikPlay;
       btnPlay.Hint := 'Play (Space)';
     end;
-    if FSettings.ShowOSD and not FSuppressTransientOSD then ShowVideoPlayPauseWatermark(pnlVideo, False);
+    if FSettings.ShowOSD and not FSuppressTransientOSD and not FFloatingPlayback then ShowVideoPlayPauseWatermark(pnlVideo, False);
     if Assigned(FTaskbarMgr) then FTaskbarMgr.UpdatePlayState(Handle, False);
     ShowOSD('Paused');
   end
@@ -5102,11 +7246,42 @@ begin
       PlayMediaAtIndex(0)
     else
     begin
+    // Play after "Clear playlist" restarts the loaded file: list it again so
+    // the panel shows what is playing. Provider items are not re-added: their
+    // per-item playback options were cleared with the list.
+    if (FPlaylistPaths.Count = 0) and (FCurrentFile <> '') and (FActiveIPTVPolicy.Scope = '') and
+      (FPlatformMedia.StableID = '') then
+    begin
+      FPlaylistPaths.Add(FCurrentFile);
+      lstPlaylist.Items.Add(MediaDisplayName(FCurrentFile));
+      FCurrentPlaylistIndex := 0;
+      lstPlaylist.ItemIndex := 0;
+    end;
+      if not EnforceIPTVPolicy then Exit;
+      // Providers close an idle connection (and expire one-time links) while
+      // the viewer is away: reopen through the source at the paused position.
+      if (FPausedAtTick > 0) and (NowTick - FPausedAtTick >= 20000) and
+         (libvlc_media_player_get_state(FMediaPlayer) = libvlc_Paused) and CurrentNetworkVOD then
+      begin
+        var PausedPos := libvlc_media_player_get_time(FMediaPlayer);
+        if PausedPos <= 0 then PausedPos := FNetLastPosMS;
+        FNetReopenAtMS := -1;
+        if ReopenNetworkAt(PausedPos) then Exit;
+      end;
+      FPausedAtTick := 0;
+      if (FActiveIPTVPolicy.Scope<>'') and (libvlc_media_player_get_state(FMediaPlayer) in [libvlc_Stopped,libvlc_Ended,libvlc_Error]) then
+      begin
+        if (FCurrentPlaylistIndex>=0) and (FCurrentPlaylistIndex<FPlaylistPaths.Count) then
+          PlayMediaAtIndex(FCurrentPlaylistIndex)
+        else RestartCurrentMedia;
+        Exit;
+      end;
       if libvlc_media_player_get_state(FMediaPlayer) in [libvlc_Stopped, libvlc_Ended] then
       begin
         FNativeVideoGeometry := True;
         FVideoPreferencesApplied := False;
         FAudioPreferencesApplied := False;
+        FAudioDelayPending:=FAudioProfileActive;
         FPlaybackStarted := False;
         FOpeningSkipped := False;
         FEndingSkipped := False;
@@ -5119,10 +7294,21 @@ begin
         if not FGPUShaderActive then
           libvlc_media_player_set_hwnd(FMediaPlayer, Pointer(pnlVideo.Handle));
         AttachVideoInput(Handle, pnlVideo.Handle);
+        // Stop ended the playback session; a restart of the retained media is
+        // a new session. Without it the session stayed idle and every
+        // session-gated feature (seek preview, resume) ignored this playback.
+        var Restart := Default(TMediaDescriptor);
+        Restart.Location := FCurrentFile; Restart.Title := MediaDisplayName(FCurrentFile);
+        Restart.SourceID := FActiveIPTVPolicy.Scope; Restart.Kind := msLocal;
+        if FCurrentFile.Contains('://') then Restart.Kind := msNetwork;
+        FPlaybackSession.BeginRequest(Restart, False);
       end;
-      if (FCurrentPlaylistIndex >= 0) and (FCurrentPlaylistIndex < FPlaylistPaths.Count) and
-         (StartsText('http://', FPlaylistPaths[FCurrentPlaylistIndex]) or
-          StartsText('https://', FPlaylistPaths[FCurrentPlaylistIndex])) and
+      // A paused local timeshift resumes from its disk ring; reopening the
+      // origin here would discard the session and the viewer's position.
+      if (FTimeShiftSession = nil) and
+         (FCurrentPlaylistIndex >= 0) and (FCurrentPlaylistIndex < FPlaylistPaths.Count) and
+         (StartsText('http://', PlaylistMediaPath(FPlaylistPaths[FCurrentPlaylistIndex])) or
+          StartsText('https://', PlaylistMediaPath(FPlaylistPaths[FCurrentPlaylistIndex]))) and
          (libvlc_media_player_get_length(FMediaPlayer) <= 0) then
       begin
         PlayMediaAtIndex(FCurrentPlaylistIndex);
@@ -5134,7 +7320,7 @@ begin
         btnPlay.IconKind := ikPause;
         btnPlay.Hint := 'Pause (Space)';
       end;
-      if FSettings.ShowOSD and not FSuppressTransientOSD then ShowVideoPlayPauseWatermark(pnlVideo, True);
+      if FSettings.ShowOSD and not FSuppressTransientOSD and not FFloatingPlayback then ShowVideoPlayPauseWatermark(pnlVideo, True);
       if Assigned(FTaskbarMgr) then FTaskbarMgr.UpdatePlayState(Handle, True);
       ShowOSD('Playing');
     end;
@@ -5143,13 +7329,56 @@ end;
 
 procedure TFrmMain.mnuStopClick(Sender: TObject);
 begin
+  FInitialPlaybackScheduled:=True;FPlaybackDeferredOpen:=nil;
+  OnSeekBarLeave(nil);
+  SavePCMPlaybackState;
+  FClosureDeferredAction:=nil;
+  FPCMDeferredOpen:=nil;
+  if FPCMContinuity<>nil then FPCMContinuity.Cancel;
+  ClearDecodedFrame(False);
+  FDeferredPause:=False;
+  if not FIPTVFailoverStopping then
+  begin
+    if FIPTVFailoverTask<>nil then FIPTVFailoverTask.Cancel;
+    FIPTVFailoverTask:=nil; FIPTVFailoverPending:=False; Inc(FIPTVFailoverSerial);
+    FIPTVExpectedAutoItem:=''; FIPTVTrackedPolicyKey:='';
+    FIPTVTrackedEntry:=Default(TLibraryEntry); FIPTVTrackingDispatch:=False;
+    if FIPTVFailover<>nil then FIPTVFailover.Reset;
+  end;
+  SetMediaForeground(False,False,False);
+  SavePremiumPlaybackState;
+  FTimeShiftDeferredOpen:=nil;
+  StopLocalTimeShift;
+  if FPlaybackSession<>nil then FPlaybackSession.Stop;
+  FPlatformRenewing:=False;
+  if FLocalNextTask<>nil then FLocalNextTask.Cancel;
+  FLocalNextPending:=False;
+  EndStalkerPulse;
+  FIPTVAutoplayPortalPending:=False;
   Inc(FPlatformRequest);
+  FPlatformRecoveryBudget.Complete(FPlatformMedia.StableID);
+  TYtDlpResolver.CancelPending;
+  TOpenSubtitlesDownloader.CancelPending;
+  if FIPTVStateTask <> nil then FIPTVStateTask.Cancel;
   FStalkerTimer.Enabled := False;
   FStalkerRequest := nil;
   HidePlaybackOSD;
-  if FMediaPlayer = nil then Exit;
+  FIPTVRecoveryActive := False;
+  FIPTVNextPending:=False;
+  if FIPTVRecovery<>nil then FIPTVRecovery.StopSession;
+  if FMediaPlayer = nil then begin FIPTVConnection:=nil; Exit; end;
   OnSeekBarLeave(nil);
   SavePlaybackPosition;
+  // A stopped local file keeps its length so the seek bar can still preview
+  // it and a click there restarts playback at that point.
+  FStoppedLengthMS := 0; FStoppedFile := '';
+  if (FCurrentMedia <> nil) and (FCurrentFile <> '') and not FCurrentFile.Contains('://') and
+     (FActiveIPTVPolicy.Scope = '') and (FPlatformMedia.StableID = '') and (FTimeShiftSession = nil) then
+  begin
+    FStoppedLengthMS := Max(Int64(0), libvlc_media_player_get_length(FMediaPlayer));
+    if FStoppedLengthMS > 0 then FStoppedFile := FCurrentFile;
+  end;
+  // Stop retains the media; retain its policy too until PlayFile replaces it.
   DetachVideoInput;
   FPendingSeek := -1;
   FPendingResume := 0;
@@ -5157,13 +7386,24 @@ begin
     libvlc_media_player_stop(FMediaPlayer);
   except
   end;
+  FIPTVConnection:=nil;
   if Assigned(btnPlay) then
   begin
     btnPlay.IconKind := ikPlay;
     btnPlay.Hint := 'Play (Space)';
   end;
   if Assigned(modernSeekBar) then modernSeekBar.Position := 0.0;
-  if Assigned(lblTimeDisplay) then lblTimeDisplay.Caption := '00:00 / 00:00';
+  if Assigned(lblTimeDisplay) then
+  begin
+    if lblTimeDisplay.FLiveText <> '' then
+      lblTimeDisplay.Caption := '00:00'
+    else
+      lblTimeDisplay.Caption := '00:00 / 00:00';
+    lblTimeDisplay.SetLive(lblTimeDisplay.FLiveText, False);
+    lblTimeDisplay.Font.Color := DP_COLOR_MUTED;
+  end;
+  // Owner: after Stop the seek bar is off (no preview, no restart on click).
+  if Assigned(modernSeekBar) then modernSeekBar.Enabled := False;
   lblTime.Caption := '00:00 / 00:00';
   FATime := -1;
   FBTime := -1;
@@ -5202,9 +7442,9 @@ var
 begin
   if FMediaPlayer = nil then Exit;
   if FPendingSeek >= 0 then CurTime := FPendingSeek
-  else CurTime := Max(Int64(0), libvlc_media_player_get_time(FMediaPlayer));
+  else CurTime := Max(Int64(0), PlaybackPositionMS);
   NewTime := CurTime + 10000;
-  TotalDur := libvlc_media_player_get_length(FMediaPlayer);
+  TotalDur := PlaybackDurationMS;
   if TotalDur > 0 then
   begin
     NewTime := Min(NewTime, TotalDur);
@@ -5226,9 +7466,9 @@ var
 begin
   if FMediaPlayer = nil then Exit;
   if FPendingSeek >= 0 then CurTime := FPendingSeek
-  else CurTime := Max(Int64(0), libvlc_media_player_get_time(FMediaPlayer));
+  else CurTime := Max(Int64(0), PlaybackPositionMS);
   NewTime := Max(Int64(0), CurTime - 10000);
-  TotalDur := libvlc_media_player_get_length(FMediaPlayer);
+  TotalDur := PlaybackDurationMS;
   if TotalDur > 0 then
   begin
     Pct := Round((NewTime / TotalDur) * 100);
@@ -5254,7 +7494,7 @@ var
   CurTime: Int64;
 begin
   if FMediaPlayer = nil then Exit;
-  CurTime := libvlc_media_player_get_time(FMediaPlayer);
+  CurTime := PlaybackPositionMS;
 
   if FATime < 0 then
   begin
@@ -5282,31 +7522,52 @@ end;
 
 procedure TFrmMain.mnuNextFrameClick(Sender: TObject);
 begin
-  if FMediaPlayer = nil then Exit;
+  if FDecodedFrameUS>=0 then begin StepDecodedFrame(True);Exit;end;
+  if (FMediaPlayer = nil) or not EnforceIPTVPolicy then Exit;
   libvlc_media_player_next_frame(FMediaPlayer);
   ShowOSD('Next Frame');
 end;
 
 procedure TFrmMain.mnuPrevFrameClick(Sender: TObject);
-var
-  CurTime: Int64;
-  Fps: Single;
-  FrameMs: Int64;
 begin
-  if FMediaPlayer = nil then Exit;
-  if libvlc_media_player_is_playing(FMediaPlayer) = 1 then
-    libvlc_media_player_pause(FMediaPlayer);
-  Fps := 0;
-  if Assigned(libvlc_media_player_get_fps) then
-    Fps := libvlc_media_player_get_fps(FMediaPlayer);
-  if Fps <= 1.0 then Fps := 24.0;
-  FrameMs := Round(1000.0 / Fps);
-  CurTime := libvlc_media_player_get_time(FMediaPlayer);
-  if CurTime >= FrameMs then
-    libvlc_media_player_set_time(FMediaPlayer, CurTime - FrameMs)
-  else
-    libvlc_media_player_set_time(FMediaPlayer, 0);
-  ShowOSD('Previous Frame');
+  if not EnforceIPTVPolicy then Exit;
+  StepDecodedFrame(False);
+end;
+
+procedure TFrmMain.RestartCurrentMedia;
+begin
+  if (FPlatformMedia.OriginalURL<>'') and (FMediaPlayer<>nil) then
+  begin
+    FPlatformRestoreURL:=FPlatformMedia.OriginalURL;
+    FPlatformRestoreMS:=Max(Int64(0),libvlc_media_player_get_time(FMediaPlayer));
+    FPlatformRestorePause:=libvlc_media_player_get_state(FMediaPlayer)=libvlc_Paused;
+    PlayFile(FPlatformMedia.OriginalURL);
+    Exit;
+  end;
+  if (FCurrentFile='') or not EnforceIPTVPolicy then Exit;
+  var Path := FCurrentFile; var ResumeKey := FIPTVResumeKey;
+  var PolicyKey := FActiveIPTVPolicyKey; var OriginalURL := FOnlineVideoURL;
+  var Title := ''; var Stalker := False;
+  var Index := FPlaylistPaths.IndexOf(PolicyKey);
+  if (PolicyKey<>'') and (Index>=0) then
+  begin
+    Title := lstPlaylist.Items[Index];
+    Stalker := FStalkerSources.ContainsKey(PolicyKey);
+  end;
+  var Options := TStringList.Create;
+  try
+    var Stored: TStringList;
+    if FPlaylistOptions.TryGetValue(Path,Stored) then
+      for var Option in Stored do if not StartsText(':sout',Option) then Options.Add(Option);
+    PlayFile(Path,Options,OriginalURL,False,Title,ResumeKey,PolicyKey);
+    if Stalker then
+    begin
+      FStalkerPlaybackGeneration := FPlatformRequest;
+      FStalkerLinkStartedAt := GetTickCount64;
+      if (FCurrentFile=Path) and (FCurrentMedia<>nil) and not FPlaybackFailed then
+        BeginStalkerPulse;
+    end;
+  finally Options.Free; end;
 end;
 
 procedure TFrmMain.CycleVideoRotation;
@@ -5327,7 +7588,7 @@ begin
   try Store.WriteInteger('Video', 'Transform', NextTransform); finally Store.Free; end;
 
   CurPos := libvlc_media_player_get_time(FMediaPlayer);
-  PlayFile(FCurrentFile);
+  RestartCurrentMedia;
   if CurPos > 0 then SeekTo(CurPos);
 
   case NextTransform of
@@ -5354,7 +7615,7 @@ begin
   try Store.WriteInteger('Video', 'Transform', NextTransform); finally Store.Free; end;
 
   CurPos := libvlc_media_player_get_time(FMediaPlayer);
-  PlayFile(FCurrentFile);
+  RestartCurrentMedia;
   if CurPos > 0 then SeekTo(CurPos);
 
   if NextTransform = 4 then
@@ -5403,7 +7664,12 @@ end;
 
 procedure TFrmMain.GenerateThumbnailSheet;
 begin
-  if (FMediaPlayer = nil) or (FCurrentFile = '') or not FileExists(FCurrentFile) then
+  if (FMediaExportJob <> nil) and not FMediaExportJob.Finished then
+  begin ShowOSD('A media capture is already running.'); Exit; end;
+  if FMediaExportJob <> nil then FMediaExportJob.Cancel;
+  FMediaExportJob := nil;
+  if (FMediaPlayer = nil) or (FCurrentFile = '') or FCurrentFile.Contains('://') or
+    (not MediaPathNeedsBackgroundIO(FCurrentFile) and not FileExists(FCurrentFile)) then
   begin
     ShowOSD('No media file loaded for thumbnail sheet');
     Exit;
@@ -5417,7 +7683,8 @@ begin
   end;
 
   ShowOSD('Generating thumbnail sheet (12 frames)...');
-  TThumbnailSheetGenerator.GenerateAsync(
+  try
+    FMediaExportJob := TThumbnailSheetGenerator.GenerateAsync(
     FVlcInstance,
     FCurrentFile,
     PlayerDataPath('snapshots'),
@@ -5426,12 +7693,15 @@ begin
     nil,
     procedure(const OutFile: string; Success: Boolean; const Err: string)
     begin
+      if GAppClosing then Exit;
+      if FClosing then Exit;
       if Success then
         ShowOSD('Thumbnail sheet saved: ' + ExtractFileName(OutFile))
       else
         ShowOSD('Failed to generate thumbnail sheet: ' + Err);
     end
   );
+  except ShowOSD('The media capture could not be started.'); end;
 end;
 
 procedure TFrmMain.mnuSkipOpeningClick(Sender: TObject);
@@ -5469,7 +7739,12 @@ procedure TFrmMain.GenerateAnimatedGif;
 var
   CurPos: Int64;
 begin
-  if (FMediaPlayer = nil) or (FCurrentFile = '') or not FileExists(FCurrentFile) then
+  if (FMediaExportJob <> nil) and not FMediaExportJob.Finished then
+  begin ShowOSD('A media capture is already running.'); Exit; end;
+  if FMediaExportJob <> nil then FMediaExportJob.Cancel;
+  FMediaExportJob := nil;
+  if (FMediaPlayer = nil) or (FCurrentFile = '') or FCurrentFile.Contains('://') or
+    (not MediaPathNeedsBackgroundIO(FCurrentFile) and not FileExists(FCurrentFile)) then
   begin
     ShowOSD('No media file loaded for GIF creation');
     Exit;
@@ -5479,7 +7754,8 @@ begin
   if CurPos < 0 then CurPos := 0;
 
   ShowOSD('Creating Animated GIF (3s at 10 FPS)...');
-  TGifMaker.GenerateGifAsync(
+  try
+    FMediaExportJob := TGifMaker.GenerateGifAsync(
     FVlcInstance,
     FCurrentFile,
     PlayerDataPath('snapshots'),
@@ -5490,35 +7766,42 @@ begin
     nil,
     procedure(const OutFile: string; Success: Boolean; const Err: string)
     begin
+      if GAppClosing then Exit;
+      if FClosing then Exit;
       if Success then
         ShowOSD('Animated GIF saved: ' + ExtractFileName(OutFile))
       else
         ShowOSD('Failed to create GIF: ' + Err);
     end
   );
+  except ShowOSD('The media capture could not be started.'); end;
 end;
 
 procedure TFrmMain.StopAudioRecording;
 begin
-  if FAudioRecorderPlayer <> nil then
+  var WasRecording:=FAudioRecording;FAudioRecording:=False;
+  var Recorder:=FAudioRecorderPlayer;FAudioRecorderPlayer:=nil;
+  if Recorder<>nil then
   begin
     try
-      if Assigned(libvlc_media_player_stop) then
-        libvlc_media_player_stop(FAudioRecorderPlayer);
-      if Assigned(libvlc_media_player_release) then
-        libvlc_media_player_release(FAudioRecorderPlayer);
-    except
-    end;
-    FAudioRecorderPlayer := nil;
+      try
+        if Assigned(libvlc_media_player_stop) then libvlc_media_player_stop(Recorder);
+      finally
+        if Assigned(libvlc_media_player_release) then libvlc_media_player_release(Recorder);
+      end;
+    except end;
   end;
-  if FAudioRecording then
+  FAudioIPTVConnection:=nil;
+  if FIPTVPolicyRefs<>nil then FIPTVPolicyRefs.Remove('record:legacy-audio');
+  if WasRecording then
   begin
-    FAudioRecording := False;
-    if (FAudioRecordPath <> '') and TFile.Exists(FAudioRecordPath) then
+    var SavedSize:Int64:=0;
+    try if (FAudioRecordPath<>'') and TFile.Exists(FAudioRecordPath) then
+      SavedSize:=TFile.GetSize(FAudioRecordPath);except end;
+    if SavedSize>44 then
       ShowOSD(Format('Audio Recording Saved: %s (%d KB)',
-        [ExtractFileName(FAudioRecordPath), TFile.GetSize(FAudioRecordPath) div 1024]))
-    else
-      ShowOSD('Audio Recording Stopped');
+        [ExtractFileName(FAudioRecordPath),SavedSize div 1024]))
+    else ShowOSD('Audio Recording Stopped');
   end;
 end;
 
@@ -5541,6 +7824,18 @@ begin
     Exit;
   end;
 
+  var SourceLease:IIPTVConnectionLease:=nil;
+  var SourcePolicy:=FActiveIPTVPolicy;
+  if (FActiveIPTVPolicy.Scope<>'') and FCurrentFile.Contains('://') then
+  begin
+    if not EnforceIPTVPolicy then Exit;
+    SourceLease:=TryAcquireIPTVConnection(FActiveIPTVPolicy.Scope,'legacy-audio');
+    if SourceLease=nil then
+    begin ShowOSD('The source connection limit is in use. Stop another source stream first.'); Exit; end;
+  end;
+
+  try
+    try
   DestDir := PlayerDataPath('snapshots');
   if not TDirectory.Exists(DestDir) then TDirectory.CreateDirectory(DestDir);
 
@@ -5567,6 +7862,16 @@ begin
   end;
 
   try
+    if FCurrentFile.Contains('://') then
+    begin
+      var Stored:TStringList;var Agent:='';var Referrer:='';
+      if (FPlaylistOptions<>nil) and FPlaylistOptions.TryGetValue(FCurrentFile,Stored) then
+        for var Option in Stored do
+          if StartsStr(':http-user-agent=',Option) then Agent:=Copy(Option,18,MaxInt)
+          else if StartsStr(':http-referrer=',Option) then Referrer:=Copy(Option,16,MaxInt);
+      for var Option in PlaylistPlaybackOptions(Agent,Referrer) do
+      begin Utf8Opt:=UTF8Encode(Option);libvlc_media_add_option(RecMedia,PAnsiChar(Utf8Opt));end;
+    end;
     SoutOpt := Format(':sout=#transcode{acodec=s16l,channels=2,samplerate=44100}:std{access=file,mux=wav,dst="%s"}', [DestFile]);
     Utf8Opt := UTF8Encode(SoutOpt);
     libvlc_media_add_option(RecMedia, PAnsiChar(Utf8Opt));
@@ -5591,6 +7896,9 @@ begin
   if (FAudioRecorderPlayer <> nil) and (libvlc_media_player_play(FAudioRecorderPlayer) = 0) then
   begin
     FAudioRecordPath := DestFile;
+    FAudioIPTVConnection:=SourceLease;
+    if SourceLease<>nil then
+      RegisterIPTVPolicy('record:legacy-audio',SourcePolicy.Scope,SourcePolicy.Category);
     FAudioRecording := True;
     ShowOSD('Recording Audio -> ' + ExtractFileName(DestFile) + ' (Press Ctrl+Shift+R to stop)');
   end
@@ -5598,6 +7906,14 @@ begin
   begin
     StopAudioRecording;
     ShowOSD('Audio Record: Failed to start WAV capture');
+  end;
+    except
+      FAudioRecordPath:='';
+      StopAudioRecording;
+      ShowOSD('Audio recording could not start. Check the source and recording folder.');
+    end;
+  finally
+    if not FAudioRecording then StopAudioRecording;
   end;
 end;
 
@@ -5618,6 +7934,11 @@ end;
 
 procedure TFrmMain.SaveOnlineVideoClick(Sender: TObject);
 begin
+  if FPlatformMedia.URL <> '' then
+  begin
+    SaveCurrentPlatformCopy;
+    Exit;
+  end;
   if Assigned(FOnlineVideoSaveProgress) then
   begin
     FOnlineVideoSaveProgress.Show;
@@ -5643,7 +7964,7 @@ begin
       if (Title[I] < ' ') or CharInSet(Title[I], ['<', '>', ':', '"', '/', '\', '|', '?', '*']) then
         Title[I] := '_';
     Dialog.FileName := Copy(Title, 1, 120) + '.mp4';
-    if not Dialog.Execute then Exit;
+    if not ExecuteNativeFileDialog(Dialog) then Exit;
     var Destination := Dialog.FileName;
     if FileExists(Destination) then
     begin
@@ -5704,57 +8025,42 @@ end;
 
 function TFrmMain.StartPreciseClip(const Source, Destination: string;
   ClipStart, ClipEnd: Int64): Boolean;
-var
-  Encoder, Command: string;
-  Startup: TStartupInfoW;
-  Process: TProcessInformation;
 begin
   Result := False;
-  Encoder := ComponentPath('tools\ffmpeg.exe');
-  if not TFile.Exists(Encoder) then Exit;
-  Command := Format('"%s" -nostdin -v error -n -ss %.3f -i "%s" -t %.3f ' +
-    '-map 0:v:0 -map 0:a:0? -c:v libx264 -preset veryfast -c:a aac -movflags +faststart "%s"',
-    [Encoder, ClipStart / 1000, Source, (ClipEnd - ClipStart) / 1000,
-     Destination + '.part.mp4'], TFormatSettings.Invariant);
-  UniqueString(Command);
-  ZeroMemory(@Startup, SizeOf(Startup));
-  Startup.cb := SizeOf(Startup);
-  if not CreateProcessW(PWideChar(Encoder), PWideChar(Command), nil, nil, False,
-    CREATE_NO_WINDOW, nil, nil, Startup, Process) then Exit;
-  CloseHandle(Process.hThread);
-  FClipExportProcess := Process.hProcess;
-  Result := True;
+  if FClipExportJob <> nil then
+  begin ShowOSD('A precise clip is still finishing.'); Exit; end;
+  var ErrorText := '';
+  FClipExportJob := StartPreciseMediaClip(Source, Destination, ClipStart, ClipEnd, ErrorText);
+  Result := FClipExportJob <> nil;
+  if Result then FClipExportProgress := -1
+  else ShowOSD('Could not start the precise clip: ' + ErrorText);
 end;
 
 procedure TFrmMain.VideoExportTick(Sender: TObject);
 begin
-  if FClipExportProcess <> 0 then
+  if FClipExportJob <> nil then
   begin
-    if WaitForSingleObject(FClipExportProcess, 0) = WAIT_TIMEOUT then Exit;
-    var Status: DWORD;
-    var Output := FVideoRecordPath + '.part.mp4';
-    var Detail := '';
-    var Saved := False;
-    if not GetExitCodeProcess(FClipExportProcess, Status) then
-      Detail := LocalizeWindowsError(GetLastError)
-    else if Status <> 0 then
-      Detail := Format(Translate('FFmpeg could not save the clip (exit code %d).'), [Integer(Status)])
-    else
+    var Snapshot := FClipExportJob.Snapshot;
+    if not Snapshot.Finished then
     begin
-      Saved := MoveFileEx(PChar(Output), PChar(FVideoRecordPath), 0);
-      if not Saved then
-        Detail := Translate('Could not move the completed MP4 file:') + ' ' +
-          LocalizeWindowsError(GetLastError);
+      if not FClosing and (Snapshot.Progress <> FClipExportProgress) and
+        ((Snapshot.Progress mod 10) = 0) then
+      begin
+        FClipExportProgress := Snapshot.Progress;
+        ShowOSD(Format('Saving MP4 clip: %d%%', [Snapshot.Progress]));
+      end;
+      Exit;
     end;
-    CloseHandle(FClipExportProcess);
-    FClipExportProcess := 0;
+    FClipExportJob := nil;
+    // The worker has joined its process, validated the actual output and
+    // committed it atomically before reporting Saved. No UI file promotion.
+    FVideoRecording := False;
     StopVideoRecording;
-    if not Saved then
-    begin
-      System.SysUtils.DeleteFile(Output);
-      if PlayerIsArabic and (Detail <> '') then ShowOSD(Detail)
-      else ShowOSD('Could not save precise MP4 clip');
-    end;
+    if not FClosing then
+      if Snapshot.Saved then
+        ShowOSD('MP4 clip saved: ' + ExtractFileName(Snapshot.Destination))
+      else if Snapshot.Cancelled then ShowOSD('MP4 clip cancelled.')
+      else ShowOSD('Could not save MP4 clip: ' + Snapshot.ErrorCode);
     Exit;
   end;
   if FVideoRecorderPlayer = nil then Exit;
@@ -5773,39 +8079,51 @@ end;
 
 procedure TFrmMain.StopVideoRecording;
 begin
-  if FClipExportProcess <> 0 then
+  var WasRecording:=FVideoRecording;FVideoRecording:=False;
+  if FClipExportJob <> nil then
   begin
-    TerminateProcess(FClipExportProcess, 1);
-    WaitForSingleObject(FClipExportProcess, 2000);
-    CloseHandle(FClipExportProcess);
-    FClipExportProcess := 0;
-    System.SysUtils.DeleteFile(FVideoRecordPath + '.part.mp4');
+    FClipExportJob.Cancel;
+    FLocalRecordingFile := '';
+    if not FClipExportJob.Snapshot.Finished then
+    begin
+      // Keep the owned job/timer until its child process and output cleanup
+      // really finish. Closing the form only cancels; global worker shutdown
+      // owns the final join, without a callback to this form.
+      FVideoExporting := True;
+      if not FClosing then ShowOSD('Cancelling the MP4 clip...');
+      Exit;
+    end;
+    FClipExportJob := nil;
   end;
   FLocalRecordingFile := '';
   if Assigned(FVideoExportTimer) then FVideoExportTimer.Enabled := False;
   FVideoExporting := False;
-  if FVideoRecorderPlayer <> nil then
+  var Recorder:=FVideoRecorderPlayer;FVideoRecorderPlayer:=nil;
+  if Recorder<>nil then
   begin
     try
-      if Assigned(libvlc_media_player_stop) then
-        libvlc_media_player_stop(FVideoRecorderPlayer);
-      if Assigned(libvlc_media_player_release) then
-        libvlc_media_player_release(FVideoRecorderPlayer);
-    except
-    end;
-    FVideoRecorderPlayer := nil;
+      try
+        if Assigned(libvlc_media_player_stop) then libvlc_media_player_stop(Recorder);
+      finally
+        if Assigned(libvlc_media_player_release) then libvlc_media_player_release(Recorder);
+      end;
+    except end;
   end;
   if FVideoRecorderInstance <> nil then
   begin
-    libvlc_release(FVideoRecorderInstance);
-    FVideoRecorderInstance := nil;
+    var RecorderInstance:=FVideoRecorderInstance;FVideoRecorderInstance:=nil;
+    try if Assigned(libvlc_release) then libvlc_release(RecorderInstance);except end;
   end;
-  if FVideoRecording then
+  FVideoIPTVConnection:=nil;
+  if FIPTVPolicyRefs<>nil then FIPTVPolicyRefs.Remove('record:legacy-video');
+  if WasRecording then
   begin
-    FVideoRecording := False;
-    if (FVideoRecordPath <> '') and TFile.Exists(FVideoRecordPath) then
+    var SavedSize:Int64:=0;
+    try if (FVideoRecordPath<>'') and TFile.Exists(FVideoRecordPath) then
+      SavedSize:=TFile.GetSize(FVideoRecordPath);except end;
+    if SavedSize>32 then
       ShowOSD(Format('MP4 Recording Saved: %s (%d KB)',
-        [ExtractFileName(FVideoRecordPath), TFile.GetSize(FVideoRecordPath) div 1024]))
+        [ExtractFileName(FVideoRecordPath),SavedSize div 1024]))
     else
       ShowOSD('MP4 Recording Stopped');
   end;
@@ -5821,12 +8139,14 @@ var
   Utf8Path, Utf8Opt: UTF8String;
   Tracks, Track: PPlibvlc_media_track_t;
   TrackCount: Cardinal;
-  HasH264, Compatible, HasAudio, ExportClip: Boolean;
+  HasH264, Compatible, HasAudio, ExportClip, PreserveClipMarks: Boolean;
   ClipStart, ClipEnd: Int64;
 begin
+  PreserveClipMarks:=False;
   if FVideoExporting then
   begin
-    ShowOSD('Finishing the previous MP4 clip');
+    if FClipExportJob <> nil then StopVideoRecording
+    else ShowOSD('Finishing the previous MP4 clip');
     Exit;
   end;
   if FVideoRecording then
@@ -5835,10 +8155,22 @@ begin
     Exit;
   end;
 
+  if FIsAudioOnly then
+  begin ShowOSD('Video clipping requires a video source.'); Exit; end;
   if (FMediaPlayer = nil) or (FVlcInstance = nil) or (FCurrentFile = '') then
   begin
     ShowOSD('No active media to record MP4 video');
     Exit;
+  end;
+
+  var SourceLease:IIPTVConnectionLease:=nil;
+  var SourcePolicy:=FActiveIPTVPolicy;
+  if (FActiveIPTVPolicy.Scope<>'') and FCurrentFile.Contains('://') then
+  begin
+    if not EnforceIPTVPolicy then Exit;
+    SourceLease:=TryAcquireIPTVConnection(FActiveIPTVPolicy.Scope,'legacy-video');
+    if SourceLease=nil then
+    begin ShowOSD('The source connection limit is in use. Stop another source stream first.'); Exit; end;
   end;
 
   ExportClip := not FCurrentFile.Contains('://');
@@ -5846,7 +8178,7 @@ begin
   ClipEnd := 0;
   if ExportClip then
   begin
-    ClipEnd := libvlc_media_player_get_time(FMediaPlayer);
+    ClipEnd := PlaybackPositionMS;
     if ClipEnd < 0 then
     begin
       FLocalRecordingFile := '';
@@ -5857,18 +8189,22 @@ begin
     begin
       FLocalRecordingFile := FCurrentFile;
       FLocalRecordingStart := ClipEnd;
+      FLocalRecordingEnd := -1;
       ShowOSD('Recording clip. Press Alt+C to finish');
       Exit;
     end;
     ClipStart := FLocalRecordingStart;
-    FLocalRecordingFile := '';
+    if FLocalRecordingEnd>ClipStart then ClipEnd:=FLocalRecordingEnd;
     if ClipEnd - ClipStart < 250 then
     begin
       ShowOSD('Record at least a quarter second of playback');
       Exit;
     end;
+    FLocalRecordingEnd:=ClipEnd;
   end;
 
+  try
+    try
   DestDir := PlayerDataPath('recordings');
   if not TDirectory.Exists(DestDir) then TDirectory.CreateDirectory(DestDir);
 
@@ -5882,9 +8218,18 @@ begin
     FormatDateTime('yyyymmdd_hhnnss', Now)
   ]));
 
-  if ExportClip and StartPreciseClip(FCurrentFile, DestFile, ClipStart, ClipEnd) then
+  if ExportClip then
   begin
+    // Precise local clipping uses the verified bounded media-tool worker.
+    // An unavailable toolkit or rejected source never falls through to the
+    // approximate live recorder and reports a misleading precise success.
+    if not StartPreciseClip(FCurrentFile, DestFile, ClipStart, ClipEnd) then
+    begin PreserveClipMarks:=True;Exit;end;
+    FLocalRecordingFile:='';FLocalRecordingEnd:=-1;
     FVideoRecordPath := DestFile;
+    FVideoIPTVConnection:=SourceLease;
+    if SourceLease<>nil then
+      RegisterIPTVPolicy('record:legacy-video',SourcePolicy.Scope,SourcePolicy.Category);
     FVideoRecording := True;
     FVideoExporting := True;
     if FVideoExportTimer = nil then
@@ -5921,6 +8266,16 @@ begin
   end;
 
   try
+    if FCurrentFile.Contains('://') then
+    begin
+      var Stored:TStringList;var Agent:='';var Referrer:='';
+      if (FPlaylistOptions<>nil) and FPlaylistOptions.TryGetValue(FCurrentFile,Stored) then
+        for var Option in Stored do
+          if StartsStr(':http-user-agent=',Option) then Agent:=Copy(Option,18,MaxInt)
+          else if StartsStr(':http-referrer=',Option) then Referrer:=Copy(Option,16,MaxInt);
+      for var Option in PlaylistPlaybackOptions(Agent,Referrer) do
+      begin Utf8Opt:=UTF8Encode(Option);libvlc_media_add_option(RecMedia,PAnsiChar(Utf8Opt));end;
+    end;
     HasH264 := False;
     HasAudio := False;
     Compatible := False;
@@ -5975,6 +8330,9 @@ begin
   if (FVideoRecorderPlayer <> nil) and (libvlc_media_player_play(FVideoRecorderPlayer) = 0) then
   begin
     FVideoRecordPath := DestFile;
+    FVideoIPTVConnection:=SourceLease;
+    if SourceLease<>nil then
+      RegisterIPTVPolicy('record:legacy-video',SourcePolicy.Scope,SourcePolicy.Category);
     FVideoRecording := True;
     FVideoExporting := ExportClip;
     if ExportClip then
@@ -5996,6 +8354,14 @@ begin
     StopVideoRecording;
     ShowOSD('MP4 Record: Failed to start video capture');
   end;
+    except
+      FVideoRecordPath:='';
+      StopVideoRecording;
+      ShowOSD('Video recording could not start. Check the source and recording folder.');
+    end;
+  finally
+    if not FVideoRecording and not PreserveClipMarks then StopVideoRecording;
+  end;
 end;
 
 procedure TFrmMain.mnuWebRemoteClick(Sender: TObject);
@@ -6004,58 +8370,60 @@ begin
 end;
 
 procedure TFrmMain.ToggleWebRemoteServer(APort: Word);
-var
-  CurTitle, CurState: string;
-  PosMs, DurMs: Int64;
-  Vol: Integer;
-  Muted: Boolean;
 begin
-  if FWebRemote = nil then
-    FWebRemote := TWebRemoteServer.Create(APort);
-
+  if FWebRemote=nil then FWebRemote:=TWebRemoteServer.Create(APort);
   if FWebRemote.Running then
   begin
     FWebRemote.Stop;
-    if Assigned(mnuWebRemote) then mnuWebRemote.Checked := False;
-    ShowOSD('Web Remote Server: Stopped');
-  end
-  else
-  begin
-    FWebRemote.Port := APort;
-    if FCurrentFile <> '' then CurTitle := ExtractFileName(FCurrentFile) else CurTitle := 'VLC Modern (Idle)';
-    CurState := 'Stopped'; PosMs := 0; DurMs := 0; Vol := 100; Muted := False;
-    if FMediaPlayer <> nil then
-    begin
-      if libvlc_media_player_is_playing(FMediaPlayer) = 1 then CurState := 'Playing'
-      else if libvlc_media_player_get_state(FMediaPlayer) = libvlc_Paused then CurState := 'Paused';
-      PosMs := libvlc_media_player_get_time(FMediaPlayer);
-      DurMs := libvlc_media_player_get_length(FMediaPlayer);
-      Vol := libvlc_audio_get_volume(FMediaPlayer);
-      Muted := libvlc_audio_get_mute(FMediaPlayer) = 1;
-    end;
-    FWebRemote.UpdateStatus(CurTitle, CurState, PosMs, DurMs, Vol, Muted);
-
-    if FWebRemote.Start(
-      procedure(const Cmd: string)
-      begin
-        if Cmd = 'playpause' then mnuPlayPauseClick(nil)
-        else if Cmd = 'stop' then mnuStopClick(nil)
-        else if Cmd = 'prev' then mnuPreviousClick(nil)
-        else if Cmd = 'next' then mnuNextClick(nil)
-        else if Cmd = 'volup' then AdjustVolume(5)
-        else if Cmd = 'voldown' then AdjustVolume(-5)
-        else if Cmd = 'mute' then mnuMuteClick(nil)
-        else if Cmd = 'fullscreen' then mnuFullscreenClick(nil)
-        else if Cmd = 'back10' then JumpSeconds(-10)
-        else if Cmd = 'fwd10' then JumpSeconds(10);
-      end) then
-    begin
-      if Assigned(mnuWebRemote) then mnuWebRemote.Checked := True;
-      ShowOSD(Format('Web Remote Active: http://127.0.0.1:%d', [APort]));
-    end
-    else
-      ShowOSD(Format('Web Remote: Failed to bind port %d', [APort]));
+    if Assigned(mnuWebRemote) then mnuWebRemote.Checked:=False;
+    ShowOSD('Web remote stopped. Its pairing link is now invalid.');Exit;
   end;
+  var Mode:=PlayerChooseSubtitle(['This computer only (HTTP)','Trusted private LAN (HTTP)','Private LAN with TLS 1.2 (HTTPS)'], 'Web remote access');
+  if (Mode<0) or FClosing then Exit;
+  var Address:='';var Certificate:='';
+  if Mode in [1,2] then
+  begin
+    if not PlayerInput('Private LAN remote',
+      'Enter this computer''s private IPv4 address. No router or firewall rule is created.',Address,True) then Exit;
+    if FClosing then Exit;
+  end;
+  if Mode=2 then
+  begin
+    var TLSSettings:=TAppSettings.Create(PlayerDataPath('VLCModern.ini'));
+    try Certificate:=TLSSettings.ReadString('Remote','CertificateThumbprint','');finally TLSSettings.Free;end;
+    if not PlayerInput('HTTPS certificate','Current-user certificate thumbprint (tools/remote/New-RemoteCertificate.ps1 creates one):',Certificate,True) then Exit;
+    if FClosing then Exit;
+    APort:=8443;
+  end;
+  FWebRemote.Port:=APort;
+  var Alive: TFunc<Boolean> := FPremiumAlive;
+  var Command:TWebRemoteCommandProc:=procedure(const Cmd:string)
+    begin
+      if not Alive() then Exit;
+      if Cmd='playpause' then mnuPlayPauseClick(nil)
+      else if Cmd='stop' then mnuStopClick(nil)
+      else if Cmd='prev' then mnuPreviousClick(nil)
+      else if Cmd='next' then mnuNextClick(nil)
+      else if Cmd='volup' then AdjustVolume(5)
+      else if Cmd='voldown' then AdjustVolume(-5)
+      else if Cmd='mute' then mnuMuteClick(nil)
+      else if Cmd='fullscreen' then mnuFullscreenClick(nil)
+      else if Cmd='back10' then JumpSeconds(-10)
+      else if Cmd='fwd10' then JumpSeconds(10);
+    end;
+  var Started:Boolean;
+  if Mode=0 then Started:=FWebRemote.Start(Command)
+  else if Mode=1 then Started:=FWebRemote.StartLAN(Command,Trim(Address))
+  else Started:=FWebRemote.StartTLS(Command,Trim(Address),Trim(Certificate));
+  if not Started then begin ShowOSD('Web remote: '+FWebRemote.LastError);Exit;end;
+  if Mode=2 then
+  begin
+    var TLSSettings:=TAppSettings.Create(PlayerDataPath('VLCModern.ini'));
+    try TLSSettings.WriteString('Remote','CertificateThumbprint',Trim(Certificate));finally TLSSettings.Free;end;
+  end;
+  if Assigned(mnuWebRemote) then mnuWebRemote.Checked:=True;
+  UpdatePremiumRemote;
+  ShowRemotePairing;
 end;
 
 procedure TFrmMain.mnuSpeedItemClick(Sender: TObject);
@@ -6064,9 +8432,7 @@ var
 begin
   if not (Sender is TMenuItem) or (FMediaPlayer = nil) then Exit;
   Rate := TMenuItem(Sender).Tag / 100.0;
-  libvlc_media_player_set_rate(FMediaPlayer, Rate);
-  if Assigned(btnSpeed) then btnSpeed.BadgeText := Format('%.2gx', [Rate]);
-  ShowOSD(Format('Speed: %.2fx', [Rate]));
+  ApplyPlaybackRate(Rate);
 end;
 
 procedure TFrmMain.cboSpeedChange(Sender: TObject);
@@ -6077,9 +8443,7 @@ begin
   if FMediaPlayer = nil then Exit;
   S := StringReplace(cboSpeed.Text, 'x', '', [rfReplaceAll]);
   Rate := StrToFloatDef(S, 1.0);
-  libvlc_media_player_set_rate(FMediaPlayer, Rate);
-  if Assigned(btnSpeed) then btnSpeed.BadgeText := Format('%.2gx', [Rate]);
-  ShowOSD(Format('Speed: %.2fx', [Rate]));
+  ApplyPlaybackRate(Rate);
 end;
 
 procedure TFrmMain.mnuAudioClick(Sender: TObject);
@@ -6164,6 +8528,9 @@ end;
 
 procedure TFrmMain.ToggleAudioPassthrough;
 begin
+  FAudioPCMOverride:=False;
+  FAudioProfileActive:=False; FAudioProfilePending:=False; FAudioDelayPending:=False; FAudioProfileDelay:=0;
+  FActiveAudioProfile:=Default(TAudioDeviceProfile);
   FSettings.AudioPassthrough := not FSettings.AudioPassthrough;
   var Store := TAppSettings.Create(ExtractFilePath(ParamStr(0)) + 'VLCModern.ini');
   try Store.WriteBool('Audio', 'AudioPassthrough', FSettings.AudioPassthrough); finally Store.Free; end;
@@ -6392,7 +8759,7 @@ begin
   if (FMediaPlayer <> nil) and (FCurrentFile <> '') then
   begin
     CurPos := libvlc_media_player_get_time(FMediaPlayer);
-    PlayFile(FCurrentFile);
+    RestartCurrentMedia;
     if CurPos > 0 then SeekTo(CurPos);
   end;
 
@@ -6429,7 +8796,7 @@ begin
   if (FMediaPlayer <> nil) and (FCurrentFile <> '') then
   begin
     CurPos := libvlc_media_player_get_time(FMediaPlayer);
-    PlayFile(FCurrentFile);
+    RestartCurrentMedia;
     if CurPos > 0 then SeekTo(CurPos);
   end;
 
@@ -6453,17 +8820,24 @@ begin
   ResetAllShaders;
 end;
 
-procedure TFrmMain.mnuAudioChannelClick(Sender: TObject);
-var
-  Ch: Integer;
+procedure TFrmMain.ApplyAudioChannelChoice(Channel:Integer;const Caption:string);
 begin
-  if not (Sender is TMenuItem) or (FMediaPlayer = nil) then Exit;
-  Ch := TMenuItem(Sender).Tag;
-  FSettings.ChannelMode := Ch;
-  var Store := TAppSettings.Create(ExtractFilePath(ParamStr(0)) + 'VLCModern.ini');
-  try Store.WriteInteger('Audio', 'ChannelMode', Ch); finally Store.Free; end;
-  if libvlc_audio_set_channel(FMediaPlayer, Ch) = 0 then FAudioPreferencesApplied := True;
-  ShowOSD('Audio Channel: ' + TMenuItem(Sender).Caption);
+  if (Channel<1) or (Channel>5) then Exit;
+  if LeavePCMForAction(procedure begin ApplyAudioChannelChoice(Channel,Caption);end) then Exit;
+  if (FMediaPlayer=nil) or not Assigned(libvlc_audio_set_channel) then Exit;
+  FSettings.ChannelMode:=Channel;FAudioPreferencesApplied:=False;
+  var Store:=TAppSettings.Create(PlayerDataPath('VLCModern.ini'));
+  try Store.WriteInteger('Audio','ChannelMode',Channel);finally Store.Free;end;
+  if libvlc_audio_set_channel(FMediaPlayer,Channel)=0 then
+  begin FAudioPreferencesApplied:=True;ShowOSD('Audio Channel: '+Caption);end
+  else ShowOSD('Audio channel preference saved; the current output did not accept the change.');
+end;
+
+procedure TFrmMain.mnuAudioChannelClick(Sender: TObject);
+begin
+  if not (Sender is TMenuItem) then Exit;
+  var Channel:=TMenuItem(Sender).Tag;var Caption:=TMenuItem(Sender).Caption;
+  ApplyAudioChannelChoice(Channel,Caption);
 end;
 
 procedure TFrmMain.mnuSubtitleClick(Sender: TObject);
@@ -6488,6 +8862,7 @@ end;
 
 procedure TFrmMain.tbVolumeChange(Sender: TObject);
 begin
+  if FPCMContinuity<>nil then begin OnModernVolumeChange(Sender,tbVolume.Position);Exit;end;
   if FMediaPlayer = nil then Exit;
   libvlc_audio_set_volume(FMediaPlayer, tbVolume.Position);
   lblVolPct.Caption := Format('%d%%', [tbVolume.Position]);
@@ -6498,6 +8873,7 @@ procedure TFrmMain.mnuAudioDelayPlusClick(Sender: TObject);
 var
   D: Int64;
 begin
+  if LeavePCMForAction(procedure begin mnuAudioDelayPlusClick(nil);end) then Exit;
   if FMediaPlayer = nil then Exit;
   D := libvlc_audio_get_delay(FMediaPlayer) + 50000;
   libvlc_audio_set_delay(FMediaPlayer, D);
@@ -6508,6 +8884,7 @@ procedure TFrmMain.mnuAudioDelayMinusClick(Sender: TObject);
 var
   D: Int64;
 begin
+  if LeavePCMForAction(procedure begin mnuAudioDelayMinusClick(nil);end) then Exit;
   if FMediaPlayer = nil then Exit;
   D := libvlc_audio_get_delay(FMediaPlayer) - 50000;
   libvlc_audio_set_delay(FMediaPlayer, D);
@@ -6585,6 +8962,7 @@ procedure TFrmMain.mnuFullscreenClick(Sender: TObject);
 var
   Mon: TMonitor;
 begin
+  if FFloatingPlayback then ToggleFloatingPlayback(nil);
   if Assigned(FPlaylistTimer) then FPlaylistTimer.Enabled := False;
   if FPlaylistAnimating then
   begin
@@ -6799,7 +9177,7 @@ begin
     libvlc_video_set_aspect_ratio(FMediaPlayer, nil)
   else
   begin
-    AnsiR := AnsiString(ARatio);
+    AnsiR := AnsiString(LibVLCRatio(ARatio));
     libvlc_video_set_aspect_ratio(FMediaPlayer, PAnsiChar(AnsiR));
   end;
   ShowOSD('Aspect: ' + ARatio);
@@ -6829,7 +9207,7 @@ begin
   if CropStr = 'Default' then
     libvlc_video_set_crop_geometry(FMediaPlayer, nil)
   else
-    libvlc_video_set_crop_geometry(FMediaPlayer, PAnsiChar(CropStr));
+    libvlc_video_set_crop_geometry(FMediaPlayer, PAnsiChar(LibVLCRatio(string(CropStr))));
   ShowOSD('Crop: ' + string(CropStr));
 end;
 
@@ -6873,11 +9251,21 @@ begin
 
   CurTime := 0;
   if Assigned(libvlc_media_player_get_time) then
-    CurTime := libvlc_media_player_get_time(FMediaPlayer);
+    CurTime := PlaybackPositionMS;
 
   TimeStr := FormatTime(CurTime).Replace(':', '-');
   SnapPath := SnapDir + Format('%s_%s_%s.png', [BaseName, TimeStr, FormatDateTime('hhnnss', Now)]);
   Utf8Snap := UTF8Encode(SnapPath);
+  if (FDecodedFrameImage<>nil) and FDecodedFrameImage.Visible then
+  begin
+    var DecodedPNG:=TPngImage.Create;
+    try
+      DecodedPNG.Assign(FDecodedFrameImage.Picture.Bitmap);
+      SnapPath:=ChangeFileExt(SnapPath,'')+'_'+Copy(TGUID.NewGuid.ToString,2,8)+'.png';
+      DecodedPNG.SaveToFile(SnapPath);
+    finally DecodedPNG.Free;end;
+    ShowOSD('Displayed decoded frame saved: '+ExtractFileName(SnapPath));Exit;
+  end;
 
   if libvlc_video_take_snapshot(FMediaPlayer, 0, PAnsiChar(Utf8Snap), 0, 0) = 0 then
     ShowOSD('Snapshot Saved: ' + ExtractFileName(SnapPath))
@@ -6910,11 +9298,21 @@ begin
 
   CurTime := 0;
   if Assigned(libvlc_media_player_get_time) then
-    CurTime := libvlc_media_player_get_time(FMediaPlayer);
+    CurTime := PlaybackPositionMS;
 
   TimeStr := FormatTime(CurTime).Replace(':', '-');
   SnapPath := SnapDir + Format('%s_Clean_%s_%s.png', [BaseName, TimeStr, FormatDateTime('hhnnss', Now)]);
   Utf8Snap := UTF8Encode(SnapPath);
+  if (FDecodedFrameImage<>nil) and FDecodedFrameImage.Visible then
+  begin
+    var DecodedPNG:=TPngImage.Create;
+    try
+      DecodedPNG.Assign(FDecodedFrameImage.Picture.Bitmap);
+      SnapPath:=ChangeFileExt(SnapPath,'')+'_'+Copy(TGUID.NewGuid.ToString,2,8)+'.png';
+      DecodedPNG.SaveToFile(SnapPath);
+    finally DecodedPNG.Free;end;
+    ShowOSD('Displayed decoded frame saved: '+ExtractFileName(SnapPath));Exit;
+  end;
 
   SavedSpu := -1;
   if Assigned(libvlc_video_get_spu) then
@@ -6941,18 +9339,24 @@ end;
 
 procedure TFrmMain.DownloadSubtitlesOnline;
 begin
-  if (FCurrentFile = '') or (Pos('://', FCurrentFile) > 0) or not TFile.Exists(FCurrentFile) then
+  if (FCurrentFile = '') or (Pos('://', FCurrentFile) > 0) or
+    (not MediaPathNeedsBackgroundIO(FCurrentFile) and not TFile.Exists(FCurrentFile)) then
   begin
     ShowOSD('Online Subtitles: Please open a local video file first');
     Exit;
   end;
 
+  TOpenSubtitlesDownloader.CancelPending;
+  var RequestedGeneration := FPlatformRequest;
   ShowOSD('Searching OpenSubtitles...');
   var RequestedFile := FCurrentFile;
-  TOpenSubtitlesDownloader.SearchAsync(RequestedFile,
-    procedure(const Matches: TArray<TSubtitleCandidate>; const ErrorMsg: string)
+  var Languages:=FSettings.SubtitleLanguage;
+  if Languages='' then Languages:='ar,en';
+  TOpenSubtitlesDownloader.SearchAsync(RequestedFile,Languages,
+    TSubtitleSearchComplete(procedure(const Matches: TArray<TSubtitleCandidate>; const ErrorMsg: string)
     begin
-      if (FrmMain = nil) or FrmMain.FClosing or
+      if GAppClosing then Exit;
+      if (FrmMain = nil) or FrmMain.FClosing or (RequestedGeneration<>FrmMain.FPlatformRequest) or
         not SameText(FrmMain.FCurrentFile, RequestedFile) then Exit;
       if ErrorMsg <> '' then
       begin
@@ -6964,11 +9368,12 @@ begin
       for var I := 0 to High(Matches) do
         Labels[I] := UpperCase(Matches[I].Language) + '  |  ' + Matches[I].ReleaseName;
       var Selected := PlayerChooseSubtitle(Labels);
-      if Selected < 0 then Exit;
+      if (Selected < 0) or (Selected>=Length(Matches)) or GAppClosing then Exit;
+      if RequestedGeneration<>FrmMain.FPlatformRequest then Exit;
       TOpenSubtitlesDownloader.DownloadCandidateAsync(Matches[Selected].FileID,
         procedure(const SubPath: string; Success: Boolean; const ErrorMsg: string)
         begin
-          if (FrmMain = nil) or FrmMain.FClosing or
+          if GAppClosing or (FrmMain = nil) or FrmMain.FClosing or (RequestedGeneration<>FrmMain.FPlatformRequest) or
             not SameText(FrmMain.FCurrentFile, RequestedFile) then
           begin
             if SubPath <> '' then System.SysUtils.DeleteFile(SubPath);
@@ -6991,7 +9396,7 @@ begin
             FrmMain.ShowOSD('OpenSubtitles: ' + ErrorMsg);
         end
       );
-    end);
+    end));
 end;
 
 procedure TFrmMain.mnuTranslateSubClick(Sender: TObject);
@@ -7003,8 +9408,10 @@ procedure TFrmMain.TranslateCurrentSubtitle;
 var
   TargetSRT: string;
 begin
+  var RequestedGeneration:=FPlatformRequest;
   TargetSRT := '';
-  if (FCurrentFile <> '') and (Pos('://', FCurrentFile) = 0) then
+  if (FCurrentFile <> '') and (Pos('://', FCurrentFile) = 0) and
+    not MediaPathNeedsBackgroundIO(FCurrentFile) then
   begin
     var Base := TPath.Combine(TPath.GetDirectoryName(FCurrentFile), TPath.GetFileNameWithoutExtension(FCurrentFile));
     if TFile.Exists(Base + '.srt') then
@@ -7013,28 +9420,51 @@ begin
       TargetSRT := Base + '.en.srt';
   end;
 
-  if (TargetSRT = '') or not TFile.Exists(TargetSRT) then
+  if (TargetSRT = '') or (not MediaPathNeedsBackgroundIO(TargetSRT) and not TFile.Exists(TargetSRT)) then
   begin
-    if OpenDialogSub.Execute then
+    if ExecutePlayerFileDialog(OpenDialogSub) then
       TargetSRT := OpenDialogSub.FileName;
   end;
 
-  if (TargetSRT = '') or not TFile.Exists(TargetSRT) then
+  if (TargetSRT = '') or (not MediaPathNeedsBackgroundIO(TargetSRT) and not TFile.Exists(TargetSRT)) then
   begin
     ShowOSD('Translate Subtitles: No SRT subtitle found to translate');
     Exit;
   end;
 
-  ShowOSD('Translating subtitles to Arabic...');
-  TOpenSubtitlesDownloader.TranslateSRTAsync(
+  var Target:='ar';
+  if not PlayerInput('Translate subtitles','Target language code, for example ar or en:',Target,True) then Exit;
+  if not PlayerConfirm('Translate subtitles',
+    'Send the subtitle text to Google Cloud Translation using your configured key? This service may charge your account. The original subtitle file is retained.') then Exit;
+  if FClosing or (RequestedGeneration<>FPlatformRequest) then Exit;
+  var TranslationOptions:=Default(TSubtitleTranslationOptions);
+  TranslationOptions.Provider:=stpGoogleCloud; TranslationOptions.Consent:=True;
+  TOpenSubtitlesDownloader.CancelPending;
+  ShowOSD('Translating subtitles...');
+  TOpenSubtitlesDownloader.TranslateSRTWithOptionsAsync(
     TargetSRT,
-    'ar',
+    Target,
+    TranslationOptions,
     procedure(const SubPath: string; Success: Boolean; const ErrorMsg: string)
     begin
+      if GAppClosing or (FrmMain=nil) or FrmMain.FClosing or
+        (RequestedGeneration<>FrmMain.FPlatformRequest) then
+      begin
+        if SubPath<>'' then System.SysUtils.DeleteFile(SubPath);
+        Exit;
+      end;
       if Success and (SubPath <> '') then
       begin
-        LoadSubtitleFile(SubPath);
-        ShowOSD('Translated subtitles loaded: ' + ExtractFileName(SubPath));
+        if LoadSubtitleFile(SubPath) then
+        begin
+          FGeneratedSubtitles.Add(SubPath);
+          ShowOSD('Translated subtitles loaded: ' + ExtractFileName(SubPath));
+        end
+        else
+        begin
+          System.SysUtils.DeleteFile(SubPath);
+          ShowOSD('The translated subtitle could not be loaded.');
+        end;
       end
       else
         ShowOSD('Translation failed: ' + ErrorMsg);
@@ -7050,7 +9480,7 @@ begin
   try
     OpenDlg.Title := 'Select 3D LUT Color Profile';
     OpenDlg.Filter := '3D LUT Files (*.cube;*.3dl;*.lut)|*.cube;*.3dl;*.lut|All Files (*.*)|*.*';
-    if OpenDlg.Execute then
+    if ExecutePlayerFileDialog(OpenDlg) then
       Load3DLUTFile(OpenDlg.FileName);
   finally
     OpenDlg.Free;
@@ -7062,9 +9492,15 @@ var
   Err: string;
 begin
   Result := False;
+  if not PermitVideoEffects then Exit;
   if not Assigned(pnlVideo) or not pnlVideo.HandleAllocated then Exit;
   if FGPUShader = nil then
     FGPUShader := TD3D11ShaderRenderer.Create;
+  if FGPUShaderActive and not FGPUShader.Initialized then
+  begin
+    DisableGPUShaderPipeline(True);
+    Exit; // Native callbacks must finish before renderer buffers can be rebuilt.
+  end;
   if not FGPUShader.Initialized then
   begin
     if not FGPUShader.Initialize(pnlVideo.Handle, Max(64, pnlVideo.Width), Max(64, pnlVideo.Height), Err) then
@@ -7082,12 +9518,14 @@ begin
       var Position := libvlc_media_player_get_time(FMediaPlayer);
       libvlc_media_player_stop(FMediaPlayer);
       libvlc_media_player_set_hwnd(FMediaPlayer, nil);
+      if FCurrentMedia<>nil then
+        libvlc_media_add_option_flag(FCurrentMedia,':avcodec-hw=none',2);
       FGPUShader.AttachToPlayer(FMediaPlayer);
-      if State in [libvlc_Playing, libvlc_Paused] then
+      if (State in [libvlc_Playing, libvlc_Paused]) and EnforceIPTVPolicy then
       begin
         if (FCurrentPlaylistIndex >= 0) and (FCurrentPlaylistIndex < FPlaylistPaths.Count) and
-         (StartsText('http://', FPlaylistPaths[FCurrentPlaylistIndex]) or
-          StartsText('https://', FPlaylistPaths[FCurrentPlaylistIndex])) and
+         (StartsText('http://', PlaylistMediaPath(FPlaylistPaths[FCurrentPlaylistIndex])) or
+          StartsText('https://', PlaylistMediaPath(FPlaylistPaths[FCurrentPlaylistIndex]))) and
          (libvlc_media_player_get_length(FMediaPlayer) <= 0) then
       begin
         PlayMediaAtIndex(FCurrentPlaylistIndex);
@@ -7102,7 +9540,7 @@ begin
   Result := True;
 end;
 
-procedure TFrmMain.DisableGPUShaderPipeline;
+procedure TFrmMain.DisableGPUShaderPipeline(ForceResume: Boolean);
 var
   Position: Int64;
   State: libvlc_state_t;
@@ -7126,12 +9564,22 @@ begin
     if Assigned(pnlVideo) and pnlVideo.HandleAllocated then
       libvlc_media_player_set_hwnd(FMediaPlayer, Pointer(pnlVideo.Handle));
   end;
+  if FCurrentMedia<>nil then
+  begin
+    var Decoder:=PreferredDecoderOption(FSettings.Hardware,ReadPlaybackDeviceProfile);
+    if FDecoderOverride<>'' then Decoder:=FDecoderOverride;
+    if IsHLSReference(Source) and not FSettings.HLSHardware then Decoder:='none';
+    var DecoderOption:=UTF8Encode(':avcodec-hw='+Decoder);
+    libvlc_media_add_option_flag(FCurrentMedia,PAnsiChar(DecoderOption),2);
+  end;
   if FGPUShader <> nil then
   begin
     FGPUShader.Flags := [];
     FGPUShader.ReleaseDevice;
   end;
-  if (Source <> '') and (State in [libvlc_Playing, libvlc_Paused]) then
+  if not FClosing and (FMediaPlayer<>nil) and (Source <> '') and
+    ((State in [libvlc_Playing,libvlc_Paused]) or
+      (ForceResume and (State in [libvlc_Error,libvlc_Ended,libvlc_Buffering,libvlc_Opening]))) and EnforceIPTVPolicy then
   begin
     libvlc_media_player_play(FMediaPlayer);
     if (Position > 0) and not Source.Contains('://') then SeekTo(Position);
@@ -7142,16 +9590,16 @@ begin
   if Assigned(mnuGPUDeband) then mnuGPUDeband.Checked := False;
   if Assigned(mnuGPUACES) then mnuGPUACES.Checked := False;
   if Assigned(mnuGPUCRT) then mnuGPUCRT.Checked := False;
-  ShowOSD('GPU HLSL Pipeline Disabled (Native Zero-Copy)');
+  ShowOSD('Video effects disabled; native VLC output restored.');
 end;
 
 procedure TFrmMain.ToggleGPUShader(AFlag: TGPUShaderFlag);
 const
   FlagNames: array[TGPUShaderFlag] of string = (
-    'Anime4K Edge & Line Enhance',
-    'CAS Adaptive Sharpen',
-    'Ordered Deband & Dither',
-    'ACES Filmic HDR->SDR',
+    'Edge and Line Enhance',
+    'Adaptive Sharpen',
+    'Noise Dither',
+    'SDR Filmic Curve',
     'CRT Retro Scanlines',
     'TV->PC Levels (16-235 -> 0-255)',
     'BT.601 -> BT.709 Color Matrix',
@@ -7211,7 +9659,7 @@ begin
   try
     OpenDlg.Title := 'Load Custom HLSL / PotPlayer PxShader (.hlsl, .txt)';
     OpenDlg.Filter := 'HLSL / PotPlayer Shaders (*.hlsl;*.fx;*.txt)|*.hlsl;*.fx;*.txt|All Files (*.*)|*.*';
-    if OpenDlg.Execute then
+    if ExecutePlayerFileDialog(OpenDlg) then
       LoadCustomHLSLShader(OpenDlg.FileName);
   finally
     OpenDlg.Free;
@@ -7303,51 +9751,15 @@ begin
 end;
 
 procedure TFrmMain.CycleAudioOutputDevice;
-var
-  Head, Cur, NextDev: Plibvlc_audio_output_device_t;
-  CurrentID, TargetID, TargetDesc: string;
 begin
-  if (FMediaPlayer = nil) or not Assigned(libvlc_audio_output_device_enum) then
-  begin
-    ShowOSD('Audio Device: No active player');
-    Exit;
-  end;
-  Head := libvlc_audio_output_device_enum(FMediaPlayer);
-  if Head = nil then
-  begin
-    ShowOSD('Audio Device: No output devices enumerated');
-    Exit;
-  end;
-  try
-    CurrentID := FSettings.AudioDeviceID;
-    Cur := Head;
-    NextDev := Head;
-    while Cur <> nil do
-    begin
-      if (CurrentID <> '') and SameText(UTF8ToString(Cur^.psz_device), CurrentID) then
-      begin
-        if Cur^.p_next <> nil then NextDev := Cur^.p_next
-        else NextDev := Head;
-        Break;
-      end;
-      Cur := Cur^.p_next;
-    end;
-    TargetID := UTF8ToString(NextDev^.psz_device);
-    TargetDesc := UTF8ToString(NextDev^.psz_description);
-    if Assigned(libvlc_audio_output_device_set) then
-      libvlc_audio_output_device_set(FMediaPlayer, nil, NextDev^.psz_device);
-    FSettings.AudioDeviceID := TargetID;
-    var Ini := TAppSettings.Create(ExtractFilePath(ParamStr(0)) + 'VLCModern.ini');
-    try
-      Ini.WriteString('Audio', 'DeviceID', TargetID);
-    finally
-      Ini.Free;
-    end;
-    ShowOSD('Audio Output: ' + TargetDesc);
-  finally
-    if Assigned(libvlc_audio_output_device_list_release) then
-      libvlc_audio_output_device_list_release(Head);
-  end;
+  var Devices:=AudioDeviceChoices;
+  if Length(Devices)=0 then begin ShowOSD('Audio devices are still being discovered. Try again shortly.'); Exit; end;
+  var Actual:string;
+  if not TryGetLibVLCAudioDevice(FMediaPlayer,Actual) then Actual:=FSettings.AudioDeviceID;
+  var Next:=0;
+  for var I:=0 to High(Devices) do
+    if SameText(Devices[I].ID,Actual) then begin Next:=(I+1) mod Length(Devices); Break; end;
+  SelectAudioDevice(Devices[Next].ID,Devices[Next].Name);
 end;
 
 procedure TFrmMain.mnuSubSizePlusClick(Sender: TObject);
@@ -7411,42 +9823,31 @@ begin
 end;
 
 procedure TFrmMain.Load3DLUTFile(const ALutPath: string);
-var
-  Profile: TLut3DProfile;
-  Err: string;
-  Ini: TAppSettings;
 begin
-  if not TLut3DProfile.LoadFromCube(ALutPath, Profile, Err) then
-  begin
-    ShowOSD('3D LUT Error: ' + Err);
-    Exit;
-  end;
-
-  Ini := TAppSettings.Create(ExtractFilePath(ParamStr(0)) + 'VLCModern.ini');
-  try
-    Ini.WriteString('Video', 'Lut3DPath', ALutPath);
-  finally
-    Ini.Free;
-  end;
-  FSettings.Lut3DPath := ALutPath;
-
-  if EnsureGPUShaderPipeline and FGPUShader.UploadLut3D(Profile, Err) then
-  begin
-    ShowOSD(Format('GPU 3D LUT Active: %s (%dx%dx%d Texture3D)', [Profile.Title, Profile.Size, Profile.Size, Profile.Size]));
-    Exit;
-  end;
-
-  if FMediaPlayer <> nil then
-  begin
-    EnsureVideoAdjustEnabled;
-    libvlc_video_set_adjust_float(FMediaPlayer, libvlc_adjust_Contrast, Profile.Contrast);
-    libvlc_video_set_adjust_float(FMediaPlayer, libvlc_adjust_Brightness, Profile.Brightness);
-    libvlc_video_set_adjust_float(FMediaPlayer, libvlc_adjust_Gamma, Profile.Gamma);
-    libvlc_video_set_adjust_float(FMediaPlayer, libvlc_adjust_Saturation, Profile.Saturation);
-    libvlc_video_set_adjust_float(FMediaPlayer, libvlc_adjust_Hue, Profile.Hue);
-  end;
-
-  ShowOSD(Format('3D LUT Applied: %s (%dx%dx%d)', [Profile.Title, Profile.Size, Profile.Size, Profile.Size]));
+  if FLutLoadTask<>nil then FLutLoadTask.Cancel;
+  var Alive: TFunc<Boolean> := FPremiumAlive; var Request:=FPlatformRequest; var Path:=ALutPath;
+  FLutLoadTask:=ScheduleIPTVTask('premium:lut',tpBackground,
+    procedure(const Cancel:IIPTVCancelToken)
+    begin
+      var Profile:TLut3DProfile; var ErrorText:string;
+      var Success:=TLut3DProfile.LoadFromCube(Path,Profile,ErrorText);
+      if Cancel.Cancelled or not Alive() then Exit;
+      TThread.ForceQueue(nil,TThreadProcedure(procedure
+        begin
+          if Cancel.Cancelled or not Alive() or (Request<>FPlatformRequest) then Exit;
+          if not Success then begin ShowOSD('3D LUT: '+ErrorText); Exit; end;
+          if not EnsureGPUShaderPipeline then Exit;
+          if (Request<>FPlatformRequest) or Cancel.Cancelled then Exit;
+          if not FGPUShader.UploadLut3D(Profile,ErrorText) then
+          begin ShowOSD('3D LUT: '+ErrorText); Exit; end;
+          var Ini:=TAppSettings.Create(ExtractFilePath(ParamStr(0))+'VLCModern.ini');
+          try Ini.WriteString('Video','Lut3DPath',Path); finally Ini.Free; end;
+          FSettings.Lut3DPath:=Path;
+          ShowOSD(Format('3D LUT active: %s (%dx%dx%d)',[Profile.Title,Profile.Size,Profile.Size,Profile.Size]));
+        end));
+    end);
+  if FLutLoadTask=nil then ShowOSD('The LUT loader is busy. Try again shortly.')
+  else ShowOSD('Preparing 3D LUT...');
 end;
 
 procedure TFrmMain.mnuScalingItemClick(Sender: TObject);
@@ -7492,45 +9893,51 @@ begin
 end;
 
 procedure RendererDiscovererCallback(p_event: Plibvlc_event_t; p_user_data: Pointer); cdecl;
-var
-  Form: TFrmMain;
-  Item: Plibvlc_renderer_item_t;
-  NamePtr: PAnsiChar;
-  DevName: string;
 begin
-  if (p_event = nil) or (p_user_data = nil) then Exit;
-  Form := TFrmMain(p_user_data);
-  if p_event^.i_type = libvlc_RendererDiscovererItemAdded then
-  begin
-    Item := Plibvlc_renderer_item_t(p_event^.u_ptr);
-    if (Item <> nil) and Assigned(libvlc_renderer_item_name) then
+  // Native detach completes before the form fields are destroyed. Each queued
+  // event thereafter consults an independent lifetime before dereferencing UI.
+  try
+    if (p_event=nil) or (p_user_data=nil) then Exit;
+    var Form:=TFrmMain(p_user_data);
+    var Alive:=Form.FRendererAlive;
+    if not Assigned(Alive) or not Alive() then Exit;
+    var Added:=p_event^.i_type=libvlc_RendererDiscovererItemAdded;
+    if not Added and (p_event^.i_type<>libvlc_RendererDiscovererItemDeleted) then Exit;
+    var Held:=HoldRendererEvent(Plibvlc_renderer_item_t(p_event^.u_ptr),Form.FRendererBudget);
+    var Name:='Smart Display';
+    if Added then
     begin
-      NamePtr := libvlc_renderer_item_name(Item);
-      if NamePtr <> nil then
-        DevName := UTF8ToString(NamePtr)
-      else
-        DevName := 'Smart Display';
-      if Assigned(libvlc_renderer_item_hold) then
-        libvlc_renderer_item_hold(Item);
-      TThread.Queue(nil,
-        TThreadProcedure(procedure
-        begin
-          if (Form <> nil) and (not Form.FClosing) then
-          begin
-            if Form.FRendererItems = nil then Form.FRendererItems := TList<Plibvlc_renderer_item_t>.Create;
-            if Form.FRendererNames = nil then Form.FRendererNames := TStringList.Create;
-            if Form.FRendererItems.IndexOf(Item) < 0 then
-            begin
-              Form.FRendererItems.Add(Item);
-              Form.FRendererNames.Add(DevName);
-              Form.ShowOSD('Cast Device Found: ' + DevName);
-            end
-            else if Assigned(libvlc_renderer_item_release) then
-              libvlc_renderer_item_release(Item);
-          end;
-        end));
+      var NamePtr:=libvlc_renderer_item_name(Held.Item);
+      if NamePtr<>nil then Name:=Copy(UTF8ToString(NamePtr),1,128);
     end;
-  end;
+    TThread.ForceQueue(nil,TThreadProcedure(procedure
+      begin
+        if not Alive() then Exit;
+        if Form.FClosing or (Form.FRendererItems=nil) or (Form.FRendererNames=nil) or (Form.FRendererIDs=nil) then Exit;
+        var Item:=Held.Item;var Index:=Form.FRendererItems.IndexOf(Item);
+        if Added then
+        begin
+          if (Index>=0) or (Form.FRendererItems.Count>=64) or (Form.FRendererNextID=High(NativeInt)) then Exit;
+          libvlc_renderer_item_hold(Item); // The form list has its own native reference.
+          Form.FRendererItems.Add(Item);Form.FRendererNames.Add(Name);
+          Inc(Form.FRendererNextID);Form.FRendererIDs.Add(Form.FRendererNextID);
+          Form.ShowOSD('Cast device found: '+Name);
+        end
+        else if Index>=0 then
+        begin
+          if Form.FActiveRendererIndex=Index then
+          begin
+            Form.mnuStopClick(nil);
+            if Form.FMediaPlayer<>nil then libvlc_media_player_set_renderer(Form.FMediaPlayer,nil);
+            Form.ShowOSD('The cast device disconnected. Playback stopped.');
+            Form.FActiveRendererIndex:=-1;
+          end
+          else if Form.FActiveRendererIndex>Index then Dec(Form.FActiveRendererIndex);
+          Form.FRendererItems.Delete(Index);Form.FRendererNames.Delete(Index);Form.FRendererIDs.Delete(Index);
+          libvlc_renderer_item_release(Item);
+        end;
+      end));
+  except { Never propagate a Delphi exception through a native event callback. } end;
 end;
 
 procedure TFrmMain.ReleaseRenderers;
@@ -7538,6 +9945,7 @@ var
   I: Integer;
   EM: Plibvlc_event_manager_t;
 begin
+  if Assigned(FRendererClose) then FRendererClose();
   if FRendererDiscoverer <> nil then
   begin
     try
@@ -7545,7 +9953,10 @@ begin
       begin
         EM := libvlc_renderer_discoverer_event_manager(FRendererDiscoverer);
         if EM <> nil then
-          libvlc_event_detach(EM, libvlc_RendererDiscovererItemAdded, @RendererDiscovererCallback, Self);
+        begin
+          if FRendererAddedAttached then libvlc_event_detach(EM,libvlc_RendererDiscovererItemAdded,@RendererDiscovererCallback,Self);
+          if FRendererDeletedAttached then libvlc_event_detach(EM,libvlc_RendererDiscovererItemDeleted,@RendererDiscovererCallback,Self);
+        end;
       end;
       if Assigned(libvlc_renderer_discoverer_stop) then
         libvlc_renderer_discoverer_stop(FRendererDiscoverer);
@@ -7555,6 +9966,14 @@ begin
     end;
     FRendererDiscoverer := nil;
   end;
+  FRendererAddedAttached:=False;FRendererDeletedAttached:=False;
+  FRendererAlive:=nil;FRendererClose:=nil;FRendererBudget:=nil;
+  if (FMediaPlayer<>nil) and (FActiveRendererIndex>=0) and Assigned(libvlc_media_player_set_renderer) then
+  begin
+    if not FClosing then mnuStopClick(nil) else libvlc_media_player_stop(FMediaPlayer);
+    libvlc_media_player_set_renderer(FMediaPlayer,nil);
+  end;
+  FActiveRendererIndex:=-1;
   if FRendererItems <> nil then
   begin
     if Assigned(libvlc_renderer_item_release) then
@@ -7563,7 +9982,7 @@ begin
           libvlc_renderer_item_release(FRendererItems[I]);
     FreeAndNil(FRendererItems);
   end;
-  FreeAndNil(FRendererNames);
+  FreeAndNil(FRendererNames);FreeAndNil(FRendererIDs);
 end;
 
 procedure TFrmMain.mnuRendererClick(Sender: TObject);
@@ -7580,7 +9999,7 @@ begin
   AMenu.Clear;
 
   Item := TMenuItem.Create(AMenu);
-  Item.Caption := 'Local Display & Audio';
+  Item.Caption := 'Local Display && Audio';
   Item.Tag := -1;
   Item.Checked := (FActiveRendererIndex < 0);
   Item.OnClick := OnRendererSelect;
@@ -7595,8 +10014,8 @@ begin
     for I := 0 to FRendererNames.Count - 1 do
     begin
       Item := TMenuItem.Create(AMenu);
-      Item.Caption := 'Cast: ' + FRendererNames[I];
-      Item.Tag := I;
+      Item.Caption := 'Cast: ' + StringReplace(FRendererNames[I],'&','&&',[rfReplaceAll]);
+      Item.Tag := FRendererIDs[I];
       Item.Checked := (FActiveRendererIndex = I);
       Item.OnClick := OnRendererSelect;
       AMenu.Add(Item);
@@ -7608,36 +10027,57 @@ begin
   AMenu.Add(Item);
 
   Item := TMenuItem.Create(AMenu);
-  Item.Caption := 'Scan for Smart Screens (DLNA / Chromecast)...';
+  Item.Caption := 'Scan for Chromecast-compatible screens...';
   Item.OnClick := OnScanRenderersClick;
   AMenu.Add(Item);
 end;
 
 procedure TFrmMain.OnRendererSelect(Sender: TObject);
-var
-  Idx: Integer;
-  RItem: Plibvlc_renderer_item_t;
 begin
-  if (FMediaPlayer = nil) or not (Sender is TMenuItem) then Exit;
-  Idx := TMenuItem(Sender).Tag;
-  if (Idx >= 0) and (FRendererItems <> nil) and (Idx < FRendererItems.Count) then
+  if (FMediaPlayer=nil) or not (Sender is TMenuItem) or
+    not Assigned(libvlc_media_player_set_renderer) then Exit;
+  if FTimeShiftSession<>nil then
+  begin ShowOSD('Stop local timeshift before changing the renderer.');Exit;end;
+  var DeviceID:=TMenuItem(Sender).Tag;var Index:=-1;var Item:Plibvlc_renderer_item_t:=nil;
+  if DeviceID>=0 then
   begin
-    RItem := FRendererItems[Idx];
-    if Assigned(libvlc_media_player_set_renderer) and (libvlc_media_player_set_renderer(FMediaPlayer, RItem) = 0) then
+    if FRendererIDs=nil then Exit;
+    Index:=FRendererIDs.IndexOf(DeviceID);
+    if (Index<0) or (FRendererItems=nil) or (Index>=FRendererItems.Count) then
+    begin ShowOSD('This cast device is no longer available. Rescan the device list.');Exit;end;
+    Item:=FRendererItems[Index];
+  end;
+  if not EnforceIPTVPolicy then Exit;
+  var State:=libvlc_media_player_get_state(FMediaPlayer);
+  var Position:=Max(Int64(0),libvlc_media_player_get_time(FMediaPlayer));
+  var Seekable:=libvlc_media_player_is_seekable(FMediaPlayer)<>0;
+  var Original:=FPlatformMedia.OriginalURL;
+  SavePlaybackPosition;
+  if FGPUShaderActive then DisableGPUShaderPipeline;
+  libvlc_media_player_stop(FMediaPlayer);
+  if libvlc_media_player_set_renderer(FMediaPlayer,Item)<>0 then
+  begin
+    ShowOSD('The selected renderer could not be assigned.');
+    if State in [libvlc_Playing,libvlc_Paused] then libvlc_media_player_play(FMediaPlayer);
+    Exit;
+  end;
+  FActiveRendererIndex:=Index;
+  if (FCurrentMedia<>nil) and (State in [libvlc_Playing,libvlc_Paused,libvlc_Buffering]) then
+  begin
+    if Original<>'' then
     begin
-      FActiveRendererIndex := Idx;
-      ShowOSD('Casting to: ' + FRendererNames[Idx]);
+      FPlatformRestoreMS:=Position;FPlatformRestoreURL:=Original;
+      FPlatformRestorePause:=State=libvlc_Paused;PlayFile(Original);
     end
     else
-      ShowOSD('Cast: Failed to connect to ' + FRendererNames[Idx]);
-  end
-  else
-  begin
-    if Assigned(libvlc_media_player_set_renderer) then
-      libvlc_media_player_set_renderer(FMediaPlayer, nil);
-    FActiveRendererIndex := -1;
-    ShowOSD('Renderer: Local Display & Audio active');
+    begin
+      RestartCurrentMedia;
+      if Seekable and (Position>0) then FPendingResume:=Position;
+      FDeferredPause:=State=libvlc_Paused;
+    end;
   end;
+  if Index<0 then ShowOSD('Local display and audio selected.')
+  else ShowOSD('Renderer selected: '+FRendererNames[Index]);
 end;
 
 procedure TFrmMain.OnScanRenderersClick(Sender: TObject);
@@ -7665,7 +10105,10 @@ begin
   ReleaseRenderers;
   FRendererItems := TList<Plibvlc_renderer_item_t>.Create;
   FRendererNames := TStringList.Create;
+  FRendererIDs:=TList<NativeInt>.Create;
   FActiveRendererIndex := -1;
+  NewMediaLifetime(FRendererAlive,FRendererClose);
+  FRendererBudget:=NewRendererEventBudget;
 
   Utf8Name := UTF8Encode('microdns_renderer');
   FRendererDiscoverer := libvlc_renderer_discoverer_new(FVlcInstance, PAnsiChar(Utf8Name));
@@ -7680,11 +10123,17 @@ begin
     if Assigned(libvlc_renderer_discoverer_event_manager) and Assigned(libvlc_event_attach) then
     begin
       EM := libvlc_renderer_discoverer_event_manager(FRendererDiscoverer);
-      if EM <> nil then
-        libvlc_event_attach(EM, libvlc_RendererDiscovererItemAdded, @RendererDiscovererCallback, Self);
+      if EM<>nil then
+      begin
+        FRendererAddedAttached:=libvlc_event_attach(EM,libvlc_RendererDiscovererItemAdded,@RendererDiscovererCallback,Self)=0;
+        if FRendererAddedAttached then
+          FRendererDeletedAttached:=libvlc_event_attach(EM,libvlc_RendererDiscovererItemDeleted,@RendererDiscovererCallback,Self)=0;
+      end;
+      if not FRendererAddedAttached or not FRendererDeletedAttached then
+      begin ReleaseRenderers;ShowOSD('Cast: device event registration failed');Exit;end;
     end;
     if Assigned(libvlc_renderer_discoverer_start) and (libvlc_renderer_discoverer_start(FRendererDiscoverer) = 0) then
-      ShowOSD('Cast: Scanning network for DLNA & Chromecast devices...')
+      ShowOSD('Cast: Scanning for compatible renderer devices...')
     else
       ShowOSD('Cast: Could not start renderer scan');
   end
@@ -7760,6 +10209,8 @@ end;
 
 type
   TShortcutList = class(TListBox)
+  public
+    HotIndex: Integer;
   protected
     procedure WndProc(var Message: TMessage); override;
   end;
@@ -7772,7 +10223,7 @@ type
     procedure WndProc(var Message: TMessage); override;
   end;
 
-  THotkeyManagerForm = class(TForm)
+  THotkeyManagerForm = class(TPlayerWindow)
   public
     Lst: TListBox;
     HkBox: THotKey;
@@ -7788,10 +10239,33 @@ type
   end;
 
 procedure TShortcutList.WndProc(var Message: TMessage);
+  procedure SetHot(Value: Integer);
+  begin
+    if Value = HotIndex then Exit;
+    var Old := HotIndex;
+    HotIndex := Value;
+    if (Old >= 0) and (Old < Items.Count) then
+    begin var R := ItemRect(Old); InvalidateRect(Handle, @R, False); end;
+    if (Value >= 0) and (Value < Items.Count) then
+    begin var R := ItemRect(Value); InvalidateRect(Handle, @R, False); end;
+  end;
 begin
   if (Message.Msg = CN_DRAWITEM) and (Message.LParam <> 0) then
     PDrawItemStruct(Message.LParam)^.itemState :=
       PDrawItemStruct(Message.LParam)^.itemState and not ODS_FOCUS;
+  case Message.Msg of
+    WM_MOUSEMOVE:
+      begin
+        var Track: TTrackMouseEvent;
+        Track.cbSize := SizeOf(Track);
+        Track.dwFlags := TME_LEAVE;
+        Track.hwndTrack := Handle;
+        Track.dwHoverTime := 0;
+        TrackMouseEvent(Track);
+        SetHot(ItemAtPos(Point(SmallInt(LoWord(Message.LParam)), SmallInt(HiWord(Message.LParam))), True));
+      end;
+    WM_MOUSELEAVE: SetHot(-1);
+  end;
   inherited;
 end;
 
@@ -7813,7 +10287,7 @@ begin
     Surface.FillRect(Bounds);
     var Diameter: Single := MulDiv(14, CurrentPPI, 96);
     var Edge := DP_COLOR_BORDER;
-    if Focused then Edge := DP_COLOR_ACCENT;
+    if Focused then Edge := $00808080;
     var Graphic := TGPGraphics.Create(DC);
     var Outline := TGPGraphicsPath.Create;
     var Fill := TGPSolidBrush.Create(MakeGDIColor(DP_COLOR_BG));
@@ -7917,18 +10391,24 @@ begin
   KeyText := ShortCutToText(Key);
   if KeyText = '' then KeyText := 'Unassigned';
   Padding := MulDiv(12, CurrentPPI, 96);
+  var Hot := (Lst is TShortcutList) and (TShortcutList(Lst).HotIndex = Index);
   with Lst.Canvas do
   begin
-    Brush.Color := DP_COLOR_SURFACE;
+    Brush.Color := DP_COLOR_ELEVATED;
     FillRect(Rect);
-    if odSelected in State then
+    if (odSelected in State) or Hot then
     begin
+      // Hover and selection share the row highlight; the accent marker shows
+      // which row the capture box edits.
       Brush.Color := DP_COLOR_HOVER;
       Pen.Color := DP_COLOR_HOVER;
       RoundRect(Rect.Left + 2, Rect.Top + 2, Rect.Right - 2, Rect.Bottom - 2, 10, 10);
+    end;
+    if odSelected in State then
+    begin
       Brush.Color := DP_COLOR_ACCENT;
       Pen.Color := DP_COLOR_ACCENT;
-      RoundRect(Rect.Left + 3, Rect.Top + 7, Rect.Left + 6, Rect.Bottom - 7, 3, 3);
+      RoundRect(Rect.Left + 3, Rect.Top + 9, Rect.Left + 6, Rect.Bottom - 9, 3, 3);
     end;
     Font.Color := DP_COLOR_TEXT;
     Font.Style := [];
@@ -7936,14 +10416,14 @@ begin
     TextOut(Rect.Left + Padding, Rect.Top + (Rect.Height - TextHeight('Ag')) div 2, ActionLabels[Index]);
     Brush.Style := bsSolid;
     Font.Style := [fsBold];
-    Chip := System.Types.Rect(Rect.Right - Padding - TextWidth(KeyText) - 20,
-      Rect.Top + 5, Rect.Right - Padding, Rect.Bottom - 5);
+    Chip := System.Types.Rect(Rect.Right - Padding - TextWidth(KeyText) - MulDiv(20, CurrentPPI, 96),
+      Rect.Top + MulDiv(7, CurrentPPI, 96), Rect.Right - Padding, Rect.Bottom - MulDiv(7, CurrentPPI, 96));
     Brush.Color := DP_COLOR_BG;
     Pen.Color := DP_COLOR_BORDER;
     RoundRect(Chip.Left, Chip.Top, Chip.Right, Chip.Bottom, 8, 8);
     Brush.Style := bsClear;
     Font.Color := DP_COLOR_ACCENT;
-    TextOut(Chip.Left + 10, Chip.Top + (Chip.Height - TextHeight('Ag')) div 2, KeyText);
+    TextOut(Chip.Left + MulDiv(10, CurrentPPI, 96), Chip.Top + (Chip.Height - TextHeight('Ag')) div 2, KeyText);
     Brush.Style := bsSolid;
   end;
 end;
@@ -8018,63 +10498,83 @@ begin
       'Cycle Audio Track', 'Cycle Subtitle Track', 'Download Online Subtitles'
     ];
     Dlg.Caption := 'Keyboard Shortcuts';
-    Dlg.ClientWidth := 540;
-    Dlg.ClientHeight := 498;
     Dlg.Position := poMainFormCenter;
-    Dlg.BorderStyle := bsSingle;
+    Dlg.BorderStyle := bsDialog;
+    Dlg.Font.Name := PlayerUIFont;
+    Dlg.Font.Size := 10;
+    Dlg.Color := DP_COLOR_SURFACE;
+    var PPI := Dlg.CurrentPPI;
+    var Margin := MulDiv(16, PPI, 96);
+    var Gap := MulDiv(12, PPI, 96);
+    var ControlHeight := MulDiv(32, PPI, 96);
+    Dlg.ClientWidth := MulDiv(560, PPI, 96);
+    var InnerWidth := Dlg.ClientWidth - 2 * Margin;
 
     LblInfo := TLabel.Create(Dlg);
     LblInfo.Parent := Dlg;
-    LblInfo.Left := 16;
-    LblInfo.Top := 14;
+    LblInfo.AutoSize := False;
+    LblInfo.Font.Color := DP_COLOR_MUTED;
+    LblInfo.SetBounds(Margin, Margin, InnerWidth, MulDiv(20, PPI, 96));
     LblInfo.Caption := 'Select an action and press the keys you want to assign.';
 
+    // The action list lives in one rounded card, as the Settings pages do.
+    var Card := TModernCardPanel.Create(Dlg);
+    Card.Parent := Dlg;
+    Card.CardColor := DP_COLOR_ELEVATED;
+    Card.BorderColor := DP_COLOR_BORDER;
+    Card.CornerRadius := 12;
+    var RowHeight := MulDiv(36, PPI, 96);
+    var CardPad := MulDiv(6, PPI, 96);
+    Card.SetBounds(Margin, LblInfo.Top + LblInfo.Height + MulDiv(10, PPI, 96),
+      InnerWidth, Length(Dlg.ActionKeys) * RowHeight + 2 * CardPad);
+
     Dlg.Lst := TShortcutList.Create(Dlg);
-    Dlg.Lst.Parent := Dlg;
-    Dlg.Lst.Left := 16;
-    Dlg.Lst.Top := 38;
-    Dlg.Lst.Width := 508;
-    Dlg.Lst.Height := 352;
-    Dlg.Lst.Font.Name := 'Segoe UI';
+    TShortcutList(Dlg.Lst).HotIndex := -1;
+    Dlg.Lst.Parent := Card;
+    Dlg.Lst.BorderStyle := bsNone;
+    Dlg.Lst.Color := DP_COLOR_ELEVATED;
+    Dlg.Lst.Font.Name := PlayerUIFont;
     Dlg.Lst.Font.Size := 10;
     Dlg.Lst.Style := lbOwnerDrawFixed;
-    Dlg.Lst.ItemHeight := 31;
+    Dlg.Lst.ItemHeight := RowHeight;
     Dlg.Lst.IntegralHeight := False;
+    Dlg.Lst.SetBounds(CardPad, CardPad, Card.Width - 2 * CardPad, Card.Height - 2 * CardPad);
     Dlg.Lst.OnDrawItem := Dlg.DrawShortcut;
+
+    // Editor row: the capture field fills the width next to its Assign button.
+    var EditorTop := Card.Top + Card.Height + Gap;
+    BtnAssign := TPlayerTextButton.Create(Dlg);
+    BtnAssign.Parent := Dlg;
+    BtnAssign.Caption := 'Assign Key';
+    BtnAssign.IsAccent := True;
+    BtnAssign.Font.Size := Dlg.Font.Size;
+    Dlg.Canvas.Font.Assign(Dlg.Font);
+    var AssignWidth := Max(MulDiv(96, PPI, 96), Dlg.Canvas.TextWidth(Translate(BtnAssign.Caption)) + MulDiv(40, PPI, 96));
+    BtnAssign.SetBounds(Margin + InnerWidth - AssignWidth, EditorTop, AssignWidth, ControlHeight);
 
     Dlg.HkBox := TShortcutCapture.Create(Dlg);
     Dlg.HkBox.Parent := Dlg;
-    Dlg.HkBox.Left := 16;
-    Dlg.HkBox.Top := 410;
-    Dlg.HkBox.Width := 210;
-    Dlg.HkBox.Height := 28;
+    Dlg.HkBox.SetBounds(Margin, EditorTop, InnerWidth - AssignWidth - Gap, ControlHeight);
     Dlg.HkBox.Hint := 'Press the key combination to record';
     Dlg.HkBox.ShowHint := True;
 
-    BtnAssign := TPlayerTextButton.Create(Dlg);
-    BtnAssign.Parent := Dlg;
-    BtnAssign.Left := 236;
-    BtnAssign.Top := 410;
-    BtnAssign.Width := 110;
-    BtnAssign.Height := 28;
-    BtnAssign.Caption := 'Assign Key';
+    var Editor := TPanel.Create(Dlg);
+    Editor.Parent := Dlg;
+    Editor.BevelOuter := bvNone;
+    Editor.ParentBackground := False;
+    Editor.Color := DP_COLOR_SURFACE;
+    Editor.SetBounds(Margin, EditorTop, 1, ControlHeight);
+    Editor.SendToBack;
 
     BtnReset := TPlayerTextButton.Create(Dlg);
     BtnReset.Parent := Dlg;
-    BtnReset.Left := 354;
-    BtnReset.Top := 410;
-    BtnReset.Width := 170;
-    BtnReset.Height := 28;
     BtnReset.Caption := 'Reset Defaults';
-
     BtnClose := TPlayerTextButton.Create(Dlg);
     BtnClose.Parent := Dlg;
-    BtnClose.Left := 424;
-    BtnClose.Top := 454;
-    BtnClose.Width := 100;
-    BtnClose.Height := 30;
     BtnClose.Caption := 'Close';
     BtnClose.ModalResult := mrOk;
+    BtnClose.Cancel := True;
+    AddPlayerDialogActions(Dlg, BtnClose, BtnReset, Editor);
 
     Dlg.RefreshList;
     if Dlg.Lst.ItemIndex >= 0 then
@@ -8088,7 +10588,6 @@ begin
     BtnAssign.OnClick := Dlg.OnAssignClick;
     BtnReset.OnClick := Dlg.OnResetClick;
 
-    ApplyPlayerAppearance(Dlg, True);
     Dlg.Constraints.MinWidth := Dlg.Width;
     Dlg.Constraints.MaxWidth := Dlg.Width;
     Dlg.Constraints.MinHeight := Dlg.Height;
@@ -8101,7 +10600,7 @@ end;
 
 procedure TFrmMain.mnuAddSubClick(Sender: TObject);
 begin
-  if (FMediaPlayer <> nil) and OpenDialogSub.Execute then
+  if (FMediaPlayer <> nil) and ExecutePlayerFileDialog(OpenDialogSub) then
     LoadSubtitleFile(OpenDialogSub.FileName);
 end;
 
@@ -8113,10 +10612,10 @@ begin
     Exit;
   end;
   OpenDialogSub.Title := 'Select Secondary Subtitle (Displays at Top)';
-  if OpenDialogSub.Execute then
+  if ExecutePlayerFileDialog(OpenDialogSub) then
   begin
     if LoadSecondarySubtitleFile(OpenDialogSub.FileName) then
-      ShowOSD('Dual Subtitles Active (Primary Bottom + Secondary Top)')
+      ShowOSD('Preparing dual subtitles...')
     else
       ShowOSD('Secondary Subtitle: SRT format required for dual merge');
   end;
@@ -8127,7 +10626,8 @@ var
   Utf8Sub: UTF8String;
 begin
   Result := False;
-  if (FMediaPlayer = nil) or not FileExists(Path) then Exit;
+  if (FMediaPlayer = nil) or (Path='') or
+    (not MediaPathNeedsBackgroundIO(Path) and not FileExists(Path)) then Exit;
   Utf8Sub := UTF8Encode(Path);
   Result := libvlc_video_set_subtitle_file(FMediaPlayer, PAnsiChar(Utf8Sub)) = 1;
   if Result and not FLoadingCombinedSubtitles then FPrimarySubtitlePath := Path;
@@ -8148,28 +10648,44 @@ end;
 
 function TFrmMain.LoadSecondarySubtitleFile(const Path: string): Boolean;
 begin
-  Result := False;
-  if (FPrimarySubtitlePath = '') or not SameText(ExtractFileExt(FPrimarySubtitlePath), '.srt') or
-     not SameText(ExtractFileExt(Path), '.srt') then Exit;
-  var Destination := TPath.Combine(TPath.GetTempPath, 'VLCModern_dual_' + TPath.GetRandomFileName + '.ass');
-  try
-    try
-      if not BuildDualSRT(FPrimarySubtitlePath, Path, Destination, FSettings.SubtitleFont) then Exit;
-      FGeneratedSubtitles.Add(Destination);
-      FLoadingCombinedSubtitles := True;
-      try Result := LoadSubtitleFile(Destination);
-      finally FLoadingCombinedSubtitles := False; end;
-    except Result := False; end;
-  finally
-    if not Result then System.SysUtils.DeleteFile(Destination);
-  end;
+  Result:=False;
+  if (FPrimarySubtitlePath='') or not SameText(ExtractFileExt(FPrimarySubtitlePath),'.srt') or
+    not SameText(ExtractFileExt(Path),'.srt') then Exit;
+  if FSubtitleMergeTask<>nil then FSubtitleMergeTask.Cancel;
+  var Primary:=FPrimarySubtitlePath; var Secondary:=Path; var Font:=FSettings.SubtitleFont;
+  var PrimaryOffset:=FPrimarySubOffset; var SecondaryOffset:=FSecondarySubOffset;
+  var Request:=FPlatformRequest; var Alive: TFunc<Boolean> := FPremiumAlive;
+  FSubtitleMergeTask:=ScheduleIPTVTask('premium:dual-subtitles',tpForeground,
+    procedure(const Cancel:IIPTVCancelToken)
+    begin
+      var OwnedFile:=NewGeneratedSubtitleFile;
+      var Destination:=OwnedFile.Path;
+      var Success:=False;
+      try
+        if not Cancel.Cancelled then Success:=BuildDualSRT(Primary,Secondary,Destination,Font,PrimaryOffset,SecondaryOffset);
+      except Success:=False; end;
+      if Cancel.Cancelled then begin System.SysUtils.DeleteFile(Destination); Exit; end;
+      TThread.Queue(nil,TThreadProcedure(procedure
+        begin
+          if not Alive() or Cancel.Cancelled or (Request<>FPlatformRequest) or
+            (Primary<>FPrimarySubtitlePath) then begin System.SysUtils.DeleteFile(Destination); Exit; end;
+          if not Success then begin System.SysUtils.DeleteFile(Destination); ShowOSD('The two SRT files could not be combined.'); Exit; end;
+          FLoadingCombinedSubtitles:=True;
+          var Loaded:=False;
+          try Loaded:=LoadSubtitleFile(Destination); finally FLoadingCombinedSubtitles:=False; end;
+          if Loaded then begin FGeneratedSubtitles.Add(Destination); OwnedFile.Keep; FSecondarySubtitlePath:=Secondary; ShowOSD('Dual subtitles active.'); end
+          else System.SysUtils.DeleteFile(Destination);
+        end));
+    end);
+  Result:=FSubtitleMergeTask<>nil;
 end;
 
 function TFrmMain.LoadAudioFile(const Path: string): Boolean;
 var Media: Plibvlc_media_t; URI: PAnsiChar; Name: UTF8String; SlaveOption: string; Options: TStringList;
 begin
   Result := False;
-  if (FMediaPlayer = nil) or (FCurrentMedia = nil) or not FileExists(Path) or
+  if (FMediaPlayer = nil) or (FCurrentMedia = nil) or (Path='') or
+     (not MediaPathNeedsBackgroundIO(Path) and not FileExists(Path)) or
      not Assigned(libvlc_media_player_add_slave) then Exit;
   Name := UTF8Encode(Path);
   Media := libvlc_media_new_path(FVlcInstance, PAnsiChar(Name));
@@ -8382,7 +10898,7 @@ begin
     if FMediaPlayer <> nil then
     begin
       libvlc_audio_set_mute(FMediaPlayer, Ord(FPreBossMuted));
-      if FPreBossPlaying then libvlc_media_player_play(FMediaPlayer);
+      if FPreBossPlaying and EnforceIPTVPolicy then libvlc_media_player_play(FMediaPlayer);
     end;
   end;
 end;
@@ -8405,7 +10921,9 @@ begin
   if Assigned(popStatsHUD) then
     popStatsHUD.Checked := lblStatsHUD.Visible;
   if lblStatsHUD.Visible then
-    UpdateStatsHUD;
+    UpdateStatsHUD
+  else
+    HidePlaybackOSD;
 end;
 
 procedure TFrmMain.UpdateStatsHUD;
@@ -8430,9 +10948,11 @@ begin
 
   HasStats := False;
   FillChar(Stats, SizeOf(Stats), 0);
-  if Assigned(libvlc_media_player_get_media) and Assigned(libvlc_media_get_stats) then
+  if Assigned(libvlc_media_get_stats) then
   begin
-    Media := libvlc_media_player_get_media(FMediaPlayer);
+    // The form already owns this media on the same thread. Avoid acquiring a
+    // new retained media reference on every diagnostics refresh.
+    Media := FCurrentMedia;
     if Media <> nil then
       HasStats := (libvlc_media_get_stats(Media, @Stats) <> 0);
   end;
@@ -8483,6 +11003,23 @@ begin
 
   lblStatsHUD.Caption := InfoStr;
   lblStatsHUD.BringToFront;
+  // The native video window covers windowless VCL controls, so also draw the HUD
+  // through the layered text overlay that sits above the video surface.
+  // The overlay fits about five short lines, so show a compact summary.
+  var Overlay := ExtractFileName(FCurrentFile) + #13#10 +
+    Format('%ux%u  %.2f fps  %.2fx', [W, H, Fps, Rate]) + #13#10 +
+    Format('%s / %s   Vol %d%%', [FormatTime(CurTime), FormatTime(TotalTime), tbVolume.Position]);
+  if HasStats and (Stats.InputBitrate > 0) then
+    Overlay := Overlay + #13#10 +
+      Format('%.0f kb/s   Frames %d (lost %d)', [Stats.InputBitrate * 8000.0, Stats.DisplayedPictures, Stats.LostPictures]) + #13#10 +
+      Format('Audio %d (lost %d)   A %d ms  S %d ms',
+        [Stats.PlayedAudioBuffers, Stats.LostAudioBuffers,
+         libvlc_audio_get_delay(FMediaPlayer) div 1000, libvlc_video_get_spu_delay(FMediaPlayer) div 1000])
+  else
+    Overlay := Overlay + #13#10 +
+      Format('Zoom %.1fx   A %d ms  S %d ms',
+        [FPanScanZoom, libvlc_audio_get_delay(FMediaPlayer) div 1000, libvlc_video_get_spu_delay(FMediaPlayer) div 1000]);
+  ShowVideoTextOSD(pnlVideo, Overlay);
 end;
 
 procedure TFrmMain.mnuAfterPlaybackItemClick(Sender: TObject);
@@ -8671,61 +11208,28 @@ begin
   ShowOSD('Equalizer: ' + (Sender as TMenuItem).Caption);
 end;
 
-procedure TFrmMain.UpdateAudioDevicesMenu(AMenu: TMenuItem);
-var
-  DevList, Head: Plibvlc_audio_output_device_t;
-  Mi: TMenuItem;
+procedure TFrmMain.UpdateAudioDevicesMenu(AMenu:TMenuItem);
 begin
-  if (FMediaPlayer = nil) or (AMenu = nil) or not Assigned(libvlc_audio_output_device_enum) then Exit;
+  if AMenu=nil then Exit;
   AMenu.Clear;
-  try
-    DevList := libvlc_audio_output_device_enum(FMediaPlayer);
-    if DevList = nil then
-    begin
-      Mi := TMenuItem.Create(AMenu);
-      Mi.Caption := 'Default Audio Device';
-      Mi.Enabled := False;
-      AMenu.Add(Mi);
-      Exit;
-    end;
-
-    Head := DevList;
-    while Head <> nil do
-    begin
-      Mi := TMenuItem.Create(AMenu);
-      if Head^.psz_description <> nil then
-        Mi.Caption := string(Head^.psz_description)
-      else
-        Mi.Caption := 'Audio Device';
-
-      if Head^.psz_device <> nil then
-        Mi.Hint := string(Head^.psz_device)
-      else
-        Mi.Hint := '';
-
-      Mi.OnClick := OnAudioDeviceSelect;
-      AMenu.Add(Mi);
-      Head := Head^.p_next;
-    end;
-    if Assigned(libvlc_audio_output_device_list_release) then
-      libvlc_audio_output_device_list_release(DevList);
-  except
+  var DefaultItem:=TMenuItem.Create(AMenu);
+  DefaultItem.Caption:='Follow Windows default'; DefaultItem.Hint:='';
+  DefaultItem.Checked:=FSettings.AudioDeviceID='';
+  DefaultItem.OnClick:=OnAudioDeviceSelect; AMenu.Add(DefaultItem);
+  var Devices:=AudioDeviceChoices;
+  for var Device in Devices do
+  begin
+    if Device.ID='' then Continue;
+    var Item:=TMenuItem.Create(AMenu); Item.Caption:=Device.Name;
+    Item.Hint:=Device.ID; Item.Checked:=SameText(FSettings.AudioDeviceID,Device.ID);
+    Item.OnClick:=OnAudioDeviceSelect; AMenu.Add(Item);
   end;
+  if FAudioDevices<>nil then FAudioDevices.RequestRefresh;
 end;
 
-procedure TFrmMain.OnAudioDeviceSelect(Sender: TObject);
-var
-  DevId: AnsiString;
+procedure TFrmMain.OnAudioDeviceSelect(Sender:TObject);
 begin
-  if (Sender is TMenuItem) and (FMediaPlayer <> nil) and Assigned(libvlc_audio_output_device_set) then
-  begin
-    DevId := AnsiString((Sender as TMenuItem).Hint);
-    try
-      libvlc_audio_output_device_set(FMediaPlayer, nil, PAnsiChar(DevId));
-      ShowOSD('Audio Output: ' + (Sender as TMenuItem).Caption);
-    except
-    end;
-  end;
+  if Sender is TMenuItem then SelectAudioDevice(TMenuItem(Sender).Hint,TMenuItem(Sender).Caption);
 end;
 
 procedure TFrmMain.UpdateAudioTracksMenu(AMenu: TMenuItem);
@@ -8762,14 +11266,23 @@ begin
   end;
 end;
 
+procedure TFrmMain.ApplyAudioTrackChoice(TrackID:Integer;const Caption:string);
+begin
+  if LeavePCMForAction(procedure begin ApplyAudioTrackChoice(TrackID,Caption);end) then Exit;
+  if (FMediaPlayer=nil) or not Assigned(libvlc_audio_set_track) then Exit;
+  if libvlc_audio_set_track(FMediaPlayer,TrackID)<>0 then
+  begin ShowOSD('The selected audio track could not be applied.');Exit;end;
+  ShowOSD('Audio Track: '+Caption);
+end;
+
 procedure TFrmMain.OnAudioTrackSelect(Sender: TObject);
 begin
-  if (Sender is TMenuItem) and (FMediaPlayer <> nil) and Assigned(libvlc_audio_set_track) then
-  begin
-    libvlc_audio_set_track(FMediaPlayer, TMenuItem(Sender).Tag);
-    TMenuItem(Sender).Checked := True;
-    ShowOSD('Audio Track: ' + TMenuItem(Sender).Caption);
-  end;
+  if not (Sender is TMenuItem) then Exit;
+  // The deferred action owns values, never a menu item that may be rebuilt.
+  var TrackID:=TMenuItem(Sender).Tag;var Caption:=TMenuItem(Sender).Caption;
+  ApplyAudioTrackChoice(TrackID,Caption);
+  if (FPCMContinuity=nil) and (FMediaPlayer<>nil) and Assigned(libvlc_audio_get_track) then
+    TMenuItem(Sender).Checked:=libvlc_audio_get_track(FMediaPlayer)=TrackID;
 end;
 
 procedure TFrmMain.UpdateSubtitleTracksMenu(AMenu: TMenuItem);
@@ -8879,8 +11392,7 @@ end;
 procedure TFrmMain.CreateParams(var Params: TCreateParams);
 begin
   inherited CreateParams(Params);
-  Params.Style := Params.Style or WS_CAPTION or WS_THICKFRAME or WS_MINIMIZEBOX or
-    WS_MAXIMIZEBOX or WS_CLIPCHILDREN;
+  Params.Style := Params.Style or WS_MINIMIZEBOX or WS_MAXIMIZEBOX or WS_CLIPCHILDREN;
 end;
 
 procedure TFrmMain.CreateWnd;
@@ -9034,9 +11546,8 @@ end;
 
 procedure TFrmMain.WMNCHitTest(var Msg: TWMNCHitTest);
 var
-  Pt, ScreenPt, ScreenMaxTopLeft: TPoint;
+  Pt, ScreenPt: TPoint;
   BorderWidth: Integer;
-  ScreenMaxRect: TRect;
   Ctrl: TControl;
 begin
   if FIsFullscreen then begin Msg.Result := HTCLIENT; Exit; end;
@@ -9063,26 +11574,20 @@ begin
     if Pt.X > ClientWidth - BorderWidth then begin Msg.Result := HTRIGHT; Exit; end;
   end;
 
-  // 2. Maximize Button for Windows 11 Snap Layouts hover flyout!
-  if Assigned(btnTitleMax) and btnTitleMax.Visible then
-  begin
-    ScreenMaxTopLeft := btnTitleMax.ClientToScreen(Point(0, 0));
-    ScreenMaxRect := Rect(ScreenMaxTopLeft.X, ScreenMaxTopLeft.Y,
-      ScreenMaxTopLeft.X + btnTitleMax.Width, ScreenMaxTopLeft.Y + btnTitleMax.Height);
-    if PtInRect(ScreenMaxRect, SmallPointToPoint(Msg.Pos)) then
-    begin
-      Msg.Result := HTMAXBUTTON;
-      Exit;
-    end;
-  end;
-
-  // 3. Caption / Drag Areas (Titlebar, Menu Bar background)
+  if (modernTitleBar = nil) or (pnlMenuBar = nil) then Exit;
   if (Pt.Y >= 0) and (Pt.Y <= modernTitleBar.Height + pnlMenuBar.Height) then
   begin
     ScreenPt := SmallPointToPoint(Msg.Pos);
-    if (btnTitleMin <> nil) and PtInRect(btnTitleMin.ClientRect, btnTitleMin.ScreenToClient(ScreenPt)) then Exit;
-    if (btnTitleMax <> nil) and PtInRect(btnTitleMax.ClientRect, btnTitleMax.ScreenToClient(ScreenPt)) then Exit;
-    if (btnTitleClose <> nil) and PtInRect(btnTitleClose.ClientRect, btnTitleClose.ScreenToClient(ScreenPt)) then Exit;
+    if ((btnTitleMin <> nil) and (btnTitleMin.Visible) and
+        PtInRect(btnTitleMin.ClientRect, btnTitleMin.ScreenToClient(ScreenPt))) or
+       ((btnTitleMax <> nil) and (btnTitleMax.Visible) and
+        PtInRect(btnTitleMax.ClientRect, btnTitleMax.ScreenToClient(ScreenPt))) or
+       ((btnTitleClose <> nil) and (btnTitleClose.Visible) and
+        PtInRect(btnTitleClose.ClientRect, btnTitleClose.ScreenToClient(ScreenPt))) then
+    begin
+      Msg.Result := HTCLIENT;
+      Exit;
+    end;
 
     if (pnlMenuBar <> nil) and (Pt.Y > modernTitleBar.Height) then
     begin
@@ -9109,16 +11614,21 @@ end;
 
 procedure TFrmMain.mnuEffectsClick(Sender: TObject);
 begin
+  if LeavePCMForAction(procedure begin mnuEffectsClick(nil);end) then Exit;
   if Assigned(FrmPreferences) then FrmPreferences.DetachEffects(nil);
   if not Assigned(FrmEffects) then
   begin
     FrmEffects := TFrmEffects.Create(Self);
     EnableDwmRoundedCorners(FrmEffects.Handle);
   end;
+  FrmEffects.PopupMode := pmExplicit;
+  FrmEffects.PopupParent := Self;
   FrmEffects.InitializeWithPlayer;
   HidePlaybackOSD;
   if FDockWindow.Visible then FDockWindow.Dismiss;
-  FrmEffects.ShowModal;
+  FrmEffects.Show;
+  SetWindowPos(FrmEffects.Handle, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE or SWP_NOSIZE);
+  FrmEffects.BringToFront;
 end;
 
 procedure TFrmMain.mnuViewPlaylistClick(Sender: TObject);
@@ -9163,29 +11673,144 @@ begin
   mnuOpenFileClick(Sender);
 end;
 
-procedure TFrmMain.btnRemoveMediaClick(Sender: TObject);
-var
-  Idx: Integer;
+procedure TFrmMain.RemovePlaylistIndex(Idx: Integer);
 begin
-  Idx := lstPlaylist.ItemIndex;
-  if (Idx >= 0) and (Idx < FPlaylistPaths.Count) then
+  if (Idx < 0) or (Idx >= FPlaylistPaths.Count) then Exit;
+  if Idx = FCurrentPlaylistIndex then
   begin
-    if Idx = FCurrentPlaylistIndex then
-    begin
-      mnuStopClick(nil);
-      FCurrentPlaylistIndex := -1;
-    end
-    else if Idx < FCurrentPlaylistIndex then Dec(FCurrentPlaylistIndex);
-    FStalkerSources.Remove(FPlaylistPaths[Idx]);
-    FPlaylistPaths.Delete(Idx);
-    lstPlaylist.Items.Delete(Idx);
+    mnuStopClick(nil);
+    FCurrentPlaylistIndex := -1;
+  end
+  else if Idx < FCurrentPlaylistIndex then Dec(FCurrentPlaylistIndex);
+  var Path := FPlaylistPaths[Idx];
+  FPlaylistPaths.Delete(Idx);
+  lstPlaylist.Items.Delete(Idx);
+  // The side tables are keyed by path; the same path can be queued twice.
+  if FPlaylistPaths.IndexOf(Path) < 0 then
+  begin
+    FStalkerSources.Remove(Path);
+    FIPTVResumeKeys.Remove(Path);
+    FIPTVPlaybackOptions.Remove(Path);
+    FIPTVPlaybackURLs.Remove(Path);
+    FIPTVPolicyRefs.Remove(Path);
+  end;
+  if lstPlaylist.Items.Count > 0 then lstPlaylist.ItemIndex := Min(Idx, lstPlaylist.Items.Count - 1);
+end;
+
+procedure TFrmMain.DropOtherOnlineEntries(const Keep: TStrings);
+begin
+  // Starting a title from the IPTV library replaces the previous provider
+  // entries (their links are per-session anyway); local files and URLs the
+  // viewer added by hand stay in the playlist.
+  for var I := FPlaylistPaths.Count - 1 downto 0 do
+  begin
+    var Path := FPlaylistPaths[I];
+    if (FStalkerSources.ContainsKey(Path) or FIPTVPolicyRefs.ContainsKey(Path)) and
+       ((Keep = nil) or (Keep.IndexOf(Path) < 0)) then
+      RemovePlaylistIndex(I);
+  end;
+end;
+
+procedure TFrmMain.btnRemoveMediaClick(Sender: TObject);
+begin
+  if lstPlaylist.ItemIndex < 0 then
+  begin ShowOSD(IfThen(PlayerIsArabic, #$062D#$062F#$062F' '#$0639#$0646#$0635#$0631#$064B#$0627' '#$0641#$064A' '#$0627#$0644#$0642#$0627#$0626#$0645#$0629' '#$0644#$0625#$0632#$0627#$0644#$062A#$0647'.', 'Select an item in the playlist to remove it.')); Exit; end;
+  RemovePlaylistIndex(lstPlaylist.ItemIndex);
+end;
+
+procedure TFrmMain.MovePlaylistItem(Idx, Delta: Integer);
+begin
+  var Target := Idx + Delta;
+  if (Idx < 0) or (Idx >= FPlaylistPaths.Count) or (Target < 0) or (Target >= FPlaylistPaths.Count) then Exit;
+  FPlaylistPaths.Exchange(Idx, Target);
+  lstPlaylist.Items.Exchange(Idx, Target);
+  if FCurrentPlaylistIndex = Idx then FCurrentPlaylistIndex := Target
+  else if FCurrentPlaylistIndex = Target then FCurrentPlaylistIndex := Idx;
+  lstPlaylist.ItemIndex := Target;
+end;
+
+procedure TFrmMain.lstPlaylistKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+begin
+  case Key of
+    VK_DELETE: begin RemovePlaylistIndex(lstPlaylist.ItemIndex); Key := 0; end;
+    VK_RETURN: begin if lstPlaylist.ItemIndex >= 0 then PlayMediaAtIndex(lstPlaylist.ItemIndex); Key := 0; end;
+    VK_UP, VK_DOWN:
+      if ssCtrl in Shift then
+      begin
+        if Key = VK_UP then MovePlaylistItem(lstPlaylist.ItemIndex, -1)
+        else MovePlaylistItem(lstPlaylist.ItemIndex, 1);
+        Key := 0;
+      end;
+  end;
+end;
+
+function IsLocalPlaylistPath(const Path: string): Boolean;
+begin
+  Result := (Length(Path) > 2) and (((Path[2] = ':') and CharInSet(Path[3], ['\', '/'])) or StartsText('\\', Path));
+end;
+
+procedure TFrmMain.lstPlaylistMouseUp(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+const
+  // Tags: 1 play, 2 remove, 3 up, 4 down, 5 show in folder, 6 copy path, 7 add, 8 clear
+  Captions: array[1..8] of string = ('Play', 'Remove from playlist', 'Move up', 'Move down',
+    'Show in folder', 'Copy file path', 'Add media files...', 'Clear entire playlist...');
+  ArabicCaptions: array[1..8] of string = (#$062A#$0634#$063A#$064A#$0644, #$0625#$0632#$0627#$0644#$0629' '#$0645#$0646' '#$0627#$0644#$0642#$0627#$0626#$0645#$0629, #$0646#$0642#$0644' '#$0644#$0623#$0639#$0644#$0649, #$0646#$0642#$0644' '#$0644#$0623#$0633#$0641#$0644,
+    #$0625#$0638#$0647#$0627#$0631' '#$0641#$064A' '#$0627#$0644#$0645#$062C#$0644#$062F, #$0646#$0633#$062E' '#$0645#$0633#$0627#$0631' '#$0627#$0644#$0645#$0644#$0641, #$0625#$0636#$0627#$0641#$0629' '#$0645#$0644#$0641#$0627#$062A'...', #$0625#$0641#$0631#$0627#$063A' '#$0627#$0644#$0642#$0627#$0626#$0645#$0629' '#$0628#$0627#$0644#$0643#$0627#$0645#$0644'...');
+begin
+  if Button <> mbRight then Exit;
+  var Idx := lstPlaylist.ItemAtPos(Point(X, Y), True);
+  if Idx >= 0 then lstPlaylist.ItemIndex := Idx;
+  // Local = a real file-system path (drive or UNC); stream keys such as
+  // stalker-playlist:/iptv-playlist: and URLs are never shown or copied.
+  var Local := (Idx >= 0) and (Idx < FPlaylistPaths.Count) and IsLocalPlaylistPath(FPlaylistPaths[Idx]);
+  if FPlaylistMenu = nil then FPlaylistMenu := TPopupMenu.Create(Self);
+  FPlaylistMenu.Items.Clear;
+  for var Tag := 1 to 8 do
+  begin
+    if (Tag in [5, 6]) and not Local then Continue; // never expose provider URLs/tokens
+    if (Tag in [1..6]) and (Idx < 0) then Continue;
+    if (Tag = 8) and (FPlaylistPaths.Count = 0) then Continue;
+    if (Tag = 7) and (FPlaylistMenu.Items.Count > 0) then
+    begin var Sep := TMenuItem.Create(FPlaylistMenu); Sep.Caption := '-'; FPlaylistMenu.Items.Add(Sep); end;
+    var Item := TMenuItem.Create(FPlaylistMenu);
+    if PlayerIsArabic then Item.Caption := ArabicCaptions[Tag] else Item.Caption := Captions[Tag];
+    Item.Tag := Tag;
+    Item.Enabled := not (((Tag = 3) and (Idx <= 0)) or ((Tag = 4) and (Idx >= FPlaylistPaths.Count - 1)));
+    Item.OnClick := PlaylistMenuClick;
+    FPlaylistMenu.Items.Add(Item);
+  end;
+  ClosePlayerMenus;
+  ShowPlayerMenu(Self, FPlaylistMenu.Items, lstPlaylist.ClientToScreen(Point(X, Y)));
+end;
+
+procedure TFrmMain.PlaylistMenuClick(Sender: TObject);
+begin
+  var Idx := lstPlaylist.ItemIndex;
+  case TComponent(Sender).Tag of
+    1: if Idx >= 0 then PlayMediaAtIndex(Idx);
+    2: RemovePlaylistIndex(Idx);
+    3: MovePlaylistItem(Idx, -1);
+    4: MovePlaylistItem(Idx, 1);
+    5: if (Idx >= 0) and FileExists(FPlaylistPaths[Idx]) then
+         ShellExecute(0, 'open', 'explorer.exe', PChar('/select,"' + FPlaylistPaths[Idx] + '"'), nil, SW_SHOWNORMAL);
+    6: if (Idx >= 0) and IsLocalPlaylistPath(FPlaylistPaths[Idx]) then Clipboard.AsText := FPlaylistPaths[Idx];
+    7: mnuOpenFileClick(nil);
+    8: btnClearPlaylistClick(nil);
   end;
 end;
 
 procedure TFrmMain.btnClearPlaylistClick(Sender: TObject);
 begin
+  if FPlaylistPaths.Count = 0 then Exit;
+  if (FPlaylistPaths.Count > 1) and not PlayerConfirm(IfThen(PlayerIsArabic, #$0625#$0641#$0631#$0627#$063A' '#$0642#$0627#$0626#$0645#$0629' '#$0627#$0644#$062A#$0634#$063A#$064A#$0644, 'Clear playlist'),
+    Format(IfThen(PlayerIsArabic, #$0625#$0632#$0627#$0644#$0629' '#$0643#$0644' '#$0627#$0644#$0639#$0646#$0627#$0635#$0631' (%d) '#$0645#$0646' '#$0642#$0627#$0626#$0645#$0629' '#$0627#$0644#$062A#$0634#$063A#$064A#$0644#$061F, 'Remove all %d items from the playlist?'),
+    [FPlaylistPaths.Count])) then Exit;
   mnuStopClick(nil);
   FPlaylistPaths.Clear;
+  FIPTVResumeKeys.Clear;
+  FIPTVPlaybackOptions.Clear;
+  FIPTVPlaybackURLs.Clear;
+  FIPTVPolicyRefs.Clear;
   FStalkerSources.Clear;
   lstPlaylist.Items.Clear;
   FCurrentPlaylistIndex := -1;
@@ -9231,7 +11856,60 @@ var
   CurrentVolume: Integer;
   Muted: Boolean;
 begin
-  if FClosing or (FMediaPlayer = nil) then Exit;
+  if FClosing then Exit;
+  if FCloseAfterPremiumJobs then
+  begin
+    if ((FSeekDecoder=nil) or FSeekDecoder.Finished) and
+      ((FTimeShiftDraining=nil) or FTimeShiftDraining.InputStopped) and
+      ((FMultiviewWindow=nil) or FMultiviewWindow.Idle) and
+      ((FIsolatedPlayer=nil) or FIsolatedPlayer.IsIdle) and
+      ((FClipExportJob=nil) or FClipExportJob.Snapshot.Finished) then
+    begin FCloseAfterPremiumJobs:=False;Close;end;
+    Exit;
+  end;
+  if not FPlaybackStartupReady then
+  begin
+    // Component imports and library notifications remain responsive while
+    // engine verification runs, but no recorder borrows unloaded bindings.
+    PollClosureCore;PollClosureOnline;Exit;
+  end;
+  PollClosureCore;
+  PollClosureOnline;
+  PollClosurePlayback;
+  PollIPTVRecordingJobs;
+  var PolicyDue:=GetTickCount64>=FIPTVPolicyCheckAt;
+  if PolicyDue then
+  begin
+    FIPTVPolicyCheckAt:=GetTickCount64+1000;
+    if (FAudioIPTVConnection<>nil) and not IPTVPolicyAllowed('record:legacy-audio') then StopAudioRecording;
+    if (FVideoIPTVConnection<>nil) and not IPTVPolicyAllowed('record:legacy-video') then StopVideoRecording;
+  end;
+  if Assigned(libvlc_media_player_get_state) then
+  begin
+    if FAudioRecording and (FAudioRecorderPlayer<>nil) then
+    begin
+      var RecorderState:=libvlc_media_player_get_state(FAudioRecorderPlayer);
+      if RecorderState in [libvlc_Error,libvlc_Ended,libvlc_Stopped] then
+      begin
+        if RecorderState=libvlc_Error then FAudioRecordPath:='';
+        StopAudioRecording;
+        if RecorderState=libvlc_Error then ShowOSD('Audio recording stopped because the source failed.');
+      end;
+    end;
+    if FVideoRecording and not FVideoExporting and (FVideoRecorderPlayer<>nil) then
+    begin
+      var RecorderState:=libvlc_media_player_get_state(FVideoRecorderPlayer);
+      if RecorderState in [libvlc_Error,libvlc_Ended,libvlc_Stopped] then
+      begin
+        if RecorderState=libvlc_Error then FVideoRecordPath:='';
+        StopVideoRecording;
+        if RecorderState=libvlc_Error then ShowOSD('Video recording stopped because the source failed.');
+      end;
+    end;
+  end;
+  // Queued imports (drop of playlists/folders/several files) must be processed even before the first playback creates the engine.
+  ProcessMediaImports;
+  if FMediaPlayer=nil then Exit;
 
   try
     if (FSleepExpireTick > 0) and (GetTickCount64 >= FSleepExpireTick) then
@@ -9241,13 +11919,61 @@ begin
       Close;
       Exit;
     end;
-    ProcessMediaImports;
+    if PolicyDue and not EnforceIPTVPolicy then Exit;
+    if PollPCMContinuity then Exit;
+    if PollLocalTimeShift then Exit;
     // The old media may report Ended while the portal resolves its replacement.
-    if (FStalkerRequest <> nil) and (FStalkerRequestGeneration = FPlatformRequest) then Exit;
+    if (FStalkerRequest <> nil) and (FStalkerRequestGeneration = FPlatformRequest) then
+    begin
+      if Assigned(lblTimeDisplay) then lblTimeDisplay.SetLive(lblTimeDisplay.FLiveText, False);
+      Exit;
+    end;
     State := libvlc_media_player_get_state(FMediaPlayer);
+    PremiumPlaybackTick(State);
+    if FPlatformRenewing or ((FPlaybackSession<>nil) and
+      (FPlaybackSession.Phase in [ppResolving,ppRecovering])) then Exit;
+    PulseStalkerSession(State);
+    if PollIPTVRecovery(State) then Exit;
+    // An HLS demux failure can report Ended with an outstanding seek.
+    // Reopen once before normal end-of-media and auto-next handling.
+    if (State in [libvlc_Ended,libvlc_Error]) and (FPendingSeek>=0) and
+      (FTimeShiftSession=nil) and IsHTTPReference(FCurrentFile) and
+      IsHLSReference(FCurrentFile) then
+    begin
+      var Duration:=libvlc_media_player_get_length(FMediaPlayer);
+      var Position:=libvlc_media_player_get_time(FMediaPlayer);
+      if (Duration>0) and (FPendingSeek<Duration) and
+        (Position<Duration-250) then
+      begin
+        if not EnforceIPTVPolicy then Exit;
+        if not FSeekHLSRetryUsed and (GetTickCount64-FSeekRequestedAt<6000) then
+        begin
+          var Target:=FPendingSeek;
+          RestartCurrentMedia;
+          if (FCurrentMedia<>nil) and not FPlaybackFailed then
+          begin
+            FPendingResume:=0;
+            SeekTo(Target);
+            FSeekHLSRetryUsed:=True;
+            Exit;
+          end;
+        end;
+        mnuStopClick(nil);
+        ShowOSD(Translate('This source could not seek to the requested position.'));
+        Exit;
+      end;
+    end;
+    if (State <> libvlc_Playing) and Assigned(lblTimeDisplay) then
+      lblTimeDisplay.SetLive(lblTimeDisplay.FLiveText, False);
 
+    // A network VOD that drops before its end (idle timeout, expired link)
+    // continues from the last played position instead of ending the title.
+    if (State in [libvlc_Ended, libvlc_Error]) and FPlaybackStarted and (FNetLastPosMS > 0) and
+       CurrentNetworkVOD and (FNetLastPosMS < libvlc_media_player_get_length(FMediaPlayer) - 15000) and
+       ReopenNetworkAt(FNetLastPosMS) then Exit;
     if State = libvlc_Error then
     begin
+      if TryRenewPlatform or TryDecoderFallback then Exit;
       if RetryStalkerPlayback then Exit;
       if not FPlaybackFailed then ShowOSD('Unable to open this file or stream. Check the source and connection.');
       FPlaybackFailed := True;
@@ -9255,14 +11981,22 @@ begin
     end;
     if State = libvlc_Ended then
     begin
+      // A signed online-video URL that expires mid-session ends the stream early
+      // (LibVLC reports end-of-stream, not an error): renew it once and resume.
+      if FPlaybackStarted and (FPlatformMedia.OriginalURL<>'') and not FPlatformMedia.IsLive and
+        (FPlatformMedia.DurationMS>0) and (FPlatformLastMS>0) and
+        (FPlatformLastMS<FPlatformMedia.DurationMS-5000) and TryRenewPlatform then Exit;
+      if RetryStalkerPlayback then Exit;
       if not FPlaybackStarted then
       begin
-        if RetryStalkerPlayback then Exit;
         FPlaybackFailed := True;
         mnuStopClick(nil);
         ShowOSD('No playable media was received from this source.');
         Exit;
       end;
+      if StartIPTVNextEpisode then Exit;
+      if FLocalNextPending then Exit;
+      if FSettings.AutoPlayNext and QueueLocalNextEpisode then Exit;
       if FAfterPlayback > 0 then
       begin
         case FAfterPlayback of
@@ -9298,6 +12032,12 @@ begin
 
     if (State = libvlc_Playing) or (State = libvlc_Paused) then
     begin
+      if (State = libvlc_Playing) and (FPendingResume = 0) then
+      begin
+        var NetPos := libvlc_media_player_get_time(FMediaPlayer);
+        if NetPos > 0 then FNetLastPosMS := NetPos;
+      end;
+      RestoreIPTVTrackPreferences;
       if not FVideoPreferencesApplied then
       begin
         var VideoW, VideoH: Cardinal;
@@ -9312,7 +12052,7 @@ begin
             CropMode := 'Default';
             Zoom := 0;
           end;
-          var Aspect := UTF8Encode(Ratio);
+          var Aspect := LibVLCRatio(Ratio);
           if (Ratio = 'Default') and (FSettings.Transform in [1, 3, 6, 7]) and (VideoH > 0) then
           begin
             Aspect := UTF8Encode(Format('%d:%d', [VideoH, VideoW]));
@@ -9320,7 +12060,7 @@ begin
           end
           else if Ratio = 'Default' then libvlc_video_set_aspect_ratio(FMediaPlayer, nil)
           else libvlc_video_set_aspect_ratio(FMediaPlayer, PAnsiChar(Aspect));
-          var Crop := UTF8Encode(CropMode);
+          var Crop := LibVLCRatio(CropMode);
           if CropMode = 'Default' then libvlc_video_set_crop_geometry(FMediaPlayer, nil)
           else libvlc_video_set_crop_geometry(FMediaPlayer, PAnsiChar(Crop));
           libvlc_video_set_scale(FMediaPlayer, Zoom / 100.0);
@@ -9340,6 +12080,12 @@ begin
         FManualSubtitles.Clear;
       end;
       FPlaybackStarted := True;
+      if Assigned(FClosureDeferredAction) and (FClosureDeferredRequest=FPlatformRequest) then
+      begin
+        var Action:=FClosureDeferredAction;FClosureDeferredAction:=nil;
+        var Request:=FPlatformRequest;Action();
+        if FClosing or (Request<>FPlatformRequest) then Exit;
+      end;
       if Assigned(btnPlay) then
       begin
         if State = libvlc_Playing then
@@ -9373,39 +12119,65 @@ begin
       TotalLen := libvlc_media_player_get_length(FMediaPlayer);
       CurTime := libvlc_media_player_get_time(FMediaPlayer);
       Pos := libvlc_media_player_get_position(FMediaPlayer);
+      if FDecodedFrameUS>=0 then
+      begin CurTime:=FDecodedFrameUS div 1000;if TotalLen>0 then Pos:=CurTime/TotalLen;end;
+      if (FPlatformMedia.OriginalURL<>'') and (CurTime>0) then FPlatformLastMS:=CurTime;
       RefreshVideoInput;
 
-      // PotPlayer Skip Opening & Ending features
-      if FSettings.SkipOpening and (FSettings.SkipOpeningSeconds > 0) and not FOpeningSkipped then
+      var IntroMS:=Int64(0); var OutroMS:=Int64(0);
+      var IntroStartMS:=Int64(0);var OutroTailMS:=Int64(0);
+      if FSettings.SkipOpening then IntroMS:=Int64(FSettings.SkipOpeningSeconds)*1000;
+      if FSettings.SkipEnding then OutroMS:=Int64(FSettings.SkipEndingSeconds)*1000;
+      if ValidSeriesSkipRule(FSeriesSkip,TotalLen) then
       begin
-        var SkipMs: Int64 := Int64(FSettings.SkipOpeningSeconds) * 1000;
-        if (TotalLen > SkipMs * 2) and (CurTime < SkipMs) then
+        if FSeriesSkip.IntroEndMS>0 then
+        begin IntroMS:=FSeriesSkip.IntroEndMS;IntroStartMS:=FSeriesSkip.IntroStartMS;end;
+        if FSeriesSkip.OutroDurationMS>0 then
+        begin OutroMS:=FSeriesSkip.OutroDurationMS;OutroTailMS:=FSeriesSkip.OutroTailMS;end;
+      end;
+      if PlayerSafeMode or (libvlc_media_player_is_seekable(FMediaPlayer)=0) then
+      begin IntroMS:=0; OutroMS:=0; end;
+      if (State=libvlc_Playing) and (IntroMS>0) and not FOpeningSkipped then
+      begin
+        var SkipMs: Int64 := IntroMS;
+        if (TotalLen > (SkipMs-IntroStartMS) * 2) and (CurTime >= IntroStartMS) and (CurTime < SkipMs) then
         begin
           FOpeningSkipped := True;
           SeekTo(SkipMs);
-          ShowOSD(Format('Skipped Opening (+%ds)', [FSettings.SkipOpeningSeconds]));
+          ShowOSD(Format('Skipped Opening (+%ds)', [(IntroMS-IntroStartMS) div 1000]));
         end
-        else if (TotalLen > 0) then
+        else if (TotalLen > 0) and (CurTime >= SkipMs) then
           FOpeningSkipped := True;
       end;
 
-      if FSettings.SkipEnding and (FSettings.SkipEndingSeconds > 0) and not FEndingSkipped then
+      if (State=libvlc_Playing) and (OutroMS>0) and not FEndingSkipped then
       begin
         if (TotalLen > 120000) and (CurTime > 60000) then
         begin
           var RemainMs := TotalLen - CurTime;
-          if (RemainMs <= Int64(FSettings.SkipEndingSeconds) * 1000) and (RemainMs > 1000) then
+          if (RemainMs <= OutroMS) and (RemainMs > Max(Int64(1000),OutroTailMS)) then
           begin
             FEndingSkipped := True;
             ShowOSD('Skipped Ending Credits');
-            mnuNextClick(nil);
-            Exit;
+            if OutroTailMS>0 then SeekTo(TotalLen-OutroTailMS)
+            else begin mnuNextClick(nil);Exit;end;
           end;
         end;
       end;
       if FPendingSeek >= 0 then
       begin
-        if (FSeekSentAt > 0) and (Abs(CurTime - FPendingSeek) < 1200) then
+        var NearTarget := (FSeekSentAt>0) and (CurTime>=0) and
+          (Abs(CurTime-FPendingSeek)<1200);
+        var NeedsClockProgress := (FTimeShiftSession=nil) and
+          IsHTTPReference(FCurrentFile) and IsHLSReference(FCurrentFile);
+        // HLS can publish the requested time before the segment has arrived.
+        var Confirmed := NearTarget and (not NeedsClockProgress or
+          ((FSeekHLSLastTime>=0) and (CurTime>FSeekHLSLastTime)));
+        if NeedsClockProgress then
+        begin
+          if NearTarget then FSeekHLSLastTime:=CurTime else FSeekHLSLastTime:=-1;
+        end;
+        if Confirmed then
           FPendingSeek := -1
         else if GetTickCount64 - FSeekRequestedAt > 6000 then
         begin
@@ -9413,16 +12185,22 @@ begin
           ShowOSD('This source could not seek to the requested position.');
         end
         else if Assigned(libvlc_media_player_is_seekable) and
-          (libvlc_media_player_is_seekable(FMediaPlayer) <> 0) and
-          ((FSeekSentAt = 0) or (GetTickCount64 - FSeekSentAt >= 1500)) then
+          (libvlc_media_player_is_seekable(FMediaPlayer) <> 0) then
         begin
-          libvlc_media_player_set_time(FMediaPlayer, FPendingSeek);
-          FSeekSentAt := GetTickCount64;
+          if FSeekDeferred then
+          begin
+            if SeekLanded(CurTime) or (GetTickCount64 - FSeekLastSendAt >= SeekCoalesceMS) then SendPendingSeek;
+          end
+          // A slow network seek is still loading: resending it restarts the
+          // read. Retry only a seek that made no visible progress for 3 s.
+          else if (FSeekSentAt = 0) or ((GetTickCount64 - FSeekSentAt >= 3000) and
+            (libvlc_media_player_get_state(FMediaPlayer) <> libvlc_Buffering)) then SendPendingSeek;
         end;
       end;
       if (FPendingResume < 0) and (TotalLen > -FPendingResume + 5000) then
       begin
         var ResumeTime := -FPendingResume;
+        var ResumeGeneration := FPlatformRequest;
         FPendingResume := 0;
         libvlc_media_player_set_pause(FMediaPlayer,1);
         var Remember: Boolean;
@@ -9435,13 +12213,14 @@ begin
             Store.WriteInteger('Playback','Resume',FSettings.ResumeMode);
           finally Store.Free; end;
         end;
+        if (ResumeGeneration<>FPlatformRequest) or not EnforceIPTVPolicy then Exit;
         if ContinuePlayback then FPendingResume:=ResumeTime;
         libvlc_media_player_set_pause(FMediaPlayer,0);
       end;
       if (FPendingResume > 0) and (TotalLen > FPendingResume + 5000) then
       begin
         SeekTo(FPendingResume);
-        ShowOSD('Resumed at ' + FormatTime(FPendingResume));
+        ShowOSD(Translate('Resume Playback Position:') + ' ' + FormatTime(FPendingResume));
         FPendingResume := 0;
       end;
 
@@ -9465,11 +12244,19 @@ begin
         var VidW: Cardinal := 0;
         var VidH: Cardinal := 0;
         var HasVideo := (libvlc_video_get_size(FMediaPlayer, 0, @VidW, @VidH) = 0) and (VidW > 0);
-        if not HasVideo and not FIsAudioOnly and (FCurrentFile <> '') then
+        // The video size is reported a moment after Playing starts. Treat the
+        // file as audio only after 1.5 s without a picture; the first-tick
+        // switch flashed the audio card and turned the seek preview into a
+        // time-only bubble right after a video opened.
+        if HasVideo then FNoVideoSince := 0
+        else if FNoVideoSince = 0 then FNoVideoSince := GetTickCount64;
+        if not HasVideo and not FIsAudioOnly and (FCurrentFile <> '') and
+           (GetTickCount64 - FNoVideoSince >= 1500) then
           SwitchToAudioMode(FCurrentFile)
         else if HasVideo and FIsAudioOnly then
           SwitchToVideoMode;
-      end;
+      end
+      else if State <> libvlc_Playing then FNoVideoSince := 0;
 
       // Animate Audio Visualizer
       if FIsAudioOnly and Assigned(cardAudioMode) and cardAudioMode.Visible then
@@ -9485,12 +12272,25 @@ begin
         FUpdatingTrackBar := True;
         try
           Pos := libvlc_media_player_get_position(FMediaPlayer);
-          if (FPendingSeek >= 0) and (TotalLen > 0) then
-            Pos := FPendingSeek / TotalLen;
+          var DisplayDuration := TotalLen;
+          if TotalLen > 0 then
+          begin
+            if FPendingSeek >= 0 then Pos := EnsureRange(FPendingSeek / TotalLen, 0.0, 1.0)
+            else if CurTime >= 0 then Pos := EnsureRange(CurTime / TotalLen, 0.0, 1.0);
+          end;
+          if FTimeShiftSession <> nil then
+          begin
+            var Window := FTimeShiftSession.Snapshot;
+            DisplayDuration := Window.WindowMilliseconds;
+            var Lag := Int64(0);
+            if FTimeShiftPlayback <> nil then Lag := TimeShiftDelayMS;
+            if DisplayDuration > 0 then Pos := EnsureRange(1 - Lag / DisplayDuration, 0.0, 1.0)
+            else Pos := 0;
+          end;
           tbProgress.Position := Round(Pos * 1000.0);
           if Assigned(modernSeekBar) and not modernSeekBar.IsDragging then
           begin
-            modernSeekBar.TotalTimeMs := TotalLen;
+            modernSeekBar.TotalTimeMs := DisplayDuration;
             modernSeekBar.Position := Pos;
           end;
           CurrentVolume := libvlc_audio_get_volume(FMediaPlayer);
@@ -9513,14 +12313,7 @@ begin
         end;
       end;
 
-      if Assigned(lblTimeDisplay) then
-      begin
-        if FShowRemainingTime and (TotalLen > CurTime) then
-          lblTimeDisplay.Caption := Format('%s / -%s', [FormatTime(CurTime), FormatTime(TotalLen - CurTime)])
-        else
-          lblTimeDisplay.Caption := Format('%s / %s', [FormatTime(CurTime), FormatTime(TotalLen)]);
-      end;
-      lblTime.Caption := Format('%s / %s', [FormatTime(CurTime), FormatTime(TotalLen)]);
+      UpdatePlaybackTimeDisplay(CurTime, TotalLen);
 
       if lblStatsHUD.Visible then
         UpdateStatsHUD;
@@ -9648,7 +12441,8 @@ procedure TFrmMain.AdjustSpeed(Delta: Single);
 var
   CurRate, NewRate: Single;
 begin
-  if FMediaPlayer = nil then Exit;
+  if LeavePCMForAction(procedure begin AdjustSpeed(Delta);end) then Exit;
+  if (FMediaPlayer=nil) or IsNan(Delta) or IsInfinite(Delta) then Exit;
   CurRate := 1.0;
   if Assigned(libvlc_media_player_get_rate) then
     CurRate := libvlc_media_player_get_rate(FMediaPlayer);
@@ -9657,14 +12451,12 @@ begin
   else
     NewRate := EnsureRange(CurRate + Delta, 0.2, 4.0);
 
-  libvlc_media_player_set_rate(FMediaPlayer, NewRate);
-  if Assigned(btnSpeed) then btnSpeed.BadgeText := Format('%.2gx', [NewRate]);
-  ShowOSD(Format('Speed: %.2fx', [NewRate]));
-  GlobalLog(Format('Playback Speed: %.2fx', [NewRate]));
+  ApplyPlaybackRate(NewRate);
 end;
 
 procedure TFrmMain.SetABPointA;
 begin
+  if LeavePCMForAction(procedure begin SetABPointA;end) then Exit;
   if FMediaPlayer = nil then Exit;
   FATime := libvlc_media_player_get_time(FMediaPlayer);
   FBTime := -1;
@@ -9676,6 +12468,7 @@ procedure TFrmMain.SetABPointB;
 var
   Cur: Int64;
 begin
+  if LeavePCMForAction(procedure begin SetABPointB;end) then Exit;
   if FMediaPlayer = nil then Exit;
   Cur := libvlc_media_player_get_time(FMediaPlayer);
   if (FATime >= 0) and (Cur > FATime) then
@@ -9711,6 +12504,12 @@ procedure TFrmMain.FormKeyDown(Sender: TObject; var Key: Word; Shift: TShiftStat
   end;
 begin
   if not Enabled or not IsWindowEnabled(Handle) then Exit;
+  if (Key = Ord('K')) and (Shift = [ssCtrl]) then
+  begin
+    Key := 0;
+    OpenCommandPalette;
+    Exit;
+  end;
   if TryHandleCustomHotkey(Key, Shift) then
   begin
     Key := 0;
@@ -9742,7 +12541,12 @@ begin
   case Key of
     VK_ESCAPE:
     begin
-      if FIsFullscreen then
+      if FFloatingPlayback then
+      begin
+        ToggleFloatingPlayback(nil);
+        Key := 0;
+      end
+      else if FIsFullscreen then
       begin
         mnuFullscreenClick(nil);
         Key := 0;

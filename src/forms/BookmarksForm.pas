@@ -2,7 +2,7 @@ unit BookmarksForm;
 
 interface
 
-uses CurvedControls, Winapi.Windows, Winapi.Messages, System.SysUtils, System.Classes,
+uses PlayerChrome, CurvedControls, Winapi.Windows, Winapi.Messages, System.SysUtils, System.Classes,
   Vcl.Graphics, Vcl.Controls, Vcl.Forms, Vcl.Dialogs, Vcl.StdCtrls, Vcl.ExtCtrls;
 
 type
@@ -11,7 +11,7 @@ type
     Description: string;
   end;
 
-  TFrmBookmarks = class(TForm)
+  TFrmBookmarks = class(TPlayerWindow)
     lstBookmarks: TListBox;
     pnlButtons: TPanel;
     btnAdd: TPlayerTextButton;

@@ -4,7 +4,7 @@ interface
 
 uses
   Winapi.Windows, Winapi.Messages, System.SysUtils, System.Classes, System.SyncObjs,
-  System.IOUtils, Vcl.Graphics, Vcl.Imaging.pngimage, LibVLC;
+  System.IOUtils, System.Math, Vcl.Graphics, Vcl.Imaging.pngimage, LibVLC, MediaExportJobs;
 
 type
   TThumbnailSheetProgress = reference to procedure(Current, Total: Integer);
@@ -23,10 +23,11 @@ type
       AFileSize: Int64;
       const AResolution: string;
       const ATileBitmaps: TArray<TBitmap>;
-      const ATimestamps: TArray<Int64>
+      const ATimestamps: TArray<Int64>;
+      const Cancel: TFunc<Boolean> = nil
     ): string;
 
-    class procedure GenerateAsync(
+    class function GenerateAsync(
       AInstance: Plibvlc_instance_t;
       const AFilePath: string;
       const ADestFolder: string;
@@ -35,7 +36,7 @@ type
       ATotalDurationMs: Int64 = 0;
       OnProgress: TThumbnailSheetProgress = nil;
       OnComplete: TThumbnailSheetComplete = nil
-    );
+    ): IMediaExportJob;
   end;
 
 implementation
@@ -65,6 +66,7 @@ var
   Ctx: PFrameContext;
 begin
   Ctx := PFrameContext(Opaque);
+  Ctx.Guard.Enter;
   Planes^ := Ctx.Plane;
   Result := nil;
 end;
@@ -76,8 +78,8 @@ begin
   Ctx := PFrameContext(Opaque);
   if (Ctx <> nil) and (Ctx.Guard <> nil) then
   begin
-    Ctx.Guard.Enter;
     try
+      Move(Ctx.Plane^, Ctx.FrameBytes[0], Ctx.Width * Ctx.Height * 4);
       Ctx.FrameReady := True;
       if Ctx.ReadyEvent <> nil then
         Ctx.ReadyEvent.SetEvent;
@@ -126,7 +128,8 @@ class function TThumbnailSheetGenerator.CompositeAndSaveSheet(
   AFileSize: Int64;
   const AResolution: string;
   const ATileBitmaps: TArray<TBitmap>;
-  const ATimestamps: TArray<Int64>
+  const ATimestamps: TArray<Int64>;
+  const Cancel: TFunc<Boolean>
 ): string;
 var
   SheetW, HeaderH, Margins, Gutters, DrawTileW, DrawTileH, SheetH: Integer;
@@ -144,8 +147,8 @@ begin
   Margins := 18;
   Gutters := 12;
 
-  if AColumns < 1 then AColumns := 4;
-  if ARows < 1 then ARows := 3;
+  AColumns := EnsureRange(AColumns, 1, 6);
+  ARows := EnsureRange(ARows, 1, 6);
   TotalTiles := AColumns * ARows;
 
   DrawTileW := (SheetW - (Margins * 2) - ((AColumns - 1) * Gutters)) div AColumns;
@@ -202,6 +205,7 @@ begin
     // Draw Tiles
     for Row := 0 to ARows - 1 do
     begin
+      if Assigned(Cancel) and Cancel() then raise EAbort.Create('Sheet export cancelled');
       for Col := 0 to AColumns - 1 do
       begin
         I := Row * AColumns + Col;
@@ -260,13 +264,18 @@ begin
       CleanName := StringReplace(CleanName, C, '_', [rfReplaceAll]);
 
     OutFile := IncludeTrailingPathDelimiter(ADestFolder) +
-      Format('ContactSheet_%s_%s.png', [CleanName, FormatDateTime('yyyymmdd_hhnnss', Now)]);
+      Format('ContactSheet_%s_%s.png', [CleanName, FormatDateTime('yyyymmdd_hhnnss_zzz', Now) + '_' + Copy(TGUID.NewGuid.ToString, 2, 8)]);
 
     Png := TPngImage.Create;
     try
       Png.Assign(SheetBmp);
-      Png.SaveToFile(OutFile);
-      Result := OutFile;
+      var Temp := OutFile + '.partial';
+      try
+        Png.SaveToFile(Temp);
+        if Assigned(Cancel) and Cancel() then raise EAbort.Create('Sheet export cancelled');
+        if not MoveFileEx(PChar(Temp), PChar(OutFile), MOVEFILE_WRITE_THROUGH) then RaiseLastOSError;
+        Result := OutFile;
+      finally System.SysUtils.DeleteFile(Temp); end;
     finally
       Png.Free;
     end;
@@ -275,261 +284,139 @@ begin
   end;
 end;
 
-class procedure TThumbnailSheetGenerator.GenerateAsync(
+class function TThumbnailSheetGenerator.GenerateAsync(
   AInstance: Plibvlc_instance_t;
-  const AFilePath: string;
-  const ADestFolder: string;
-  AColumns: Integer;
-  ARows: Integer;
+  const AFilePath, ADestFolder: string;
+  AColumns, ARows: Integer;
   ATotalDurationMs: Int64;
   OnProgress: TThumbnailSheetProgress;
   OnComplete: TThumbnailSheetComplete
-);
+): IMediaExportJob;
 begin
-  TThread.CreateAnonymousThread(
-    procedure
+  AColumns := EnsureRange(AColumns, 1, 6);
+  ARows := EnsureRange(ARows, 1, 6);
+  Result := StartMediaExport(AInstance,
+    procedure(const Job: IMediaExportJob)
     var
       Player: Plibvlc_media_player_t;
       Media: Plibvlc_media_t;
       Callbacks: TSetCallbacks;
       FormatFunc: TSetFormat;
-      HLib: HMODULE;
       RawPixels: TBytes;
       Ctx: TFrameContext;
-      TotalTiles: Integer;
-      Duration: Int64;
-      FileSize: Int64;
-      TileW, TileH: Integer;
       TileBitmaps: TArray<TBitmap>;
       TileTimestamps: TArray<Int64>;
-      I, Row: Integer;
-      TargetMs: Int64;
-      Opt: UTF8String;
+      Duration, FileSize, TargetMs: Int64;
       VidW, VidH: Cardinal;
-      ResText: string;
-      OutFile: string;
+      ResText, OutFile, ErrorText: string;
+    const
+      TileW = 384; TileH = 216;
     begin
-      Player := nil;
-      Media := nil;
-      Ctx.Guard := nil;
-      Ctx.ReadyEvent := nil;
-
+      Player := nil; Media := nil;
+      Ctx := Default(TFrameContext);
+      OutFile := ''; ErrorText := '';
       try
-        if not FileExists(AFilePath) then
-        begin
-          if Assigned(OnComplete) then
-            TThread.Queue(nil, procedure begin OnComplete('', False, 'File not found'); end);
-          Exit;
-        end;
-
-        HLib := GetModuleHandle('libvlc.dll');
-        if HLib = 0 then
-        begin
-          if Assigned(OnComplete) then
-            TThread.Queue(nil, procedure begin OnComplete('', False, 'libvlc.dll not loaded'); end);
-          Exit;
-        end;
-
-        @Callbacks := GetProcAddress(HLib, 'libvlc_video_set_callbacks');
-        @FormatFunc := GetProcAddress(HLib, 'libvlc_video_set_format');
-        if not Assigned(Callbacks) or not Assigned(FormatFunc) or (AInstance = nil) then
-        begin
-          if Assigned(OnComplete) then
-            TThread.Queue(nil, procedure begin OnComplete('', False, 'VLC video callbacks not available'); end);
-          Exit;
-        end;
-
-        // Determine File Size
-        FileSize := 0;
         try
-          var FS := TFileStream.Create(AFilePath, fmOpenRead or fmShareDenyNone);
-          try
-            FileSize := FS.Size;
-          finally
-            FS.Free;
-          end;
-        except
-        end;
-
-        Duration := ATotalDurationMs;
-
-        // Tile buffer settings (384x216 is standard 16:9 for crisp tiles)
-        TileW := 384;
-        TileH := 216;
-        SetLength(RawPixels, TileW * TileH * 4 + 64);
-        Ctx.Plane := Pointer((NativeUInt(@RawPixels[0]) + 31) and not NativeUInt(31));
-        SetLength(Ctx.FrameBytes, TileW * TileH * 4);
-        Ctx.Guard := TCriticalSection.Create;
-        Ctx.ReadyEvent := TSimpleEvent.Create(nil, True, False, '');
-        Ctx.Width := TileW;
-        Ctx.Height := TileH;
-        Ctx.FrameReady := False;
-
-        // Create player and media
-        Player := libvlc_media_player_new(AInstance);
-        if Player = nil then
-        begin
-          if Assigned(OnComplete) then
-            TThread.Queue(nil, procedure begin OnComplete('', False, 'Failed to create secondary player'); end);
-          Exit;
-        end;
-
-        Media := libvlc_media_new_path(AInstance, PAnsiChar(UTF8Encode(AFilePath)));
-        if Media = nil then
-        begin
-          if Assigned(OnComplete) then
-            TThread.Queue(nil, procedure begin OnComplete('', False, 'Failed to open media'); end);
-          Exit;
-        end;
-
-        // Apply fast decoding options
-        Opt := ':no-audio'; libvlc_media_add_option(Media, PAnsiChar(Opt));
-        Opt := ':no-sub-autodetect-file'; libvlc_media_add_option(Media, PAnsiChar(Opt));
-        Opt := ':no-osd'; libvlc_media_add_option(Media, PAnsiChar(Opt));
-        Opt := ':no-spu'; libvlc_media_add_option(Media, PAnsiChar(Opt));
-        Opt := ':avcodec-hw=none'; libvlc_media_add_option(Media, PAnsiChar(Opt));
-
-        libvlc_media_player_set_media(Player, Media);
-        Callbacks(Player, SheetLock, SheetUnlock, nil, @Ctx);
-        FormatFunc(Player, 'RV32', TileW, TileH, TileW * 4);
-
-        // Start decoding
-        libvlc_media_player_play(Player);
-
-        // Wait up to 1 second for stream to open and report duration if needed
-        for I := 1 to 20 do
-        begin
-          Sleep(50);
-          if (Duration <= 0) and Assigned(libvlc_media_player_get_length) then
-            Duration := libvlc_media_player_get_length(Player);
-          if Duration > 0 then Break;
-        end;
-
-        if Duration <= 0 then
-          Duration := 60000; // Fallback 1 minute if length is unknown
-
-        // Query video dimensions if available
-        VidW := 0; VidH := 0;
-        if Assigned(libvlc_video_get_size) then
-          libvlc_video_get_size(Player, 0, @VidW, @VidH);
-
-        if (VidW > 0) and (VidH > 0) then
-          ResText := Format('%dx%d', [VidW, VidH])
-        else
-          ResText := '1920x1080';
-
-        TotalTiles := AColumns * ARows;
-        if TotalTiles < 1 then TotalTiles := 12;
-        SetLength(TileBitmaps, TotalTiles);
-        SetLength(TileTimestamps, TotalTiles);
-
-        // Extract frames across intervals
-        for I := 0 to TotalTiles - 1 do
-        begin
-          TargetMs := (Duration * Int64(I + 1)) div Int64(TotalTiles + 1);
-          TileTimestamps[I] := TargetMs;
-
-          Ctx.Guard.Enter;
-          try
-            Ctx.FrameReady := False;
-            Ctx.ReadyEvent.ResetEvent;
-          finally
-            Ctx.Guard.Leave;
-          end;
-
-          libvlc_media_player_set_time(Player, TargetMs);
-
-          // Wait for frame unlock (timeout 800ms)
-          Ctx.ReadyEvent.WaitFor(800);
-
-          // Allocate and fill tile bitmap
-          TileBitmaps[I] := TBitmap.Create;
-          TileBitmaps[I].PixelFormat := pf32bit;
-          TileBitmaps[I].SetSize(TileW, TileH);
-
-          Ctx.Guard.Enter;
-          try
-            for Row := 0 to TileH - 1 do
-              Move(PByte(Ctx.Plane)[Row * TileW * 4], TileBitmaps[I].ScanLine[Row]^, TileW * 4);
-          finally
-            Ctx.Guard.Leave;
-          end;
-
-          if Assigned(OnProgress) then
+          Job.CheckCancelled;
+          if not FileExists(AFilePath) then raise EInOutError.Create('Media file not found');
+          @Callbacks := GetProcAddress(Job.ModuleHandle, 'libvlc_video_set_callbacks');
+          @FormatFunc := GetProcAddress(Job.ModuleHandle, 'libvlc_video_set_format');
+          if not Assigned(Callbacks) or not Assigned(FormatFunc) then
+            raise EInvalidOperation.Create('VLC video callback APIs are unavailable');
+          FileSize := 0;
+          var Input := TFileStream.Create(AFilePath, fmOpenRead or fmShareDenyNone);
+          try FileSize := Input.Size; finally Input.Free; end;
+          Duration := ATotalDurationMs;
+          SetLength(RawPixels, TileW * TileH * 4 + 64);
+          Ctx.Plane := Pointer((NativeUInt(@RawPixels[0]) + 31) and not NativeUInt(31));
+          SetLength(Ctx.FrameBytes, TileW * TileH * 4);
+          Ctx.Guard := TCriticalSection.Create;
+          Ctx.ReadyEvent := TEvent.Create(nil, True, False, '');
+          Ctx.Width := TileW; Ctx.Height := TileH;
+          Player := libvlc_media_player_new(Job.Instance);
+          if Player = nil then raise EInvalidOperation.Create('Failed to create capture player');
+          Media := libvlc_media_new_path(Job.Instance, PAnsiChar(UTF8Encode(AFilePath)));
+          if Media = nil then raise EInvalidOperation.Create('Failed to open media');
+          for var Option in TArray<string>.Create(':no-audio', ':no-sub-autodetect-file',
+            ':no-osd', ':no-spu', ':avcodec-hw=none') do
+            libvlc_media_add_option(Media, PAnsiChar(UTF8Encode(Option)));
+          libvlc_media_player_set_media(Player, Media);
+          Callbacks(Player, SheetLock, SheetUnlock, nil, @Ctx);
+          FormatFunc(Player, 'RV32', TileW, TileH, TileW * 4);
+          if libvlc_media_player_play(Player) <> 0 then
+            raise EInvalidOperation.Create('The capture player could not start');
+          for var I := 1 to 20 do
           begin
-            var CurrIdx := I + 1;
-            var TotCount := TotalTiles;
-            TThread.Queue(nil, procedure begin OnProgress(CurrIdx, TotCount); end);
+            Job.CheckCancelled; Sleep(50);
+            if (Duration <= 0) and Assigned(libvlc_media_player_get_length) then
+              Duration := libvlc_media_player_get_length(Player);
+            if Duration > 0 then Break;
           end;
-        end;
-
-        // Cleanup VLC player now that all frames are in memory
-        try
+          if Duration <= 0 then raise EInvalidOperation.Create('Video duration is unavailable');
+          VidW := 0; VidH := 0;
+          if Assigned(libvlc_video_get_size) then libvlc_video_get_size(Player, 0, @VidW, @VidH);
+          if (VidW > 0) and (VidH > 0) then ResText := Format('%dx%d', [VidW, VidH])
+          else ResText := 'Unknown';
+          var TotalTiles := AColumns * ARows;
+          SetLength(TileBitmaps, TotalTiles); SetLength(TileTimestamps, TotalTiles);
+          for var I := 0 to TotalTiles - 1 do
+          begin
+            Job.CheckCancelled;
+            Job.YieldForPlayback(Player);
+            TargetMs := (Duration * Int64(I + 1)) div Int64(TotalTiles + 1);
+            TileTimestamps[I] := TargetMs;
+            Ctx.Guard.Enter;
+            try Ctx.FrameReady := False; Ctx.ReadyEvent.ResetEvent;
+            finally Ctx.Guard.Leave; end;
+            libvlc_media_player_set_time(Player, TargetMs);
+            var HaveFrame := Job.WaitFrame(Ctx.ReadyEvent, 800);
+            var Bitmap := TBitmap.Create; TileBitmaps[I] := Bitmap;
+            Bitmap.PixelFormat := pf32bit; Bitmap.SetSize(TileW, TileH);
+            if HaveFrame then
+            begin
+              Ctx.Guard.Enter;
+              try
+                for var Row := 0 to TileH - 1 do
+                  Move(Ctx.FrameBytes[Row * TileW * 4], Bitmap.ScanLine[Row]^, TileW * 4);
+              finally Ctx.Guard.Leave; end;
+            end
+            else
+            begin
+              Bitmap.Canvas.Brush.Color := RGB(20, 20, 20);
+              Bitmap.Canvas.FillRect(Rect(0, 0, TileW, TileH));
+            end;
+            if Assigned(OnProgress) then
+            begin
+              var Current := I + 1; var Total := TotalTiles;
+              Job.Post(procedure begin OnProgress(Current, Total); end);
+            end;
+          end;
           libvlc_media_player_stop(Player);
-          libvlc_media_player_release(Player);
-          Player := nil;
-          libvlc_media_release(Media);
-          Media := nil;
-        except
-        end;
-
-        // Composite and Save Contact Sheet
-        OutFile := CompositeAndSaveSheet(
-          AFilePath,
-          ADestFolder,
-          AColumns,
-          ARows,
-          Duration,
-          FileSize,
-          ResText,
-          TileBitmaps,
-          TileTimestamps
-        );
-
-        // Free tile bitmaps
-        for I := 0 to High(TileBitmaps) do
-          if TileBitmaps[I] <> nil then TileBitmaps[I].Free;
-
-        if (OutFile <> '') and FileExists(OutFile) then
-        begin
-          if Assigned(OnComplete) then
-            TThread.Queue(nil, procedure begin OnComplete(OutFile, True, ''); end);
-        end
-        else
-        begin
-          if Assigned(OnComplete) then
-            TThread.Queue(nil, procedure begin OnComplete('', False, 'Failed to save composite sheet'); end);
-        end;
-
-      except
-        on E: Exception do
-        begin
-          if Assigned(OnComplete) then
+          libvlc_media_player_release(Player); Player := nil;
+          Job.CheckCancelled;
+          OutFile := CompositeAndSaveSheet(AFilePath, ADestFolder, AColumns, ARows,
+            Duration, FileSize, ResText, TileBitmaps, TileTimestamps,
+            function: Boolean begin Result := Job.Cancelled; end);
+          if OutFile = '' then ErrorText := 'Failed to save contact sheet';
+        finally
+          // This finally also runs on all early failures and cancellation.
+          if Player <> nil then
           begin
-            var Msg := E.Message;
-            TThread.Queue(nil, procedure begin OnComplete('', False, Msg); end);
+            libvlc_media_player_stop(Player);
+            libvlc_media_player_release(Player);
           end;
+          if Media <> nil then libvlc_media_release(Media);
+          for var Bitmap in TileBitmaps do Bitmap.Free;
+          Ctx.ReadyEvent.Free; Ctx.Guard.Free;
+          // RawPixels/FrameBytes finalize after VLC has stopped all callbacks.
         end;
-      end;
-
-      // Final cleanup
-      if Player <> nil then
-      try
-        libvlc_media_player_stop(Player);
-        libvlc_media_player_release(Player);
       except
+        on E: EAbort do Exit;
+        on E: Exception do ErrorText := 'The thumbnail sheet could not be completed.';
       end;
-
-      if Media <> nil then
-      try
-        libvlc_media_release(Media);
-      except
-      end;
-
-      if Ctx.Guard <> nil then Ctx.Guard.Free;
-      if Ctx.ReadyEvent <> nil then Ctx.ReadyEvent.Free;
-    end
-  ).Start;
+      if Assigned(OnComplete) then
+        Job.Post(procedure begin OnComplete(OutFile, (OutFile <> '') and (ErrorText = ''), ErrorText); end);
+    end);
 end;
 
 end.

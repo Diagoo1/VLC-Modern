@@ -85,14 +85,13 @@ object FrmPreferences: TFrmPreferences
           object lblTheme: TLabel
             Left = 260
             Top = 28
-            Caption = 'Theme (applies on restart)'
+            Caption = 'Theme'
           end
-          object cboTheme: TComboBox
+          object cboTheme: TPlayerDropList
             Left = 260
             Top = 51
             Width = 222
-            Height = 25
-            Style = csDropDownList
+            Height = 30
             TabOrder = 7
             Items.Strings = (
               'Follow system'
@@ -165,6 +164,14 @@ object FrmPreferences: TFrmPreferences
             State = cbChecked
             TabOrder = 6
           end
+          object chkCloseToTray: TPlayerCheckBox
+            Left = 18
+            Top = 156
+            Width = 240
+            Height = 20
+            Caption = 'Keep playing in the tray on close'
+            TabOrder = 8
+          end
         end
         object grpOSD: TGroupBox
           Left = 12
@@ -207,30 +214,26 @@ object FrmPreferences: TFrmPreferences
             State = cbChecked
             TabOrder = 1
           end
-          object cboOsdDuration: TComboBox
+          object cboOsdDuration: TPlayerDropList
             Left = 18
             Top = 106
             Width = 220
-            Height = 23
-            Style = csOwnerDrawFixed
+            Height = 30
             ItemIndex = 1
             TabOrder = 2
-            Text = '2.0 Seconds (Standard)'
             Items.Strings = (
               '1.0 Second (Quick)'
               '2.0 Seconds (Standard)'
               '3.5 Seconds (Extended)'
               '5.0 Seconds (Persistent)')
           end
-          object cboOsdSize: TComboBox
+          object cboOsdSize: TPlayerDropList
             Left = 280
             Top = 106
             Width = 220
-            Height = 23
-            Style = csOwnerDrawFixed
+            Height = 30
             ItemIndex = 1
             TabOrder = 3
-            Text = 'Medium (18pt)'
             Items.Strings = (
               'Small (14pt)'
               'Medium (18pt)'
@@ -259,29 +262,25 @@ object FrmPreferences: TFrmPreferences
             Height = 15
             Caption = 'Double Click on Video:'
           end
-          object cboSingleClick: TComboBox
+          object cboSingleClick: TPlayerDropList
             Left = 18
             Top = 46
             Width = 220
-            Height = 23
-            Style = csOwnerDrawFixed
+            Height = 30
             ItemIndex = 0
             TabOrder = 0
-            Text = 'Play / Pause (Toggle)'
             Items.Strings = (
               'Play / Pause (Toggle)'
               'Fullscreen (Toggle)'
               'Do Nothing')
           end
-          object cboDblClick: TComboBox
+          object cboDblClick: TPlayerDropList
             Left = 280
             Top = 46
             Width = 220
-            Height = 23
-            Style = csOwnerDrawFixed
+            Height = 30
             ItemIndex = 0
             TabOrder = 1
-            Text = 'Fullscreen (Toggle)'
             Items.Strings = (
               'Fullscreen (Toggle)'
               'Play / Pause (Toggle)'

@@ -58,6 +58,8 @@
 
 ## الحقوق والإشعارات
 
-<p dir="rtl" align="right">VLC Modern © 2026 طارق صادق.</p>
+<p dir="rtl" align="right">VLC Modern © 2026 طارق صادق. جميع الحقوق محفوظة.</p>
+
+<p dir="rtl" align="right">الكود منشور لتقرأه وتتعلم منه وتبلّغ عن المشاكل، وهو ليس مفتوح المصدر. يمكنك تنزيل الإصدارات الرسمية واستخدامها مجانًا، أما نسخ البرنامج أو تعديله أو إعادة توزيعه فيحتاج إذنًا مكتوبًا. الشروط الكاملة في <a href="LICENSE">LICENSE</a>، والمكوّنات الخارجية وتراخيصها في <a href="THIRD_PARTY_NOTICES.md">THIRD_PARTY_NOTICES.md</a>.</p>
 
 <p dir="rtl" align="right">يعتمد التشغيل على <a href="https://www.videolan.org/vlc/libvlc.html">LibVLC</a>، © VideoLAN ومطوّرو VLC، بترخيص LGPL-2.1-or-later. تحتوي كل حزمة إصدار على نصوص تراخيص المكوّنات الخارجية ومصادرها في مجلد <code>licenses</code>. VLC علامة تجارية لـ VideoLAN، وVLC Modern مشروع مستقل غير تابع لـ VideoLAN ولا معتمد منها.</p>

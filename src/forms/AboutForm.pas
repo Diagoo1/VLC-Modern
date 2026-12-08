@@ -1,22 +1,26 @@
-﻿unit AboutForm;
+unit AboutForm;
 
 interface
 
-uses System.Classes, Vcl.Forms, Vcl.Controls, Vcl.StdCtrls, Vcl.ExtCtrls, System.Threading, CurvedControls;
+uses PlayerChrome, System.Classes, Vcl.Forms, Vcl.Controls, Vcl.StdCtrls, Vcl.ExtCtrls, System.Threading, CurvedControls;
 
 type
-  TFrmAbout = class(TForm)
+  TFrmAbout = class(TPlayerWindow)
     procedure FormCreate(Sender: TObject);
   private
     FUpdate: IFuture<string>;
+    FUpdateHost: TForm;
     FUpdateTimer: TTimer;
     FUpdateButton: TPlayerTextButton;
-    FUpdateStatus: TLabel;
+    FUpdateStatus, FUpdatePercent: TLabel;
+    FUpdateProgressFrame: TControl;
     FUpdateTrack, FUpdateFill: TShape;
     FUpdateFile, FUpdateTag: string;
     FUpdateBytes: Int64;
     FUpdateProgress: TArray<Integer>;
+    FPortableUpdate: Boolean;
     procedure StartUpdateDownload(const URL, Digest: string);
+    procedure StartPortableUpdate(const URL: string; Size: Int64);
     procedure CanCloseDuringUpdate(Sender: TObject; var CanClose: Boolean);
     procedure DragSurface(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
     procedure CheckUpdate(Sender: TObject);
@@ -25,14 +29,20 @@ type
     procedure OpenShortcuts(Sender: TObject);
   protected
     procedure CreateParams(var Params: TCreateParams); override;
+  public
+    procedure BeginUpdateCheck;
+    procedure AttachUpdateControls(Host: TForm; Button: TPlayerTextButton;
+      Status: TLabel; Track, Fill: TShape; ProgressFrame: TControl; PercentLabel: TLabel);
   end;
+
+procedure StartScheduledUpdateChecks(Owner: TForm);
 
 implementation
 
 uses Winapi.Windows, Winapi.ShellAPI, Winapi.ActiveX, Winapi.GDIPAPI, Winapi.GDIPOBJ,
   Winapi.Messages, System.Types, System.SysUtils, System.JSON, System.Net.HttpClient, System.Hash,
   System.IOUtils, System.Win.Registry, System.SyncObjs, Vcl.Graphics,
-  PlayerDialogs, MainForm, PlayerLanguage;
+  PlayerDialogs, MainForm, PlayerLanguage, SettingsStore, System.DateUtils, PortableUpdate;
 
 {$R *.dfm}
 
@@ -157,11 +167,9 @@ begin
   end;
 end;
 
-procedure TFrmAbout.CheckUpdate(Sender: TObject);
+function FetchLatestRelease: IFuture<string>;
 begin
-  if FUpdate <> nil then Exit;
-  FUpdateStatus.Caption := Translate('Checking GitHub for updates...');
-  FUpdate := TTask.Future<string>(
+  Result := TTask.Future<string>(
     function: string
     var
       Client: THTTPClient;
@@ -183,7 +191,34 @@ begin
         Result := '';
       end;
     end);
+end;
+
+procedure TFrmAbout.CheckUpdate(Sender: TObject);
+begin
+  if FUpdate <> nil then Exit;
+  FUpdateButton.Enabled := False;
+  FUpdateStatus.Caption := Translate('Checking GitHub for updates...');
+  FUpdate := FetchLatestRelease;
   FUpdateTimer.Enabled := True;
+end;
+
+procedure TFrmAbout.AttachUpdateControls(Host: TForm; Button: TPlayerTextButton;
+  Status: TLabel; Track, Fill: TShape; ProgressFrame: TControl; PercentLabel: TLabel);
+begin
+  FUpdateHost := Host;
+  FUpdateButton := Button;
+  FUpdateStatus := Status;
+  FUpdateTrack := Track;
+  FUpdateFill := Fill;
+  FUpdateProgressFrame := ProgressFrame;
+  FUpdatePercent := PercentLabel;
+  Button.OnClick := CheckUpdate;
+  Host.OnCloseQuery := CanCloseDuringUpdate;
+end;
+
+procedure TFrmAbout.BeginUpdateCheck;
+begin
+  CheckUpdate(nil);
 end;
 
 function RunningVersionTag: string;
@@ -223,6 +258,134 @@ begin
     Version := (Version shl 16) or UInt64(Number);
   end;
   Result := True;
+end;
+
+type
+  TUpdateTrayIcon = class(TTrayIcon)
+  public
+    OnBalloonShown: TNotifyEvent;
+  protected
+    procedure WindowProc(var Message: TMessage); override;
+  end;
+
+  TUpdateSchedule = class(TTimer)
+  private
+    FRequest: IFuture<string>;
+    FStartedCheck: Boolean;
+    FTray: TUpdateTrayIcon;
+    FPendingTag: string;
+    FNextNotice: UInt64;
+    procedure NoticeShown(Sender: TObject);
+    procedure TryShowNotice;
+    procedure Poll(Sender: TObject);
+    procedure OpenUpdate(Sender: TObject);
+  end;
+
+procedure TUpdateTrayIcon.WindowProc(var Message: TMessage);
+begin
+  inherited;
+  if (Message.Msg = WM_SYSTEM_TRAY_MESSAGE) and
+    (Message.LParam = NIN_BALLOONSHOW) and Assigned(OnBalloonShown) then
+    OnBalloonShown(Self);
+end;
+
+procedure TUpdateSchedule.NoticeShown(Sender: TObject);
+begin
+  if FPendingTag = '' then Exit;
+  var Store := TAppSettings.Create(ExtractFilePath(Application.ExeName) + 'VLCModern.ini');
+  try
+    Store.WriteString('Updates', 'DisplayedVersion', FPendingTag);
+    FPendingTag := '';
+  finally
+    Store.Free;
+  end;
+end;
+
+procedure TUpdateSchedule.TryShowNotice;
+begin
+  if (FPendingTag = '') or (GetTickCount64 < FNextNotice) then Exit;
+  FNextNotice := GetTickCount64 + 300000;
+  if FTray = nil then
+  begin
+    FTray := TUpdateTrayIcon.Create(Self);
+    FTray.Icon.Assign(Application.Icon);
+    FTray.Hint := 'VLC Modern';
+    FTray.OnBalloonClick := OpenUpdate;
+    FTray.OnBalloonShown := NoticeShown;
+  end;
+  FTray.BalloonTitle := Translate('Update available');
+  FTray.BalloonHint := Format(Translate('VLC Modern %s is available. Click to open the updater.'), [FPendingTag]);
+  FTray.Visible := True;
+  FTray.ShowBalloonHint;
+end;
+
+procedure TUpdateSchedule.OpenUpdate(Sender: TObject);
+begin
+  NoticeShown(Sender);
+  if Owner is TFrmMain then TFrmMain(Owner).ShowUpdatePreferences;
+end;
+
+procedure TUpdateSchedule.Poll(Sender: TObject);
+begin
+  var Store := TAppSettings.Create(ExtractFilePath(Application.ExeName) + 'VLCModern.ini');
+  try
+    if FRequest <> nil then
+    begin
+      if FRequest.Status <> TTaskStatus.Completed then Exit;
+      var Data := TJSONObject.ParseJSONValue(FRequest.Value);
+      FRequest := nil;
+      Interval := 60000;
+      try
+        var Tag: string;
+        var Published, Running: UInt64;
+        if (Data is TJSONObject) and Data.TryGetValue<string>('tag_name', Tag) and
+          ReleaseVersion(Tag, Published) and ReleaseVersion(RunningVersionTag, Running) then
+        begin
+          Store.WriteDateTime('Updates', 'LastCheck', Now);
+          if (Published > Running) and
+            (Store.ReadString('Updates', 'DisplayedVersion', '') <> Tag) and
+            (Store.ReadInteger('Updates', 'Schedule', 0) <> 4) then
+          begin
+            FPendingTag := Tag;
+            TryShowNotice;
+          end;
+        end;
+      finally
+        Data.Free;
+      end;
+      Exit;
+    end;
+    var Schedule := Store.ReadInteger('Updates', 'Schedule', 0);
+    if Schedule <> 4 then TryShowNotice;
+    var Last := Store.ReadDateTime('Updates', 'LastCheck', 0);
+    var Due := False;
+    case Schedule of
+      0: Due := not FStartedCheck;
+      1: Due := (Trunc(Last) < Date) and
+        (Time >= EncodeTime(Store.ReadInteger('Updates','Hour', 12) mod 24, 0, 0, 0));
+      2: Due := (DaysBetween(Now, Last) >= 7) and
+        (DayOfWeek(Date) = Store.ReadInteger('Updates','Day', 2)) and
+        (Time >= EncodeTime(Store.ReadInteger('Updates','Hour',12) mod 24,0,0,0));
+      3: Due := (Trunc(Last) < Trunc(StartOfTheMonth(Date))) and
+        (Time >= EncodeTime(Store.ReadInteger('Updates','Hour',12) mod 24,0,0,0));
+    end;
+    if Due then
+    begin
+      FStartedCheck := True;
+      FRequest := FetchLatestRelease;
+      Interval := 200;
+    end
+    else Interval := 60000;
+  finally
+    Store.Free;
+  end;
+end;
+
+procedure StartScheduledUpdateChecks(Owner: TForm);
+begin
+  var Schedule := TUpdateSchedule.Create(Owner);
+  Schedule.Interval := 3500;
+  Schedule.OnTimer := Schedule.Poll;
 end;
 
 function InstalledEdition: string;
@@ -273,7 +436,13 @@ begin
   FUpdateTrack.Visible := True;
   FUpdateFill.Visible := True;
   FUpdateFill.Width := 0;
-  FUpdateStatus.Caption := Format(Translate('Downloading update %s… %d%%'), [FUpdateTag, 0]);
+  if Assigned(FUpdateProgressFrame) then
+  begin
+    FUpdateStatus.Caption := Format(Translate('Downloading update %s'), [FUpdateTag]);
+    FUpdatePercent.Caption := '0%';
+    FUpdateProgressFrame.Visible := True;
+  end
+  else FUpdateStatus.Caption := Format(Translate('Downloading update %s' + #$2026 + ' %d%%'), [FUpdateTag, 0]);
   FUpdate := TTask.Future<string>(
     function: string
     var
@@ -316,6 +485,45 @@ begin
   FUpdateTimer.Enabled := True;
 end;
 
+// Unpacked copy: fetch only the changed files of the portable package, verify
+// them, swap them in (with rollback), then restart the player.
+procedure TFrmAbout.StartPortableUpdate(const URL: string; Size: Int64);
+var
+  Progress: TArray<Integer>;
+  AppDir: string;
+begin
+  AppDir := ExtractFileDir(Application.ExeName);
+  SetLength(Progress, 1);
+  FUpdateProgress := Progress;
+  FPortableUpdate := True;
+  FUpdateFile := Application.ExeName;
+  FUpdateTrack.Visible := True;
+  FUpdateFill.Visible := True;
+  FUpdateFill.Width := 0;
+  if Assigned(FUpdateProgressFrame) then
+  begin
+    FUpdateStatus.Caption := Format(Translate('Downloading update %s'), [FUpdateTag]);
+    FUpdatePercent.Caption := '0%';
+    FUpdateProgressFrame.Visible := True;
+  end
+  else FUpdateStatus.Caption := Format(Translate('Downloading update %s' + #$2026 + ' %d%%'), [FUpdateTag, 0]);
+  FUpdate := TTask.Future<string>(
+    function: string
+    begin
+      try
+        RunPortableUpdate(AppDir, URL, Size,
+          procedure(Percent: Integer)
+          begin
+            TInterlocked.Exchange(Progress[0], Percent);
+          end);
+        Result := 'OK';
+      except
+        Result := '';
+      end;
+    end);
+  FUpdateTimer.Enabled := True;
+end;
+
 procedure TFrmAbout.UpdateFinished(Sender: TObject);
 const
   ReleaseRoot = 'https://github.com/Diagoo1/VLC-Modern/releases/';
@@ -333,7 +541,8 @@ begin
     begin
       Percent := TInterlocked.CompareExchange(FUpdateProgress[0], 0, 0);
       FUpdateFill.Width := FUpdateTrack.Width * Percent div 100;
-      FUpdateStatus.Caption := Format(Translate('Downloading update %s… %d%%'), [FUpdateTag, Percent]);
+      if Assigned(FUpdatePercent) then FUpdatePercent.Caption := IntToStr(Percent) + '%'
+      else FUpdateStatus.Caption := Format(Translate('Downloading update %s' + #$2026 + ' %d%%'), [FUpdateTag, Percent]);
     end;
     Exit;
   end;
@@ -348,20 +557,38 @@ begin
     FUpdateProgress := nil;
     FUpdateTrack.Visible := False;
     FUpdateFill.Visible := False;
+    if Assigned(FUpdateProgressFrame) then FUpdateProgressFrame.Visible := False;
     if Payload = '' then
     begin
+      FPortableUpdate := False;
       FUpdateStatus.Caption := Translate('Update download failed. Try again.');
       Exit;
     end;
-    Arguments := '/SILENT /NORESTART /DIR="' + ExtractFileDir(Application.ExeName) + '"';
+    if FPortableUpdate then
+    begin
+      // Files are already in place (old ones kept until the next start).
+      FPortableUpdate := False;
+      if not RelaunchUpdatedPlayer then
+      begin
+        FUpdateStatus.Caption := Translate('The update was installed. Restart VLC Modern to use it.');
+        Exit;
+      end;
+      if Assigned(FUpdateHost) then FUpdateHost.ModalResult := mrCancel
+      else ModalResult := mrOk;
+      Application.Terminate;
+      Exit;
+    end;
+    // /RELAUNCH=1: Setup starts the updated player again as the signed-in user.
+    Arguments := '/SILENT /SUPPRESSMSGBOXES /NORESTART /RELAUNCH=1 /DIR="' + ExtractFileDir(Application.ExeName) + '"';
     if ShellExecute(Handle, 'runas', PChar(Payload), PChar(Arguments), nil, SW_SHOWNORMAL) <= 32 then
     begin
       System.SysUtils.DeleteFile(Payload);
       FUpdateStatus.Caption := Translate('The update installer could not start.');
       Exit;
     end;
-    ModalResult := mrOk;
-    Application.MainForm.Close;
+    if Assigned(FUpdateHost) then FUpdateHost.ModalResult := mrCancel
+    else ModalResult := mrOk;
+    Application.Terminate;
     Exit;
   end;
 
@@ -390,6 +617,23 @@ begin
           FUpdateTag := Tag;
           FUpdateButton.Enabled := False;
           StartUpdateDownload(Url, Digest);
+          Exit;
+        end;
+    end;
+    if (Edition = '') and PortableCanSelfUpdate(ExtractFileDir(Application.ExeName)) and
+      Data.TryGetValue<TJSONArray>('assets', Assets) then
+    begin
+      AssetName := 'VLC-Modern-' + Tag + '-Portable-' +
+        PortableEdition(ExtractFileDir(Application.ExeName)) + '-Windows.zip';
+      for Item in Assets do
+        if Item.TryGetValue<string>('name', Name) and (Name = AssetName) and
+          Item.TryGetValue<string>('browser_download_url', Url) and
+          (Url = ReleaseRoot + 'download/' + Tag + '/' + AssetName) and
+          Item.TryGetValue<Int64>('size', FUpdateBytes) and (FUpdateBytes > 0) then
+        begin
+          FUpdateTag := Tag;
+          FUpdateButton.Enabled := False;
+          StartPortableUpdate(Url, FUpdateBytes);
           Exit;
         end;
     end;
@@ -569,6 +813,10 @@ begin
   Button.Default := True;
 
   ApplyPlayerAppearance(Self, True);
+  // The themed title bar takes part of ClientHeight, which clipped the Close button; grow the window by the shortfall.
+  Realign;
+  if Body.ClientHeight < Button.Top + Button.Height + Px(12) then
+    ClientHeight := ClientHeight + (Button.Top + Button.Height + Px(12) - Body.ClientHeight);
   AccountText.BiDiMode := bdLeftToRight;
   Body.Color := DP_COLOR_SURFACE;
   FUpdateStatus.Font.Color := DP_COLOR_MUTED;

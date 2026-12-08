@@ -1,356 +1,577 @@
-﻿unit YtDlpResolver;
+unit YtDlpResolver;
 
 interface
 
-uses
-  Winapi.Windows, System.SysUtils, System.Classes, System.IOUtils, System.StrUtils,
-  System.Net.HttpClient, System.Net.URLClient, System.RegularExpressions;
+uses System.SysUtils, PlatformMediaCatalog, SeekPreviewModel;
 
 type
+  TPlatformResolvedMedia = record
+    URL, Title, UserAgent, Referrer, Protocol, Extension: string;
+    OriginalURL, StableID, FormatID, AudioURL, AudioUserAgent, AudioReferrer,
+      AudioProtocol, AudioExtension: string;
+    Height, FPS: Integer;
+    DurationMS, ExpiresUTC: Int64;
+    IsLive, IsSeekable, AudioOnly: Boolean;
+    Formats: TArray<TPlatformStream>;
+    Chapters: TArray<TPlatformChapter>;
+    Captions: TArray<TPlatformCaption>;
+    Previews: TArray<TSeekPreviewTrack>;
+    function CanSaveDirectMP4: Boolean;
+  end;
+  TPlatformPlaybackComplete = reference to procedure(const Media: TPlatformResolvedMedia;
+    const ErrorMsg: string; Success: Boolean);
+  TPlatformCatalogComplete = reference to procedure(const Catalog: TPlatformMediaCatalog;
+    const ErrorMsg: string; Success: Boolean);
+  TPlatformPlaylistComplete = reference to procedure(const Page: TPlatformPlaylistPage;
+    const ErrorMsg: string; Success: Boolean);
+  TPlatformCaptionComplete = reference to procedure(const Path, ErrorMsg: string; Success: Boolean);
   TYtDlpComplete = reference to procedure(const DirectUrl, VideoTitle, UserAgent, ErrorMsg: string; Success: Boolean);
-
   TYtDlpResolver = class
   public
     class function IsSupportedSiteUrl(const AUrl: string): Boolean;
     class function FindYtDlpBinary: string;
     class function EnsureYtDlpBinary(out ErrorMsg: string): string;
-    class function TryNativeHtmlExtract(const AUrl: string; out DirectUrl, VideoTitle: string): Boolean;
     class procedure ResolveAsync(const AUrl: string; OnComplete: TYtDlpComplete;
       UseBackupRuntime: Boolean = False);
+    class procedure ResolvePlaybackAsync(const AUrl: string; OnComplete: TPlatformPlaybackComplete); overload;
+    class procedure ResolvePlaybackAsync(const AUrl: string; const Policy: TPlatformPlaybackPolicy;
+      OnComplete: TPlatformPlaybackComplete); overload;
+    class procedure InspectAsync(const AUrl: string; const Policy: TPlatformPlaybackPolicy;
+      OnComplete: TPlatformCatalogComplete);
+    class procedure PlaylistPageAsync(const AUrl: string; StartIndex, PageSize: Integer;
+      OnComplete: TPlatformPlaylistComplete);
+    class procedure RefreshPlaybackAsync(const Previous: TPlatformResolvedMedia;
+      const Policy: TPlatformPlaybackPolicy; OnComplete: TPlatformPlaybackComplete);
+    class procedure DownloadCaptionAsync(const Media: TPlatformResolvedMedia; CaptionIndex: Integer;
+      OnComplete: TPlatformCaptionComplete);
+    class procedure CancelPending;
+    class function Shutdown(TimeoutMS: Cardinal = 1500): Boolean;
   end;
+
+function ParsePlatformResult(const Output: string; out DirectURL, Title, Agent: string): Boolean;
+function ParsePlatformMediaResult(const Output: string; out Media: TPlatformResolvedMedia): Boolean;
+function BuildPlatformCatalogArguments(const JavaScript, URL: string;
+  const Policy: TPlatformPlaybackPolicy): TArray<string>;
+function BuildPlatformPlaylistArguments(const JavaScript, URL: string;
+  StartIndex, PageSize: Integer): TArray<string>;
 
 implementation
 
-uses PlayerPaths, PlayerLanguage;
+uses Winapi.Windows, System.Classes, System.SyncObjs, System.JSON, System.Net.URLClient,
+  System.Net.HttpClient, System.IOUtils, System.StrUtils, System.Math, System.Hash,
+  PlatformMediaRuntime, PlatformProcess, PlayerPaths, HTTPReceiveAdapter, SubtitleTextIO;
+
+type
+  ICaptionFileOwner = interface
+    ['{846E3BE7-41A1-44DB-91AD-0C769162C791}']
+    procedure Transfer;
+  end;
+  TCaptionFileOwner = class(TInterfacedObject, ICaptionFileOwner)
+  private
+    FPath: string;
+  public
+    constructor Create(const Path: string);
+    destructor Destroy; override;
+    procedure Transfer;
+  end;
+  TResolveKind = (rkPlayback, rkInspect, rkPlaylist, rkCaption);
+  TResolveRequest = record
+    Generation: UInt64;
+    Kind: TResolveKind;
+    URL, ExpectedStableID: string;
+    Policy: TPlatformPlaybackPolicy;
+    StartIndex, PageSize: Integer;
+    Caption: TPlatformCaption;
+    Complete: TYtDlpComplete;
+    MediaComplete: TPlatformPlaybackComplete;
+    CatalogComplete: TPlatformCatalogComplete;
+    PlaylistComplete: TPlatformPlaylistComplete;
+    CaptionComplete: TPlatformCaptionComplete;
+  end;
+  TPlatformWorker = class(TThread)
+  private
+    FStarted: Boolean;
+  protected
+    procedure Execute; override;
+  public
+    constructor Create;
+    procedure StartWorker;
+  end;
+  TCaptionStream = class(TMemoryStream)
+  private
+    FCancel: TFunc<Boolean>;
+    FDeadline: UInt64;
+  public
+    constructor Create(const Cancel: TFunc<Boolean>);
+    procedure Check;
+    function Write(const Buffer; Count: LongInt): LongInt; override;
+    procedure SetSize(const NewSize: Int64); override;
+  end;
+
+var
+  Lock: TCriticalSection;
+  Wake: TEvent;
+  Worker: TPlatformWorker;
+  Pending: TResolveRequest;
+  Generation: UInt64;
+  Stopping: Boolean;
+
+constructor TCaptionFileOwner.Create(const Path: string);
+begin inherited Create; FPath := Path; end;
+destructor TCaptionFileOwner.Destroy;
+begin
+  if FPath <> '' then System.SysUtils.DeleteFile(FPath);
+  inherited;
+end;
+procedure TCaptionFileOwner.Transfer;
+begin FPath := ''; end;
+
+function Cancelled(Ticket: UInt64): Boolean;
+begin
+  Lock.Acquire;
+  try Result := Stopping or (Ticket <> Generation);
+  finally Lock.Release; end;
+end;
+
+function TPlatformResolvedMedia.CanSaveDirectMP4: Boolean;
+begin
+  Result := ((Protocol = 'http') or (Protocol = 'https')) and (Extension = 'mp4') and
+    ValidPlatformHTTPURL(URL) and (AudioURL = '') and not IsLive and not AudioOnly;
+end;
+
+function ParsePlatformMediaResult(const Output: string; out Media: TPlatformResolvedMedia): Boolean;
+var Values, HeaderValue: TJSONValue; Rows: TStringList; Seen: Boolean;
+begin
+  // Source-compatible legacy JSON contract; Engine 2 uses the catalog parser.
+  Result := False; Media := Default(TPlatformResolvedMedia); Seen := False;
+  if Length(Output) > 1024 * 1024 then Exit;
+  Rows := TStringList.Create;
+  try
+    Rows.Text := Output;
+    for var Row in Rows do
+    begin
+      if not Row.StartsWith('VLC_DATA:') then Continue;
+      if Seen then Exit(False);
+      Seen := True;
+      Values := TJSONObject.ParseJSONValue(Copy(Row, 10, MaxInt));
+      try
+        if not (Values is TJSONObject) then Exit;
+        var Data := TJSONObject(Values);
+        if not Data.TryGetValue<string>('url', Media.URL) or not ValidPlatformHTTPURL(Media.URL) then Exit;
+        Data.TryGetValue<string>('title', Media.Title);
+        Data.TryGetValue<string>('protocol', Media.Protocol);
+        Data.TryGetValue<string>('ext', Media.Extension);
+        Media.Protocol := LowerCase(Media.Protocol); Media.Extension := LowerCase(Media.Extension);
+        if (Length(Media.Protocol) > 64) or (Length(Media.Extension) > 16) then Exit;
+        if Length(Media.Title) > 4096 then Media.Title := Copy(Media.Title, 1, 4096);
+        for var I := 1 to Length(Media.Title) do
+          if (Media.Title[I] < ' ') or (Media.Title[I] = #127) then Media.Title[I] := ' ';
+        HeaderValue := Data.GetValue('http_headers');
+        if HeaderValue <> nil then
+        begin
+          if not (HeaderValue is TJSONObject) then Exit;
+          TJSONObject(HeaderValue).TryGetValue<string>('User-Agent', Media.UserAgent);
+          TJSONObject(HeaderValue).TryGetValue<string>('Referer', Media.Referrer);
+        end;
+        if not SafePlatformHeader(Media.UserAgent) or not SafePlatformHeader(Media.Referrer) then Exit;
+        if (Media.Referrer <> '') and not ValidPlatformHTTPURL(Media.Referrer) then Exit;
+      finally Values.Free; end;
+    end;
+    Result := Seen and (Media.URL <> '');
+  finally
+    Rows.Free;
+    if not Result then Media := Default(TPlatformResolvedMedia);
+  end;
+end;
+
+function ParsePlatformResult(const Output: string; out DirectURL, Title, Agent: string): Boolean;
+var Media: TPlatformResolvedMedia;
+begin
+  Result := ParsePlatformMediaResult(Output, Media);
+  DirectURL := Media.URL; Title := Media.Title; Agent := Media.UserAgent;
+end;
 
 class function TYtDlpResolver.IsSupportedSiteUrl(const AUrl: string): Boolean;
-const
-  Domains: array[0..6] of string = ('youtube.com', 'youtu.be', 'twitch.tv',
-    'vimeo.com', 'dailymotion.com', 'soundcloud.com', 'tiktok.com');
-begin
-  Result := False;
-  for var C in AUrl do
-    if (C <= ' ') or CharInSet(C, ['"', '\']) then Exit;
-  try
-    var URL := TURI.Create(AUrl);
-    if not SameText(URL.Scheme, 'http') and not SameText(URL.Scheme, 'https') then Exit;
-    var Host := LowerCase(URL.Host);
-    for var Domain in Domains do
-      if (Host = Domain) or Host.EndsWith('.' + Domain) then Exit(True);
-  except
-    on E: ENetURIException do Exit;
-  end;
-end;
+begin Result := PlatformSupportedSiteURL(AUrl); end;
 
 class function TYtDlpResolver.FindYtDlpBinary: string;
-var
-  AppDir, Candidate, PathEnv, Dir: string;
-  Dirs: TArray<string>;
-begin
-  Result := '';
-  AppDir := ExtractFilePath(ParamStr(0));
-  for Candidate in [
-    TPath.Combine(AppDir, 'yt-dlp.exe'),
-    ComponentPath('tools\yt-dlp.exe'),
-    TPath.Combine(AppDir, '..\tools\yt-dlp.exe')
-  ] do
-  begin
-    if TFile.Exists(Candidate) then
-      Exit(TPath.GetFullPath(Candidate));
-  end;
-
-  PathEnv := GetEnvironmentVariable('PATH');
-  Dirs := PathEnv.Split([';'], TStringSplitOptions.ExcludeEmpty);
-  for Dir in Dirs do
-  begin
-    Candidate := TPath.Combine(Trim(Dir), 'yt-dlp.exe');
-    if TFile.Exists(Candidate) then
-      Exit(Candidate);
-  end;
-end;
+begin Result := FindVerifiedPlatformResolver; end;
 
 class function TYtDlpResolver.EnsureYtDlpBinary(out ErrorMsg: string): string;
-const
-  YtDlpUrl = 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe';
-var
-  ToolsDir, DestPath, TmpPath: string;
-  HTTP: THTTPClient;
-  Resp: IHTTPResponse;
-  FS: TFileStream;
+var JavaScript: string;
+begin Result := ''; EnsurePlatformRuntime(nil, nil, Result, JavaScript, ErrorMsg); end;
+
+function BaseArguments(const JavaScript: string): TArray<string>;
 begin
-  ErrorMsg := '';
-  Result := FindYtDlpBinary;
-  if Result <> '' then Exit;
-
-  ToolsDir := PlayerDataPath('tools');
-  try
-    TDirectory.CreateDirectory(ToolsDir);
-  except
-    on E: Exception do
-    begin
-      ErrorMsg := Translate('Auto-download failed:') + ' ' + LocalizeExceptionText(E);
-      Exit;
-    end;
-  end;
-  DestPath := TPath.Combine(ToolsDir, 'yt-dlp.exe');
-  TmpPath := DestPath + '.downloading';
-
-  HTTP := THTTPClient.Create;
-  try
-    HTTP.UserAgent := 'VLCModern/1.0';
-    HTTP.ConnectionTimeout := 8000;
-    HTTP.ResponseTimeout := 30000;
-    try
-      Resp := HTTP.Get(YtDlpUrl);
-      if (Resp <> nil) and (Resp.StatusCode = 200) and (Resp.ContentStream.Size > 1024 * 1024) then
-      begin
-        FS := TFileStream.Create(TmpPath, fmCreate);
-        try
-          Resp.ContentStream.Position := 0;
-          FS.CopyFrom(Resp.ContentStream, 0);
-        finally
-          FS.Free;
-        end;
-        if TFile.Exists(DestPath) then TFile.Delete(DestPath);
-        TFile.Move(TmpPath, DestPath);
-        Result := DestPath;
-      end
-      else
-        ErrorMsg := 'Auto-download of yt-dlp.exe returned invalid response';
-    except
-      on E: Exception do
-      begin
-        if TFile.Exists(TmpPath) then TFile.Delete(TmpPath);
-        ErrorMsg := Translate('Auto-download failed:') + ' ' + LocalizeExceptionText(E);
-      end;
-    end;
-  finally
-    HTTP.Free;
-  end;
+  Result := ['--ignore-config', '--no-plugin-dirs', '--no-update',
+    '--no-remote-components', '--no-js-runtimes', '--js-runtimes', 'quickjs:' + JavaScript,
+    '--no-cache-dir', '--skip-download', '--simulate', '--no-progress', '--no-color',
+    '--no-warnings', '--socket-timeout', '8', '--retries', '1', '--extractor-retries', '1',
+    '--no-wait-for-video', '--no-mark-watched'];
 end;
 
-class function TYtDlpResolver.TryNativeHtmlExtract(const AUrl: string; out DirectUrl, VideoTitle: string): Boolean;
-var
-  HTTP: THTTPClient;
-  Resp: IHTTPResponse;
-  Html: string;
-  M: TMatch;
+function BuildPlatformCatalogArguments(const JavaScript, URL: string;
+  const Policy: TPlatformPlaybackPolicy): TArray<string>;
 begin
-  Result := False;
-  DirectUrl := '';
-  VideoTitle := '';
-  HTTP := THTTPClient.Create;
-  try
-    HTTP.UserAgent := 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)';
-    HTTP.ConnectionTimeout := 4000;
-    HTTP.ResponseTimeout := 6000;
-    try
-      Resp := HTTP.Get(AUrl);
-      if (Resp = nil) or (Resp.StatusCode <> 200) then Exit;
-      Html := Resp.ContentAsString(TEncoding.UTF8);
-      M := TRegEx.Match(Html, '<title[^>]*>(.*?)</title>', [roIgnoreCase, roSingleLine]);
-      if M.Success then VideoTitle := Trim(M.Groups[1].Value);
-
-      M := TRegEx.Match(Html, '<meta[^>]+property=["'']og:video(?::secure_url)?["''][^>]+content=["'']([^"'']+)["'']', [roIgnoreCase]);
-      if not M.Success then
-        M := TRegEx.Match(Html, '<video[^>]+src=["''](https?://[^"'']+\.(?:mp4|m3u8|webm)[^"'']*)["'']', [roIgnoreCase]);
-      if not M.Success then
-        M := TRegEx.Match(Html, '(https?://[^\s"'']+\.(?:mp4|m3u8)(?:\?[^\s"'']*)?)', [roIgnoreCase]);
-
-      if M.Success then
-      begin
-        DirectUrl := StringReplace(M.Groups[1].Value, '&amp;', '&', [rfReplaceAll]);
-        Result := DirectUrl.StartsWith('http');
-      end;
-    except
-      Result := False;
-    end;
-  finally
-    HTTP.Free;
-  end;
+  // Core fields and optional storyboard projections have separate bounded rows.
+  // The pinned yt-dlp sorter places image-only formats before audio/video;
+  // only eight candidates and 256 sheet references per candidate are projected.
+  // JSON precision caps the optional row; a truncated row is safely ignored.
+  // --simulate prevents subtitle/media files and postprocessors from running.
+  Result := BaseArguments(JavaScript) + ['--no-playlist', '--write-subs', '--write-auto-subs',
+    '--sub-langs', NormalizedCaptionLanguages(Policy.CaptionLanguages), '--sub-format', 'vtt/srt',
+    '--print', 'VLC_INFO:%(.{id,extractor_key,webpage_url,title,duration,is_live,live_status,http_headers})j',
+    '--print', 'VLC_FORMATS:%(formats.-256:.{format_id,url,ext,protocol,vcodec,acodec,width,height,fps,tbr,dynamic_range,has_drm,http_headers})j',
+    '--print', 'VLC_CHAPTERS:%(chapters.:512.{title,start_time,end_time})j',
+    '--print', 'VLC_SUBS:%(requested_subtitles)j',
+    '--print', 'VLC_PREVIEWS:%(formats.:8.{format_id,protocol,width,height,fps,rows,columns,has_drm,http_headers,fragments.:256.url,fragments.:256.duration}).196608j', '--', URL];
 end;
 
-class procedure TYtDlpResolver.ResolveAsync(const AUrl: string; OnComplete: TYtDlpComplete;
-  UseBackupRuntime: Boolean);
+function BuildPlatformPlaylistArguments(const JavaScript, URL: string;
+  StartIndex, PageSize: Integer): TArray<string>;
 begin
-  if not IsSupportedSiteUrl(AUrl) then
-  begin
-    if Assigned(OnComplete) then OnComplete('', '', '', 'Unsupported platform URL', False);
-    Exit;
-  end;
-  TThread.CreateAnonymousThread(
+  if (StartIndex < 1) or (StartIndex > 100000) or (PageSize < 1) or (PageSize > 50) then
+    raise EArgumentException.Create('Playlist page is outside its supported range.');
+  Result := BaseArguments(JavaScript) + ['--flat-playlist', '--lazy-playlist', '--yes-playlist',
+    '--playlist-items', IntToStr(StartIndex) + ':' + IntToStr(StartIndex + PageSize),
+    '--print', 'VLC_ENTRY:%(.{id,webpage_url,url,title,duration,playlist_index})j', '--', URL];
+end;
+
+constructor TPlatformWorker.Create;
+begin inherited Create(True); FreeOnTerminate := False; end;
+procedure TPlatformWorker.StartWorker;
+begin Start; FStarted := True; end;
+
+procedure PublishResult(const Request: TResolveRequest; const Media: TPlatformResolvedMedia;
+  const Catalog: TPlatformMediaCatalog; const Page: TPlatformPlaylistPage;
+  const CaptionPath, ErrorText: string; Success: Boolean; Thread: TThread);
+begin
+  // The queued closure owns a downloaded file until the current UI accepts it.
+  // Cancellation and RemoveQueuedEvents also release it without orphan files.
+  var CaptionOwner: ICaptionFileOwner;
+  if (Request.Kind = rkCaption) and (CaptionPath <> '') then
+    CaptionOwner := TCaptionFileOwner.Create(CaptionPath);
+  if Cancelled(Request.Generation) then Exit;
+  // A record copy retains all callback/array/string lifetimes through UI dispatch.
+  var Owner := Request; var ResolvedMedia := Media; var ResolvedCatalog := Catalog;
+  var ResolvedPage := Page; var ResolvedPath := CaptionPath;
+  var ResolvedError := ErrorText; var ResolvedSuccess := Success;
+  TThread.Queue(Thread,
     procedure
-    var
-      ExePath, CmdLine, OutText, Line, TitleOut, UrlOut, AgentOut, ErrOut, DlErr: string;
-      SA: TSecurityAttributes;
-      ReadPipe, WritePipe: THandle;
-      SI: TStartupInfoW;
-      PI: TProcessInformation;
-      Buf: array[0..4095] of AnsiChar;
-      BytesRead: DWORD;
-      RawOut: RawByteString;
-      Lines: TStringList;
-      Ok: Boolean;
-      I: Integer;
     begin
-      Ok := False;
-      TitleOut := '';
-      UrlOut := '';
-      ErrOut := '';
-
-      ExePath := EnsureYtDlpBinary(DlErr);
-      if ExePath = '' then
-      begin
-        if TryNativeHtmlExtract(AUrl, UrlOut, TitleOut) then
-          Ok := True
-        else
-          ErrOut := DlErr;
-        if Assigned(OnComplete) then
-        begin
-          var FUrl := UrlOut;
-          var FTitle := TitleOut;
-          var FAgent := AgentOut;
-          var FErr := ErrOut;
-          var FOk := Ok;
-          TThread.Queue(nil, TThreadProcedure(procedure begin OnComplete(FUrl, FTitle, FAgent, FErr, FOk); end));
-        end;
-        Exit;
-      end;
-
-      SA.nLength := SizeOf(SA);
-      SA.bInheritHandle := True;
-      SA.lpSecurityDescriptor := nil;
-      if not CreatePipe(ReadPipe, WritePipe, @SA, 0) then
-      begin
-        ErrOut := 'Failed to create pipe for yt-dlp';
-        if Assigned(OnComplete) then
-          TThread.Queue(nil, TThreadProcedure(procedure begin OnComplete('', '', '', ErrOut, False); end));
-        Exit;
-      end;
-
-      try
-        SetHandleInformation(ReadPipe, HANDLE_FLAG_INHERIT, 0);
-        ZeroMemory(@SI, SizeOf(SI));
-        SI.cb := SizeOf(SI);
-        SI.dwFlags := STARTF_USESTDHANDLES or STARTF_USESHOWWINDOW;
-        SI.wShowWindow := SW_HIDE;
-        SI.hStdOutput := WritePipe;
-        SI.hStdError := WritePipe;
-        ZeroMemory(@PI, SizeOf(PI));
-
-        var PortableNode := ComponentPath('tools\node\node.exe');
-        var QuickJS := BundledPath('tools\quickjs-ng\qjs.exe');
-        var RuntimeOption := '--no-js-runtimes --js-runtimes node ';
-        if not UseBackupRuntime and TFile.Exists(QuickJS) then
-          RuntimeOption := '--no-js-runtimes --js-runtimes "quickjs:' + QuickJS + '" '
-        else if TFile.Exists(PortableNode) then
-          RuntimeOption := '--no-js-runtimes --js-runtimes "node:' + PortableNode + '" ';
-        var Host := LowerCase(TURI.Create(AUrl).Host);
-        var IsYouTube := (Host = 'youtube.com') or Host.EndsWith('.youtube.com') or
-          (Host = 'youtu.be') or Host.EndsWith('.youtu.be');
-        var Format := 'best[protocol=https][ext=mp4]/best[ext=mp4]/best';
-        if IsYouTube then Format := 'best[protocol=https][ext=mp4]';
-        CmdLine := '"' + ExePath + '" -f "' + Format + '" --skip-download ' +
-          '--print "VLC_TITLE:%(title)s" --print "VLC_URL:%(url)s" --print "VLC_AGENT:%(http_headers.User-Agent)s" --ignore-config ' +
-          '--no-plugin-dirs ' + RuntimeOption + '--socket-timeout 8 --retries 1 --no-playlist -- "' +
-          AUrl + '"';
-        UniqueString(CmdLine);
-        if CreateProcessW(PWideChar(ExePath), PWideChar(CmdLine), nil, nil, True, CREATE_NO_WINDOW, nil, nil, SI, PI) then
-        begin
-          CloseHandle(WritePipe);
-          WritePipe := 0;
-          RawOut := '';
-          var Deadline := GetTickCount64 + 25000;
-          var ExitStatus: DWORD := DWORD(-1);
-          try
-            repeat
-              var Pending: DWORD := 0;
-              if not PeekNamedPipe(ReadPipe, nil, 0, nil, @Pending, nil) then Break;
-              if Pending > 0 then
-              begin
-                if not ReadFile(ReadPipe, Buf, SizeOf(Buf), BytesRead, nil) then Break;
-                var Chunk: RawByteString;
-                SetString(Chunk, Buf, BytesRead);
-                RawOut := RawOut + Chunk;
-                if Length(RawOut) > 1024 * 1024 then Break;
-              end
-              else if WaitForSingleObject(PI.hProcess, 25) = WAIT_OBJECT_0 then Break;
-            until GetTickCount64 >= Deadline;
-            if WaitForSingleObject(PI.hProcess, 0) <> WAIT_OBJECT_0 then
-            begin
-              TerminateProcess(PI.hProcess, 1);
-              WaitForSingleObject(PI.hProcess, 1000);
-              ErrOut := 'yt-dlp did not finish within the resolver limit';
-            end
-            else GetExitCodeProcess(PI.hProcess, ExitStatus);
-          finally
-            CloseHandle(PI.hProcess);
-            CloseHandle(PI.hThread);
-          end;
-
-          OutText := UTF8ToString(RawOut);
-          Lines := TStringList.Create;
-          try
-            Lines.Text := OutText;
-            for I := 0 to Lines.Count - 1 do
-            begin
-              Line := Trim(Lines[I]);
-              if Line = '' then Continue;
-              if Line.StartsWith('VLC_URL:') and (UrlOut = '') then
-              begin
-                var Candidate := Copy(Line, Length('VLC_URL:') + 1, MaxInt);
-                if Candidate.StartsWith('https://') or Candidate.StartsWith('http://') then
-                  UrlOut := Candidate;
-              end
-              else if Line.StartsWith('VLC_AGENT:') and (Line <> 'VLC_AGENT:NA') then
-                AgentOut := Copy(Line, Length('VLC_AGENT:') + 1, MaxInt)
-              else if Line.StartsWith('VLC_TITLE:') and (TitleOut = '') then
-                TitleOut := Copy(Line, Length('VLC_TITLE:') + 1, MaxInt);
-            end;
-          finally
-            Lines.Free;
-          end;
-
-          Ok := (ExitStatus = 0) and (UrlOut <> '');
-          if not Ok and IsYouTube and not UseBackupRuntime and
-             TFile.Exists(QuickJS) and TFile.Exists(PortableNode) then
+      if Cancelled(Owner.Generation) then Exit;
+      case Owner.Kind of
+        rkInspect: if Assigned(Owner.CatalogComplete) then
+          Owner.CatalogComplete(ResolvedCatalog, ResolvedError, ResolvedSuccess);
+        rkPlaylist: if Assigned(Owner.PlaylistComplete) then
+          Owner.PlaylistComplete(ResolvedPage, ResolvedError, ResolvedSuccess);
+        rkCaption: if Assigned(Owner.CaptionComplete) then
           begin
-            ResolveAsync(AUrl, OnComplete, True);
-            Exit;
+            Owner.CaptionComplete(ResolvedPath, ResolvedError, ResolvedSuccess);
+            if ResolvedSuccess and (CaptionOwner <> nil) then CaptionOwner.Transfer;
           end;
-          if not Ok then
-          begin
-            UrlOut := '';
-            if ErrOut = '' then
-              if IsYouTube then
-              begin
-                if not TFile.Exists(PortableNode) and ContainsText(OutText, 'JavaScript runtime') then
-                  ErrOut := 'This YouTube video needs Node.js. Download it from Settings > Playback Components and try again.'
-                else ErrOut := 'Could not prepare YouTube video for playback';
-              end
-              else ErrOut := 'yt-dlp could not resolve stream URL';
-          end;
-        end
-        else
-        begin
-          var LaunchError := GetLastError;
-          ErrOut := Translate('Failed to launch yt-dlp.exe') + ' ' + LocalizeWindowsError(LaunchError);
-        end;
-      finally
-        if WritePipe <> 0 then CloseHandle(WritePipe);
-        CloseHandle(ReadPipe);
+        rkPlayback:
+          if Assigned(Owner.MediaComplete) then Owner.MediaComplete(ResolvedMedia, ResolvedError, ResolvedSuccess)
+          else if Assigned(Owner.Complete) then
+            Owner.Complete(ResolvedMedia.URL, ResolvedMedia.Title, ResolvedMedia.UserAgent,
+              ResolvedError, ResolvedSuccess);
       end;
-
-      if Assigned(OnComplete) then
-      begin
-        var FUrl := UrlOut;
-        var FTitle := TitleOut;
-        var FAgent := AgentOut;
-        var FErr := ErrOut;
-        var FOk := Ok;
-        TThread.Queue(nil, TThreadProcedure(procedure begin OnComplete(FUrl, FTitle, FAgent, FErr, FOk); end));
-      end;
-    end).Start;
+    end);
 end;
 
+constructor TCaptionStream.Create(const Cancel: TFunc<Boolean>);
+begin inherited Create; FCancel := Cancel; FDeadline := GetTickCount64 + 20000; end;
+procedure TCaptionStream.Check;
+begin
+  if Assigned(FCancel) and FCancel() then raise EAbort.Create('Caption request cancelled.');
+  if GetTickCount64 >= FDeadline then raise Exception.Create('Caption request timed out.');
+end;
+function TCaptionStream.Write(const Buffer; Count: LongInt): LongInt;
+begin
+  Check;
+  if (Count < 0) or (Size > 2 * 1024 * 1024 - Count) then
+    raise EStreamError.Create('Caption response is too large.');
+  Result := inherited Write(Buffer, Count);
+end;
+
+procedure TCaptionStream.SetSize(const NewSize: Int64);
+begin
+  Check;
+  if (NewSize < 0) or (NewSize > 2 * 1024 * 1024) then
+    raise EStreamError.Create('Caption response is too large.');
+  inherited SetSize(NewSize);
+end;
+
+function FetchCaption(const Request: TResolveRequest; const Cancel: TFunc<Boolean>;
+  out Path, ErrorText: string): Boolean;
+var HTTP: THTTPClient; Buffer: TCaptionStream; Receiver: THTTPReceiveAdapter; Temporary: string;
+begin
+  Result := False; Path := ''; Temporary := ''; ErrorText := '';
+  if not Request.Caption.URL.StartsWith('https://', True) or
+    not ValidPlatformHTTPURL(Request.Caption.URL) or
+    not MatchText(Request.Caption.Extension, ['vtt', 'srt']) or
+    not SafePlatformHeader(Request.Caption.UserAgent) or not SafePlatformHeader(Request.Caption.Referrer) then
+  begin ErrorText := 'Invalid caption reference.'; Exit; end;
+  HTTP := THTTPClient.Create; Buffer := nil; Receiver := nil;
+  try
+    try
+      Buffer := TCaptionStream.Create(Cancel);
+      HTTP.SecureProtocols := [THTTPSecureProtocol.TLS12];
+      HTTP.ConnectionTimeout := 3000; HTTP.ResponseTimeout := 5000;
+      HTTP.HandleRedirects := False;
+      if Request.Caption.UserAgent <> '' then HTTP.UserAgent := Request.Caption.UserAgent;
+      if Request.Caption.Referrer <> '' then HTTP.CustomHeaders['Referer'] := Request.Caption.Referrer;
+      Receiver := THTTPReceiveAdapter.Create(
+        procedure(const Sender: TObject; ContentLength, ReadCount: Int64; var Abort: Boolean)
+        begin
+          try Buffer.Check; except Abort := True; end;
+          Abort := Abort or (ReadCount > 2 * 1024 * 1024) or (ContentLength > 2 * 1024 * 1024);
+        end);
+      HTTP.OnReceiveData := Receiver.Receive;
+      var Response := HTTP.Get(Request.Caption.URL, Buffer);
+      Buffer.Check;
+      if Response.StatusCode <> 200 then raise Exception.Create('Caption provider returned an HTTP error.');
+      if Buffer.Size < 5 then raise Exception.Create('Caption provider returned an empty file.');
+      var Bytes: TBytes; SetLength(Bytes, Integer(Buffer.Size));
+      Move(Buffer.Memory^, Bytes[0], Length(Bytes));
+      var Text := DecodeSubtitleText(Bytes);
+      // HTML/JSON errors must never become a subtitle track. Both formats use
+      // textual timestamps; WebVTT additionally has its mandatory signature.
+      if not Text.Contains('-->') or
+        ((Request.Caption.Extension = 'vtt') and not Text.TrimLeft.StartsWith('WEBVTT')) or
+        Text.TrimLeft.StartsWith('<') or Text.Contains(#0) then
+        raise Exception.Create('The caption response is not a supported subtitle document.');
+      var Cues: TArray<TSubtitleCue>;
+      if Request.Caption.Extension = 'vtt' then Cues := ParseWebVTTCues(Text)
+      else Cues := ParseSRTCues(Text);
+      if Length(Cues) = 0 then raise Exception.Create('The caption response contains no valid timed cues.');
+      Text := SRTCuesText(Cues);
+      var Folder := PlayerCachePath('platform-captions');
+      TDirectory.CreateDirectory(Folder);
+      var Key := THashSHA2.GetHashString(Request.ExpectedStableID + #0 + Request.Caption.Language + #0 + Request.Caption.URL);
+      // A unique consumer file cannot overwrite a subtitle still used by a
+      // different player window/process. The accepted caller owns its cleanup.
+      Path := TPath.Combine(Folder, Key + '.' + TGUID.NewGuid.ToString + '.srt');
+      Temporary := Path + '.' + TGUID.NewGuid.ToString + '.tmp';
+      Bytes := TEncoding.UTF8.GetBytes(Text);
+      Buffer.Clear;
+      if Length(Bytes) > 0 then Buffer.WriteBuffer(Bytes[0], Length(Bytes));
+      Buffer.SaveToFile(Temporary); Buffer.Check;
+      if not MoveFileEx(PChar(Temporary), PChar(Path), MOVEFILE_REPLACE_EXISTING or MOVEFILE_WRITE_THROUGH) then RaiseLastOSError;
+      Temporary := ''; Result := True;
+      // Work is bounded: inspect at most 128 existing entries, keep seven days.
+      var Search: TSearchRec; var Count := 0;
+      if FindFirst(TPath.Combine(Folder, '*'), faAnyFile, Search) = 0 then
+      try
+        repeat
+          Inc(Count);
+          if (Search.Attr and faDirectory = 0) and (Search.TimeStamp < Now - 7) and
+            (Search.Name <> ExtractFileName(Path)) then
+            System.SysUtils.DeleteFile(TPath.Combine(Folder, Search.Name));
+        until (Count >= 128) or (FindNext(Search) <> 0);
+      finally System.SysUtils.FindClose(Search); end;
+    except on E: Exception do
+      begin
+        Result := False; ErrorText := E.Message;
+        if Path <> '' then System.SysUtils.DeleteFile(Path);
+        Path := '';
+      end;
+    end;
+  finally
+    HTTP.OnReceiveData := nil; HTTP.Free; Receiver.Free; Buffer.Free;
+    if Temporary <> '' then System.SysUtils.DeleteFile(Temporary);
+  end;
+end;
+
+procedure ResolveOne(const Request: TResolveRequest; Thread: TThread);
+var Exe, JavaScript, Output, ErrorText, CaptionPath: string;
+  Media: TPlatformResolvedMedia; Catalog: TPlatformMediaCatalog; Page: TPlatformPlaylistPage;
+  ExitCode: Cardinal; Good: Boolean; Cancel: TFunc<Boolean>; Arguments: TArray<string>;
+  Video, Audio: TPlatformStream;
+begin
+  Good := False; Media := Default(TPlatformResolvedMedia); Catalog := Default(TPlatformMediaCatalog);
+  Page := Default(TPlatformPlaylistPage); CaptionPath := '';
+  Cancel := function: Boolean begin Result := Cancelled(Request.Generation); end;
+  try
+    if Request.Kind = rkCaption then Good := FetchCaption(Request, Cancel, CaptionPath, ErrorText)
+    else if EnsurePlatformRuntime(Cancel, nil, Exe, JavaScript, ErrorText) then
+    begin
+      if Request.Kind = rkPlaylist then Arguments := BuildPlatformPlaylistArguments(JavaScript, Request.URL, Request.StartIndex, Request.PageSize)
+      else Arguments := BuildPlatformCatalogArguments(JavaScript, Request.URL, Request.Policy);
+      Good := RunPlatformProcess(Exe, Arguments, TPath.GetDirectoryName(Exe), 60000,
+        Cancel, Output, ErrorText, ExitCode);
+      if Good then
+      begin
+        if Request.Kind = rkPlaylist then
+          Good := ParsePlatformPlaylist(Output, Request.URL, Request.StartIndex, Request.PageSize, Page, ErrorText)
+        else
+        begin
+          Good := ParsePlatformCatalog(Output, Request.URL, Catalog, ErrorText);
+          if Good and (Request.ExpectedStableID <> '') and (Catalog.StableID <> Request.ExpectedStableID) then
+          begin Good := False; ErrorText := 'The platform changed the requested content identity.'; end;
+          if Good and (Request.Kind = rkPlayback) then
+          begin
+            Good := SelectPlatformStreams(Catalog, Request.Policy, Video, Audio, ErrorText);
+            if Good then
+            begin
+              Media.URL := Video.URL; Media.Title := Catalog.Title;
+              Media.UserAgent := Video.UserAgent; Media.Referrer := Video.Referrer;
+              Media.Protocol := Video.Protocol; Media.Extension := Video.Extension;
+              Media.AudioURL := Audio.URL; Media.AudioUserAgent := Audio.UserAgent;
+              Media.AudioReferrer := Audio.Referrer; Media.AudioProtocol := Audio.Protocol;
+              Media.AudioExtension := Audio.Extension; Media.FormatID := Video.FormatID;
+              Media.OriginalURL := Request.URL; Media.StableID := Catalog.StableID;
+              Media.Height := Video.Height; Media.FPS := Video.FPS; Media.DurationMS := Catalog.DurationMS;
+              Media.IsLive := Catalog.IsLive; Media.IsSeekable := not Catalog.IsLive and (Catalog.DurationMS > 0);
+              Media.AudioOnly := not Video.HasVideo;
+              Media.Formats := Catalog.Formats; Media.Chapters := Catalog.Chapters; Media.Captions := Catalog.Captions;
+              Media.Previews := Catalog.Previews;
+              Media.ExpiresUTC := PlatformURLExpiry(Video.URL);
+              var AudioExpiry := PlatformURLExpiry(Audio.URL);
+              if (AudioExpiry > 0) and ((Media.ExpiresUTC = 0) or (AudioExpiry < Media.ExpiresUTC)) then
+                Media.ExpiresUTC := AudioExpiry;
+            end;
+          end;
+        end;
+      end;
+    end;
+  except on E: Exception do begin Good := False; ErrorText := E.Message; end; end;
+  if not Good then Media := Default(TPlatformResolvedMedia);
+  PublishResult(Request, Media, Catalog, Page, CaptionPath, ErrorText, Good, Thread);
+end;
+
+procedure TPlatformWorker.Execute;
+var Request: TResolveRequest;
+begin
+  repeat
+    Wake.WaitFor(INFINITE);
+    repeat
+      Request := Default(TResolveRequest);
+      Lock.Acquire;
+      try
+        if Stopping then Exit;
+        Request := Pending; Pending := Default(TResolveRequest);
+      finally Lock.Release; end;
+      if Request.URL = '' then Break;
+      ResolveOne(Request, Self);
+      Request := Default(TResolveRequest);
+    until False;
+  until False;
+end;
+
+procedure QueuePlatformRequest(const Input: TResolveRequest);
+var Request: TResolveRequest; Failure: string; Current: TPlatformWorker;
+begin
+  Failure := ''; Current := nil; Request := Input;
+  Lock.Acquire;
+  try
+    Inc(Generation); Pending := Default(TResolveRequest);
+    if Stopping then Exit;
+    Request.Generation := Generation;
+    if PlatformSupportedSiteURL(Request.URL) then
+    begin
+      var Host := LowerCase(TURI.Create(Request.URL).Host);
+      if (Host = 'soundcloud.com') or Host.EndsWith('.soundcloud.com') then Request.Policy.AudioOnly := True;
+    end;
+    if not TYtDlpResolver.IsSupportedSiteUrl(Request.URL) then Failure := 'Unsupported platform URL'
+    else if (Request.Kind = rkPlaylist) and ((Request.StartIndex < 1) or (Request.StartIndex > 100000) or
+      (Request.PageSize < 1) or (Request.PageSize > 50)) then Failure := 'Invalid playlist page.'
+    else if (Request.Kind = rkCaption) and (Request.ExpectedStableID = '') then Failure := 'No caption content identity.'
+    else
+    begin
+      try
+        if Worker = nil then
+        begin
+          Worker := TPlatformWorker.Create;
+          try Worker.StartWorker;
+          except FreeAndNil(Worker); raise; end;
+        end;
+        Pending := Request; Wake.SetEvent;
+      except on E: Exception do Failure := E.Message; end;
+    end;
+    Current := Worker;
+  finally Lock.Release; end;
+  if Failure <> '' then PublishResult(Request, Default(TPlatformResolvedMedia), Default(TPlatformMediaCatalog),
+    Default(TPlatformPlaylistPage), '', Failure, False, Current);
+end;
+
+class procedure TYtDlpResolver.ResolveAsync(const AUrl: string; OnComplete: TYtDlpComplete; UseBackupRuntime: Boolean);
+var Request: TResolveRequest;
+begin
+  Request := Default(TResolveRequest); Request.URL := AUrl; Request.Complete := OnComplete;
+  Request.Policy := DefaultPlatformPlaybackPolicy;
+  // Old callback has one URL only: keep its contract combined, no silent loss of audio.
+  Request.Policy.AllowSeparate := False;
+  QueuePlatformRequest(Request);
+end;
+
+class procedure TYtDlpResolver.ResolvePlaybackAsync(const AUrl: string; OnComplete: TPlatformPlaybackComplete);
+begin ResolvePlaybackAsync(AUrl, DefaultPlatformPlaybackPolicy, OnComplete); end;
+class procedure TYtDlpResolver.ResolvePlaybackAsync(const AUrl: string; const Policy: TPlatformPlaybackPolicy;
+  OnComplete: TPlatformPlaybackComplete);
+var Request: TResolveRequest;
+begin
+  Request := Default(TResolveRequest); Request.URL := AUrl; Request.Policy := Policy;
+  Request.MediaComplete := OnComplete; QueuePlatformRequest(Request);
+end;
+class procedure TYtDlpResolver.InspectAsync(const AUrl: string; const Policy: TPlatformPlaybackPolicy;
+  OnComplete: TPlatformCatalogComplete);
+var Request: TResolveRequest;
+begin
+  Request := Default(TResolveRequest); Request.Kind := rkInspect; Request.URL := AUrl;
+  Request.Policy := Policy; Request.CatalogComplete := OnComplete; QueuePlatformRequest(Request);
+end;
+class procedure TYtDlpResolver.PlaylistPageAsync(const AUrl: string; StartIndex, PageSize: Integer;
+  OnComplete: TPlatformPlaylistComplete);
+var Request: TResolveRequest;
+begin
+  Request := Default(TResolveRequest); Request.Kind := rkPlaylist; Request.URL := AUrl;
+  Request.StartIndex := StartIndex; Request.PageSize := PageSize;
+  Request.PlaylistComplete := OnComplete; QueuePlatformRequest(Request);
+end;
+class procedure TYtDlpResolver.RefreshPlaybackAsync(const Previous: TPlatformResolvedMedia;
+  const Policy: TPlatformPlaybackPolicy; OnComplete: TPlatformPlaybackComplete);
+var Request: TResolveRequest;
+begin
+  Request := Default(TResolveRequest); Request.URL := Previous.OriginalURL;
+  Request.ExpectedStableID := Previous.StableID; Request.Policy := Policy;
+  Request.MediaComplete := OnComplete;
+  if Request.ExpectedStableID = '' then Request.URL := ''; // refuse identity-free renewal
+  QueuePlatformRequest(Request);
+end;
+class procedure TYtDlpResolver.DownloadCaptionAsync(const Media: TPlatformResolvedMedia; CaptionIndex: Integer;
+  OnComplete: TPlatformCaptionComplete);
+var Request: TResolveRequest;
+begin
+  Request := Default(TResolveRequest); Request.Kind := rkCaption; Request.URL := Media.OriginalURL;
+  Request.ExpectedStableID := Media.StableID; Request.CaptionComplete := OnComplete;
+  if (CaptionIndex >= 0) and (CaptionIndex < Length(Media.Captions)) then Request.Caption := Media.Captions[CaptionIndex]
+  else Request.URL := '';
+  QueuePlatformRequest(Request);
+end;
+class procedure TYtDlpResolver.CancelPending;
+begin
+  Lock.Acquire;
+  try Inc(Generation); Pending := Default(TResolveRequest); Wake.SetEvent;
+  finally Lock.Release; end;
+end;
+class function TYtDlpResolver.Shutdown(TimeoutMS: Cardinal): Boolean;
+var Current: TPlatformWorker;
+begin
+  Lock.Acquire;
+  try
+    Stopping := True; Inc(Generation); Pending := Default(TResolveRequest);
+    Current := Worker; Wake.SetEvent;
+  finally Lock.Release; end;
+  Result := (Current = nil) or not Current.FStarted;
+  if not Result then Result := WaitForSingleObject(Current.Handle, TimeoutMS) = WAIT_OBJECT_0;
+  if Result and (Current <> nil) then TThread.RemoveQueuedEvents(Current);
+end;
+
+initialization
+  Lock := TCriticalSection.Create;
+  Wake := TEvent.Create(nil, False, False, '');
+finalization
+  TYtDlpResolver.Shutdown(INFINITE);
+  Worker.Free; Wake.Free; Lock.Free;
 end.

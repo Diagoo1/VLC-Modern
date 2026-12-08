@@ -2,23 +2,30 @@ unit RuntimeComponents;
 
 interface
 
-uses Vcl.Forms;
+uses Vcl.Forms, System.SysUtils;
 
 function PlaybackPluginsInstalled: Boolean;
 function PlaybackPluginsPath: string;
 procedure ApplyPendingComponents;
+// UI-thread registration: all legacy entry points open the approved manager.
+procedure SetRuntimeComponentsManager(const Handler:TProc);
 procedure ShowRuntimeComponents(Owner: TForm);
 
 implementation
 
-uses System.Classes, System.SysUtils, System.IOUtils, System.Zip, System.JSON,
-  System.Hash, System.RegularExpressions, System.Net.HttpClient, Winapi.Windows,
-  Vcl.Controls, Vcl.StdCtrls, Vcl.ComCtrls, CurvedControls, PlayerDialogs, PlayerLanguage, LibVLC, PlayerPaths;
+uses System.Classes, System.Math, System.Types, System.IOUtils, System.Zip, System.JSON,
+  System.Hash, System.RegularExpressions, System.Net.HttpClient, Winapi.Windows, Winapi.GDIPAPI, Winapi.GDIPOBJ,
+  Vcl.Controls, Vcl.Graphics, Vcl.StdCtrls, Vcl.ComCtrls, Vcl.FileCtrl, CurvedControls, PlayerDialogs, PlayerLanguage, LibVLC, PlayerPaths, PlatformMediaRuntime, PlaybackRuntimeCatalog, MediaToolRuntime;
+
+var RuntimeComponentsManager:TProc;
 
 const
   ReleaseAPI = 'https://api.github.com/repos/Diagoo1/VLC-Modern/releases/tags/components-v1';
   DownloadBase = 'https://github.com/Diagoo1/VLC-Modern/releases/download/components-v1/';
-  PluginsAsset = 'VLC-Modern-LibVLC3-971959D4-x86-Plugins.zip';
+  // Bundled LibVLC 3.0.24 (official libvlc.dll; libvlccore + libvpx rebuilt, see docs/ai/LIBVLC_UPSTREAM.md).
+  // A plugin package is accepted only for this exact libvlc.dll; update both lines together.
+  BundledLibVLCDigest = '0EAC5CCD4C57A52318D4872D54921A226BB1EC2663EDBFE20A0FB4C930BD9444';
+  PluginsAsset = 'VLC-Modern-LibVLC3-0EAC5CCD-x86-Plugins.zip';
   EncoderAsset = 'VLC-Modern-FFmpeg-Windows-x64.zip';
 
 function AppPath(const Name: string): string;
@@ -35,7 +42,7 @@ end;
 
 function HasFullPlaybackPlugins: Boolean;
 begin
-  var Folder := ComponentPath('plugins');
+  var Folder := PlaybackPluginsPath;
   Result := HasPlaybackPlugins(Folder) and
     not TFile.Exists(TPath.Combine(Folder, '.lite-baseline'));
 end;
@@ -46,7 +53,13 @@ end;
 
 function PlaybackPluginsPath: string;
 begin
+  var Loaded:=LoadedPlaybackRuntimePath;
+  if Loaded<>'' then Exit(TPath.Combine(Loaded,'plugins'));
+{$IFDEF WIN64}
+  Result:=BundledPath('plugins');
+{$ELSE}
   Result := ComponentPath('plugins');
+{$ENDIF}
   if not HasPlaybackPlugins(Result) then
     Result := BundledPath('plugins-basic');
 end;
@@ -54,6 +67,12 @@ end;
 procedure ApplyPendingComponents;
 var Current, Pending, Backup: string;
 begin
+{$IFDEF WIN64}
+  // Legacy pending plugin archives are pinned x86. Win64 imports a complete
+  // separately verified DLL pair and plugins through PlaybackRuntimeCatalog.
+  Exit;
+{$ENDIF}
+  if LoadedPlaybackRuntimePath<>'' then Exit;
   Current := AppPath('plugins');
   Pending := AppPath('plugins.pending');
   Backup := AppPath('maintenance\plugins-rollback');
@@ -130,10 +149,14 @@ var Name, Digest, Stamp, Archive, Stage, Target, Entry, Path: string;
 begin
   if Plugins then
   begin
+{$IFDEF WIN64}
+    raise Exception.Create('Import a complete verified x64 LibVLC 3 runtime. The legacy plugin download is x86 only.');
+{$ENDIF}
+    if LoadedPlaybackRuntimePath<>'' then raise Exception.Create('The imported runtime owns its matching plugins. Import a complete replacement runtime instead.');
     Name := PluginsAsset;
     Target := AppPath('plugins.pending');
     if not SameText(THashSHA2.GetHashStringFromFile(BundledPath('libvlc.dll')),
-      '971959D423C31A9FC414F5E8040DACE63254A39E894B544E9F4D551D5321705B') then
+      BundledLibVLCDigest) then
       raise Exception.Create('The plugin package is for a different LibVLC build.');
   end
   else
@@ -242,99 +265,243 @@ begin
 end;
 
 function InstallJavaScriptRuntime(Client: THTTPClient; const Progress: TComponentProgress): string;
-const
-  NodeVersion = '24.22.3';
-  Root = 'node-v' + NodeVersion + '-win-x64';
-  Digest = 'e612af99f626ab415ea225af6bce5c971feb448cb5cae250bb1c3fa50c5f7d9f';
-var Stage, Archive, Target: string; Output: TFileStream; Zip: TZipFile;
-    Response: IHTTPResponse; Meter: TDownloadMeter;
+var ResolverPath, JavaScriptPath, ErrorText: string;
 begin
-  Target := AppPath('tools\node');
-  if TFile.Exists(TPath.Combine(Target, 'node.exe')) then Exit(Translate('Already installed'));
-  Stage := AppPath('.node-' + TGUID.NewGuid.ToString);
-  TDirectory.CreateDirectory(Stage);
-  try
-    Archive := TPath.Combine(Stage, 'node.zip');
-    Output := TFileStream.Create(Archive, fmCreate);
-    try
-      Meter := TDownloadMeter.Create;
-      try
-        Meter.Progress := Progress;
-        Client.OnReceiveData := Meter.Receive;
-        try
-          Response := Client.Get('https://nodejs.org/dist/v' + NodeVersion + '/' + Root + '.zip', Output);
-          if Response.StatusCode <> 200 then
-            raise Exception.Create('Could not download Node.js.');
-        finally Client.OnReceiveData := nil; end;
-      finally Meter.Free; end;
-    finally Output.Free; end;
-    if not SameText(THashSHA2.GetHashStringFromFile(Archive), Digest) then
-      raise Exception.Create('The Node.js download did not match the expected checksum.');
-    Zip := TZipFile.Create;
-    try
-      Zip.Open(Archive, zmRead);
-      Zip.Extract(Root + '/node.exe', Stage, True);
-      Zip.Extract(Root + '/LICENSE', Stage, True);
-    finally Zip.Free; end;
-    TDirectory.CreateDirectory(TPath.GetDirectoryName(Target));
-    TDirectory.Move(TPath.Combine(Stage, Root), Target);
-    Result := Translate('Installed');
-  finally TDirectory.Delete(Stage, True); end;
+  // Both the resolver and its small JavaScript engine follow the same pinned
+  // OS/CPU policy as playback. In particular, Node 24 is never installed on Win7.
+  if not EnsurePlatformRuntime(nil,
+    procedure(const MessageText: string; Percent: Integer)
+    begin if Assigned(Progress) then Progress(MessageText, Percent); end,
+    ResolverPath, JavaScriptPath, ErrorText) then
+    raise Exception.Create(ErrorText);
+  Result := Translate('Installed');
 end;
 
+function YouTubeComponentsSupported: Boolean;
+var Resolver, JavaScript: TPlatformRuntimeAsset; ErrorText: string;
+begin Result := SelectedPlatformAssets(Resolver, JavaScript, ErrorText); end;
+
 type
+  TComponentIconKind = (cikPlayback, cikEncoder, cikJavaScript);
+
+  TComponentIcon = class(TGraphicControl)
+  public
+    Kind: TComponentIconKind;
+  protected
+    procedure Paint; override;
+  end;
+
+  TComponentSwitch = class(TPlayerCheckBox)
+  protected
+    procedure Paint; override;
+  end;
+
+  TComponentTags = class(TGraphicControl)
+  private
+    FTags: TArray<string>;
+    FInstalled: Boolean;
+  protected
+    procedure Paint; override;
+  public
+    procedure UpdateTags(const Version, Detail: string; Installed: Boolean);
+  end;
+
   TComponentsDialog = class(TForm)
   private
     Plugins, Encoder, JavaScript: TPlayerCheckBox;
-    Status, PluginInfo, EncoderInfo, JavaScriptInfo: TLabel;
+    Status: TLabel;
+    PluginInfo, EncoderInfo, JavaScriptInfo: TComponentTags;
     ProgressBar: TPlayerProgress;
-    SyncButton, CloseButton: TPlayerTextButton;
+    SyncButton, CloseButton, RepairButton, RollbackButton: TPlayerTextButton;
     Busy: Boolean;
     procedure RefreshVersions;
     procedure PostProgress(const Component, Message: string; Percent: Integer);
     procedure Sync(Sender: TObject);
+    procedure MaintainYouTube(Sender: TObject);
     procedure CanCloseDialog(Sender: TObject; var CanClose: Boolean);
   public
     constructor Create(AOwner: TComponent); override;
   end;
 
-constructor TComponentsDialog.Create(AOwner: TComponent);
-  function AddLabel(const Text: string; X, Y: Integer; Host: TWinControl = nil): TLabel;
+procedure TComponentTags.UpdateTags(const Version, Detail: string; Installed: Boolean);
+begin
+  FInstalled := Installed;
+  var State := Translate('Not installed');
+  if Installed then State := Translate('Installed');
+  FTags := [Version, State, Detail];
+  Invalidate;
+end;
+
+procedure TComponentTags.Paint;
+begin
+  Canvas.Font.Name := PlayerUIFont;
+  Canvas.Font.Size := 8;
+  var RTL := PlayerIsArabic;
+  var CursorX := 0;
+  if RTL then CursorX := Width;
+  var Padding := MulDiv(8, CurrentPPI, 96);
+  var Gap := MulDiv(6, CurrentPPI, 96);
+  var Flags: Cardinal := DT_CENTER or DT_VCENTER or DT_SINGLELINE or DT_END_ELLIPSIS or DT_NOPREFIX;
+  if RTL then Flags := Flags or DT_RTLREADING;
+  for var I := 0 to High(FTags) do
   begin
-    if Host = nil then Host := Self;
+    var Value := FTags[I];
+    if Value = '' then Continue;
+    var W := Canvas.TextWidth(Value) + Padding * 2;
+    if RTL then W := Min(W, CursorX)
+    else W := Min(W, Width - CursorX);
+    if W <= Padding * 2 then Break;
+    var X := CursorX;
+    if RTL then Dec(X, W);
+    var R := Rect(X, 1, X + W, Height - 1);
+    Canvas.Brush.Color := DP_COLOR_SURFACE;
+    Canvas.Font.Color := DP_COLOR_TEXT;
+    if I = 1 then
+    begin
+      if FInstalled then
+      begin
+        Canvas.Brush.Color := RGB(23, 55, 42);
+        Canvas.Font.Color := RGB(159, 229, 178);
+        if PlayerLightTheme then
+        begin
+          Canvas.Brush.Color := RGB(225, 246, 232);
+          Canvas.Font.Color := RGB(20, 99, 53);
+        end;
+      end
+      else
+      begin
+        Canvas.Brush.Color := RGB(66, 36, 41);
+        Canvas.Font.Color := RGB(255, 183, 188);
+        if PlayerLightTheme then
+        begin
+          Canvas.Brush.Color := RGB(255, 231, 233);
+          Canvas.Font.Color := RGB(151, 38, 50);
+        end;
+      end;
+    end;
+    Canvas.Pen.Color := Canvas.Brush.Color;
+    Canvas.RoundRect(R.Left, R.Top, R.Right, R.Bottom, Padding, Padding);
+    InflateRect(R, -Padding div 2, 0);
+    SetBkMode(Canvas.Handle, TRANSPARENT);
+    DrawText(Canvas.Handle, PChar(Value), Length(Value), R, Flags);
+    if RTL then Dec(CursorX, W + Gap)
+    else Inc(CursorX, W + Gap);
+  end;
+end;
+
+procedure TComponentIcon.Paint;
+const
+  Glyphs: array[TComponentIconKind] of Char = (#$E768, #$E714, #$E943);
+begin
+  var R := ClientRect;
+  Canvas.Pen.Color := DP_COLOR_BORDER;
+  Canvas.Brush.Color := DP_COLOR_SURFACE;
+  Canvas.RoundRect(0, 0, R.Right, R.Bottom, 12, 12);
+  Canvas.Font.Name := 'Segoe MDL2 Assets';
+  Canvas.Font.Size := 15;
+  Canvas.Font.Color := DP_COLOR_ACCENT;
+  SetBkMode(Canvas.Handle, TRANSPARENT);
+  var Glyph := Glyphs[Kind];
+  DrawText(Canvas.Handle, @Glyph, 1, R, DT_CENTER or DT_VCENTER or DT_SINGLELINE);
+end;
+
+procedure TComponentSwitch.Paint;
+begin
+  Canvas.Brush.Color := TModernCardPanel(Parent).CardColor;
+  Canvas.FillRect(ClientRect);
+  var G := TGPGraphics.Create(Canvas.Handle);
+  var Track := TGPGraphicsPath.Create;
+  var TrackColor := DP_COLOR_SURFACE;
+  var BorderColor := DP_COLOR_SCROLL;
+  var ThumbColor := DP_COLOR_MUTED;
+  if Checked and Enabled then
+  begin
+    TrackColor := DP_COLOR_ACCENT;
+    BorderColor := DP_COLOR_ACCENT;
+    ThumbColor := DP_COLOR_BG;
+  end
+  else if Enabled then ThumbColor := DP_COLOR_TEXT;
+  if Focused and not (Checked and Enabled) then BorderColor := $00808080;
+  var Brush := TGPSolidBrush.Create(MakeGDIColor(TrackColor));
+  var Pen := TGPPen.Create(MakeGDIColor(BorderColor), 1.2);
+  try
+    G.SetSmoothingMode(SmoothingModeAntiAlias);
+    G.ScaleTransform(Width / 48, Height / 26);
+    Track.AddArc(1, 1, 24, 24, 90, 180);
+    Track.AddArc(23, 1, 24, 24, 270, 180);
+    Track.CloseFigure;
+    G.FillPath(Brush, Track);
+    G.DrawPath(Pen, Track);
+    Brush.SetColor(MakeGDIColor(ThumbColor));
+    var ThumbX := 5;
+    if Checked xor (BiDiMode <> bdLeftToRight) then ThumbX := 27;
+    G.FillEllipse(Brush, ThumbX, 5, 16, 16);
+  finally
+    Pen.Free;
+    Brush.Free;
+    Track.Free;
+    G.Free;
+  end;
+end;
+
+constructor TComponentsDialog.Create(AOwner: TComponent);
+  function AddLabel(const Text: string; X, Y, W, H: Integer; Host: TWinControl): TLabel;
+  begin
     Result := TLabel.Create(Self);
     Result.Parent := Host;
-    if PlayerIsArabic then
-    begin
-      Result.AutoSize := False;
-      Result.Alignment := taRightJustify;
-      Result.SetBounds(X, Y, Host.ClientWidth - X - 24, 22);
-    end
-    else Result.SetBounds(X, Y, Host.ClientWidth - X - 24, 22);
+    Result.AutoSize := False;
+    Result.WordWrap := True;
+    Result.SetBounds(X, Y, W, H);
     Result.Caption := Text;
+    if PlayerIsArabic then Result.Alignment := taRightJustify;
   end;
+
   function AddChoice(const Text, Description: string; Y: Integer;
-    Checked: Boolean; out VersionLabel: TLabel): TPlayerCheckBox;
+    Checked: Boolean; Kind: TComponentIconKind; out VersionLabel: TComponentTags): TPlayerCheckBox;
   begin
     var Card := TModernCardPanel.Create(Self);
     Card.Parent := Self;
-    Card.SetBounds(24, Y - 6, 600, 79);
-    Card.CardColor := DP_COLOR_SURFACE;
+    Card.SetBounds(24, Y, 632, 106);
+    Card.CardColor := DP_COLOR_ELEVATED;
     Card.BorderColor := DP_COLOR_BORDER;
-    Card.CornerRadius := 10;
-    Result := TPlayerCheckBox.Create(Self);
+    Card.CornerRadius := 14;
+    var Icon := TComponentIcon.Create(Self);
+    Icon.Parent := Card;
+    Icon.Kind := Kind;
+    Icon.SetBounds(16, 31, 44, 44);
+    var Title := AddLabel(Text, 74, 10, 482, 24, Card);
+    Title.Font.Style := [fsBold];
+    Result := TComponentSwitch.Create(Self);
     Result.Parent := Card;
-    Result.SetBounds(12, 6, 576, 25);
+    Result.SetBounds(568, 40, 48, 26);
     Result.Caption := Text;
+    Result.Hint := Text;
+    Result.ShowHint := True;
     Result.Checked := Checked;
-    AddLabel(Description, 24, 32, Card);
-    VersionLabel := AddLabel('', 24, 53, Card);
+    Title.FocusControl := Result;
+    AddLabel(Description, 74, 35, 482, 42, Card);
+    VersionLabel := TComponentTags.Create(Self);
+    VersionLabel.Parent := Card;
+    VersionLabel.SetBounds(74, 78, 482, 24);
   end;
-  function AddButton(const Text: string; X: Integer): TPlayerTextButton;
+
+  function AddButton(const Text: string; Index: Integer): TPlayerTextButton;
   begin
     Result := TPlayerTextButton.Create(Self);
     Result.Parent := Self;
-    Result.SetBounds(X, 406, 145, 34);
+    var ButtonWidth := MulDiv(96, CurrentPPI, 96);
+    var ButtonHeight := MulDiv(32, CurrentPPI, 96);
+    var Gap := MulDiv(12, CurrentPPI, 96);
+    if (AOwner <> nil) and (AOwner.FindComponent('btnSave') is TPlayerTextButton) then
+    begin
+      var Reference := TPlayerTextButton(AOwner.FindComponent('btnSave'));
+      Result.Font.Assign(Reference.Font);
+      Result.CornerRadius := Reference.CornerRadius;
+      ButtonWidth := MulDiv(Reference.Width, CurrentPPI, Reference.CurrentPPI);
+      ButtonHeight := MulDiv(Reference.Height, CurrentPPI, Reference.CurrentPPI);
+    end;
+    Result.SetBounds(ClientWidth - 24 - ButtonWidth - Index * (ButtonWidth + Gap),
+      456, ButtonWidth, ButtonHeight);
     Result.Caption := Text;
   end;
 begin
@@ -342,38 +509,46 @@ begin
   Caption := 'Playback Components';
   Position := poOwnerFormCenter;
   BorderStyle := bsDialog;
-  ClientWidth := 650;
-  ClientHeight := 460;
-  AddLabel('Select components to install or synchronize from VLC Modern on GitHub.', 24, 22);
+  ClientWidth := 680;
+  ClientHeight := 510;
+  var Intro := AddLabel('Select components to install or synchronize from VLC Modern on GitHub.',
+    24, 16, 632, 24, Self);
   Plugins := AddChoice('LibVLC playback plugins',
     'Adds the complete LibVLC playback and streaming plugin set.',
-    62, not HasFullPlaybackPlugins, PluginInfo);
+    46, not HasFullPlaybackPlugins, cikPlayback, PluginInfo);
   Encoder := AddChoice('FFmpeg (64-bit Windows)',
     'Enables precise MP4 clipping with frame-accurate start positions.',
-    151, False, EncoderInfo);
-  JavaScript := AddChoice('YouTube JavaScript runtime (Node.js)',
-    'Optional for YouTube. Downloaded here and used without a system installation.',
-    233, False, JavaScriptInfo);
-  JavaScript.Enabled := TOSVersion.Architecture = arIntelX64;
+    162, False, cikEncoder, EncoderInfo);
+  JavaScript := AddChoice('YouTube playback components',
+    'Optional, verified components selected for this Windows version. No system installation.',
+    278, False, cikJavaScript, JavaScriptInfo);
+  JavaScript.Enabled := YouTubeComponentsSupported;
   Encoder.Enabled := TOSVersion.Architecture = arIntelX64;
-  JavaScriptInfo.Font.Color := DP_COLOR_MUTED;
+  Status := AddLabel('', 24, 395, 632, 34, Self);
   ProgressBar := TPlayerProgress.Create(Self);
   ProgressBar.Parent := Self;
-  ProgressBar.SetBounds(24, 325, 600, 9);
+  ProgressBar.SetBounds(24, 432, 632, 8);
   ProgressBar.Max := 100;
-  Status := AddLabel('', 24, 345);
-  Status.AutoSize := False;
-  Status.WordWrap := True;
-  Status.Height := 44;
-  SyncButton := AddButton('Synchronize', 323);
-  SyncButton.OnClick := Sync;
-  CloseButton := AddButton('Close', 480);
+  ProgressBar.Visible := False;
+  CloseButton := AddButton('Close', 0);
   CloseButton.Cancel := True;
   CloseButton.ModalResult := mrCancel;
+  SyncButton := AddButton('Synchronize', 1);
+  SyncButton.IsAccent := True;
+  SyncButton.OnClick := Sync;
+  SyncButton.Hint := 'Hold Shift to import a verified offline YouTube component folder.';
+  SyncButton.ShowHint := True;
+  RepairButton := AddButton('Repair YouTube', 2);
+  RepairButton.OnClick := MaintainYouTube;
+  RepairButton.Hint := 'Stage and verify the approved components, then activate the complete pair.';
+  RepairButton.ShowHint := True;
+  RollbackButton := AddButton('Roll back', 3);
+  RollbackButton.OnClick := MaintainYouTube;
+  RollbackButton.Hint := 'Restore the previous verified YouTube component pair if it matches the approved pins.';
+  RollbackButton.ShowHint := True;
   OnCloseQuery := CanCloseDialog;
   ApplyPlayerAppearance(Self, True);
-  PluginInfo.Font.Color := DP_COLOR_MUTED;
-  EncoderInfo.Font.Color := DP_COLOR_MUTED;
+  Intro.Font.Color := DP_COLOR_MUTED;
   RefreshVersions;
 end;
 
@@ -385,14 +560,14 @@ begin
     var Match := TRegEx.Match(string(libvlc_get_version()), '^[0-9]+(?:\.[0-9]+)+');
     if Match.Success then Engine := Engine + ' ' + Match.Value;
   end;
+  var PluginDetail := '';
   if HasFullPlaybackPlugins then
-    PluginInfo.Caption := Engine + '  |  ' + Translate('Installed') + '  |  ' + Translate('Revision') + ' ' +
-      RevisionText(ComponentPath('plugins\.release-digest'))
+    PluginDetail := Translate('Revision') + ' ' + RevisionText(ComponentPath('plugins\.release-digest'))
   else if PlaybackPluginsInstalled then
-    PluginInfo.Caption := Engine + '  |  ' + Translate('Starter plugins installed. Full pack available.')
-  else PluginInfo.Caption := Engine + '  |  ' + Translate('Not installed');
+    PluginDetail := Translate('Starter plugins installed. Full pack available.');
   if TDirectory.Exists(AppPath('plugins.pending')) then
-    PluginInfo.Caption := PluginInfo.Caption + '  |  ' + Translate('Restart required');
+    PluginDetail := Translate('Restart required');
+  PluginInfo.UpdateTags(Engine, PluginDetail, HasFullPlaybackPlugins or PlaybackPluginsInstalled);
   if TFile.Exists(ComponentPath('tools\ffmpeg.exe')) then
   begin
     var Version := 'FFmpeg';
@@ -403,13 +578,14 @@ begin
       var Match := TRegEx.Match(TFile.ReadAllText(Notice), '^FFmpeg [0-9]+(?:\.[0-9]+)+');
       if Match.Success then Version := Match.Value;
     end;
-    EncoderInfo.Caption := Version + '  |  ' + Translate('Installed') + '  |  ' + Translate('Revision') + ' ' +
-      RevisionText(TPath.Combine(EncoderDirectory, '.ffmpeg-release-digest'));
+    EncoderInfo.UpdateTags(Version, Translate('Revision') + ' ' +
+      RevisionText(TPath.Combine(EncoderDirectory, '.ffmpeg-release-digest')), True);
   end
-  else EncoderInfo.Caption := 'FFmpeg  |  ' + Translate('Not installed');
-  if TFile.Exists(ComponentPath('tools\node\node.exe')) then
-    JavaScriptInfo.Caption := 'Node.js  |  ' + Translate('Installed')
-  else JavaScriptInfo.Caption := 'Node.js  |  ' + Translate('Optional');
+  else EncoderInfo.UpdateTags('FFmpeg', '', False);
+  JavaScriptInfo.UpdateTags('yt-dlp + QuickJS-NG', PlatformRuntimeDescription,
+    PlatformRuntimeInstalled);
+  RepairButton.Enabled := not Busy and YouTubeComponentsSupported;
+  RollbackButton.Enabled := not Busy and PlatformRuntimeRollbackAvailable;
 end;
 
 procedure TComponentsDialog.PostProgress(const Component, Message: string; Percent: Integer);
@@ -429,9 +605,16 @@ end;
 
 procedure TComponentsDialog.Sync(Sender: TObject);
 begin
+  if Busy then Exit;
   var WantPlugins := Plugins.Checked;
   var WantEncoder := Encoder.Checked and Encoder.Enabled;
   var WantJavaScript := JavaScript.Checked and JavaScript.Enabled;
+  var OfflineFolder := '';
+  if WantJavaScript and (GetKeyState(VK_SHIFT) < 0) then
+  begin
+    if not SelectDirectory('Choose the extracted offline YouTube component folder', '', OfflineFolder) then Exit;
+    WantPlugins := False; WantEncoder := False;
+  end;
   if not WantPlugins and not WantEncoder and not WantJavaScript then
   begin
     Status.Caption := Translate('Select at least one component.');
@@ -442,8 +625,11 @@ begin
   Encoder.Enabled := False;
   JavaScript.Enabled := False;
   SyncButton.Enabled := False;
+  RepairButton.Enabled := False;
+  RollbackButton.Enabled := False;
   CloseButton.Enabled := False;
   ProgressBar.Position := 0;
+  ProgressBar.Visible := True;
   Status.Caption := Translate('Checking GitHub for component updates...');
   TThread.CreateAnonymousThread(
     procedure
@@ -482,9 +668,19 @@ begin
           if WantJavaScript then
           begin
             if ResultText <> '' then ResultText := ResultText + sLineBreak;
-            ResultText := ResultText + 'Node.js: ' + InstallJavaScriptRuntime(Client,
-              procedure(const Message: string; Percent: Integer)
-              begin PostProgress('Node.js', Message, Percent); end);
+            if OfflineFolder <> '' then
+            begin
+              var ImportError := '';
+              if not ImportPlatformRuntimeFolder(OfflineFolder, nil,
+                procedure(const Message: string; Percent: Integer)
+                begin PostProgress('YouTube', Message, Percent); end, ImportError) then
+                raise Exception.Create(ImportError);
+              ResultText := ResultText + 'YouTube: ' + Translate('Installed');
+            end
+            else
+              ResultText := ResultText + 'YouTube: ' + InstallJavaScriptRuntime(Client,
+                procedure(const Message: string; Percent: Integer)
+                begin PostProgress('YouTube', Message, Percent); end);
           end;
         except
           on E: Exception do ResultText := LocalizeExceptionText(E);
@@ -495,21 +691,70 @@ begin
         begin
           RefreshVersions;
           ProgressBar.Position := 0;
+          ProgressBar.Visible := False;
           Status.Caption := ResultText;
           Busy := False;
           Plugins.Enabled := True;
           Encoder.Enabled := TOSVersion.Architecture = arIntelX64;
-          JavaScript.Enabled := Encoder.Enabled;
+          JavaScript.Enabled := YouTubeComponentsSupported;
           SyncButton.Enabled := True;
           CloseButton.Enabled := True;
+          RepairButton.Enabled := YouTubeComponentsSupported;
+          RollbackButton.Enabled := PlatformRuntimeRollbackAvailable;
         end));
     end).Start;
 end;
 
-procedure ShowRuntimeComponents(Owner: TForm);
+procedure TComponentsDialog.MaintainYouTube(Sender: TObject);
 begin
-  with TComponentsDialog.Create(Owner) do
-    try ShowModal; finally Free; end;
+  if Busy then Exit;
+  var WantRollback := Sender = RollbackButton;
+  Busy := True;
+  Plugins.Enabled := False; Encoder.Enabled := False; JavaScript.Enabled := False;
+  SyncButton.Enabled := False; CloseButton.Enabled := False;
+  RepairButton.Enabled := False; RollbackButton.Enabled := False;
+  ProgressBar.Position := 0; ProgressBar.Visible := True;
+  Status.Caption := 'Verifying the approved YouTube components...';
+  TThread.CreateAnonymousThread(
+    procedure
+    begin
+      var ErrorText := ''; var Success := False; var ResultText := '';
+      try
+        if WantRollback then Success := RollbackPlatformRuntime(nil, ErrorText)
+        else Success := RepairPlatformRuntime(nil,
+          procedure(const MessageText: string; Percent: Integer)
+          begin PostProgress('YouTube', MessageText, Percent); end, ErrorText);
+        if Success then
+        begin
+          if WantRollback then ResultText := 'The previous verified YouTube component pair is active.'
+          else ResultText := 'The approved YouTube components are verified and ready. A verified rollback copy is retained when available.';
+        end
+        else ResultText := ErrorText;
+      except on E: Exception do ResultText := E.Message; end;
+      TThread.Queue(nil, TThreadProcedure(
+        procedure
+        begin
+          Busy := False;
+          RefreshVersions;
+          ProgressBar.Visible := False; Status.Caption := ResultText;
+          Plugins.Enabled := True;
+          Encoder.Enabled := TOSVersion.Architecture = arIntelX64;
+          JavaScript.Enabled := YouTubeComponentsSupported;
+          SyncButton.Enabled := True; CloseButton.Enabled := True;
+        end));
+    end).Start;
+end;
+
+procedure SetRuntimeComponentsManager(const Handler:TProc);
+begin RuntimeComponentsManager:=Handler;end;
+
+procedure ShowRuntimeComponents(Owner:TForm);
+begin
+  var Handler:=RuntimeComponentsManager;
+  if Assigned(Handler) then Handler()
+  else PlayerMessage('The approved optional-component manager is not available yet. Try again after player startup.');
+  // The old standalone encoder/plugins dialog is deliberately not instantiated:
+  // it cannot install the matching approved FFmpeg/ffprobe or LibVLC bundle.
 end;
 
 end.

@@ -226,6 +226,7 @@
   "Disc": "Schijf",
   "Capture Device": "Opnameapparaat",
   "Live TV & IPTV": "Live-tv en IPTV",
+  "Streaming Services": "Streamingdiensten",
   "Convert": "Omzetten",
   "Stream": "Stroom",
   "Save": "Opslaan",
@@ -926,5 +927,15 @@
   "Transparent": "Transparant",
   "Video Formats (.mp4, .mkv, .avi, .mov, .wmv, .webm, .flv, .ts)": "Videoformaten (.mp4, .mkv, .avi, .mov, .wmv, .webm, .flv, .ts)",
   "Audio Formats (.mp3, .flac, .wav, .aac, .m4a, .ogg, .wma)": "Audioformaten (.mp3, .flac, .wav, .aac, .m4a, .ogg, .wma)",
-  "Playlist Files (.m3u, .m3u8, .pls, .xspf)": "Afspeellijsten (.m3u, .m3u8, .pls, .xspf)"
+  "Playlist Files (.m3u, .m3u8, .pls, .xspf)": "Afspeellijsten (.m3u, .m3u8, .pls, .xspf)",
+  "Playback controls": "Afspeelbediening",
+  "Quick search": "Snel zoeken",
+  "Search player commands": "Zoek speleropdrachten",
+  "No matching commands": "Geen passende opdrachten",
+  "This folder is empty": "Deze map is leeg",
+  "IPTV library tools...": "IPTV-bibliotheekhulpmiddelen...",
+  "Up": "Omhoog",
+  "Select": "Selecteren",
+  "Open": "Openen",
+  "All Files": "Alle bestanden"
 }

@@ -18,15 +18,24 @@ function ImportMedia(const Sources: TStrings): IMediaImport;
 
 implementation
 
-uses System.SysUtils, System.StrUtils, System.IOUtils, System.SyncObjs, Winapi.Windows;
+uses System.SysUtils, System.StrUtils, System.IOUtils, System.SyncObjs, System.Math,
+  Winapi.Windows, IPTVTaskScheduler;
 
 type
   TMediaImport = class(TInterfacedObject, IMediaImport)
   private
     FSources, FPaths: TStringList;
+    FLock: TCriticalSection;
+    FTask: IIPTVCancelToken;
+    FExecuting: Boolean;
     FDone, FCancelled: Integer;
     FError: string;
     function Stopped: Boolean;
+    function CancellationRequested: Boolean;
+    procedure SettleQueuedCancellation;
+    procedure AttachTask(const Token: IIPTVCancelToken);
+    procedure RejectQueue;
+    procedure ExecuteWithToken(const Token: IIPTVCancelToken);
     procedure Add(const Source: string; Explicit: Boolean; Depth: Integer);
     procedure ReadPlaylist(const Path: string; Depth: Integer);
   public
@@ -39,67 +48,185 @@ type
     procedure Execute;
   end;
 
+const
+  MaximumImportItems = 20000;
+  MaximumSourceCharacters = 1024 * 1024;
+  MaximumSourceLength = 16384;
+  MaximumPlaylistBytes = 16 * 1024 * 1024;
+
 constructor TMediaImport.Create(const Sources: TStrings);
+var Characters: Integer; Source: string;
 begin
   inherited Create;
+  FLock := TCriticalSection.Create;
   FSources := TStringList.Create;
-  FSources.Assign(Sources);
   FPaths := TStringList.Create;
+  Characters := 0;
+  if (Sources <> nil) and (Sources.Count > MaximumImportItems) then
+    FError := 'The import source list exceeded its item or text-size limit.';
+  if Sources <> nil then
+    for var I := 0 to Min(Sources.Count, MaximumImportItems) - 1 do
+    begin
+      Source := Trim(Sources[I]);
+      if (Source = '') then Continue;
+      if (Length(Source) > MaximumSourceLength) or Source.Contains(#0) or
+        Source.Contains(#13) or Source.Contains(#10) then
+      begin FError := 'Some invalid media source references were skipped.'; Continue; end;
+      if (FSources.Count >= MaximumImportItems) or
+        (Length(Source) > MaximumSourceCharacters - Characters) then
+      begin FError := 'The import source list exceeded its item or text-size limit.'; Break; end;
+      FSources.Add(Source); Inc(Characters, Length(Source));
+    end;
+  if FSources.Count = 0 then
+  begin
+    if FError = '' then FError := 'No media sources were supplied.';
+    FDone := 1;
+  end;
 end;
 
 destructor TMediaImport.Destroy;
 begin
-  FPaths.Free;
-  FSources.Free;
+  // The task closure retains the request while running. The token does not
+  // retain the closure/request, so this ownership chain contains no cycle.
+  FTask := nil;
+  FPaths.Free; FSources.Free; FLock.Free;
   inherited;
 end;
 
+procedure TMediaImport.SettleQueuedCancellation;
+begin
+  // Called under FLock. A cancelled queued entry may be removed by the pool
+  // without invoking Work, so its result must also settle on observation.
+  if (FDone = 0) and not FExecuting and
+    ((TInterlocked.CompareExchange(FCancelled, 0, 0) <> 0) or
+     ((FTask <> nil) and FTask.Cancelled)) then
+  begin
+    FError := 'Media import cancelled.';
+    TInterlocked.Exchange(FCancelled, 1);
+    FTask := nil; TInterlocked.Exchange(FDone, 1);
+  end;
+end;
+
+procedure TMediaImport.AttachTask(const Token: IIPTVCancelToken);
+begin
+  FLock.Enter;
+  try
+    if FDone = 0 then FTask := Token;
+    if TInterlocked.CompareExchange(FCancelled, 0, 0) <> 0 then Token.Cancel;
+    SettleQueuedCancellation;
+  finally FLock.Leave; end;
+end;
+
+procedure TMediaImport.RejectQueue;
+begin
+  FLock.Enter;
+  try
+    if FDone <> 0 then Exit;
+    if not FExecuting then
+    begin
+      FError := 'Media import could not be queued. The shared worker pool is busy or closing.';
+      FTask := nil; TInterlocked.Exchange(FDone, 1);
+    end
+    else
+    begin
+      TInterlocked.Exchange(FCancelled, 1);
+      if FTask <> nil then FTask.Cancel;
+    end;
+  finally FLock.Leave; end;
+end;
+
 procedure TMediaImport.Cancel;
+var Token: IIPTVCancelToken;
 begin
   TInterlocked.Exchange(FCancelled, 1);
+  FLock.Enter;
+  try
+    Token := FTask;
+    SettleQueuedCancellation;
+    if FDone <> 0 then FError := 'Media import cancelled.';
+  finally FLock.Leave; end;
+  if Token <> nil then Token.Cancel;
+end;
+
+function TMediaImport.CancellationRequested: Boolean;
+var Token: IIPTVCancelToken;
+begin
+  Result := TInterlocked.CompareExchange(FCancelled, 0, 0) <> 0;
+  if Result then Exit;
+  FLock.Enter;
+  try Token := FTask; finally FLock.Leave; end;
+  Result := (Token <> nil) and Token.Cancelled;
 end;
 
 function TMediaImport.Stopped: Boolean;
 begin
-  Result := (TInterlocked.CompareExchange(FCancelled, 0, 0) <> 0) or (FPaths.Count >= 20000);
-  if FPaths.Count >= 20000 then FError := 'Import was limited to 20,000 media items.';
+  Result := CancellationRequested or (FPaths.Count >= MaximumImportItems);
+  if FPaths.Count >= MaximumImportItems then FError := 'Import was limited to 20,000 media items.';
 end;
 
 function TMediaImport.Finished: Boolean;
 begin
-  Result := TInterlocked.CompareExchange(FDone, 0, 0) <> 0;
+  FLock.Enter;
+  try SettleQueuedCancellation; Result := FDone <> 0; finally FLock.Leave; end;
 end;
 
 function TMediaImport.CopyPaths: TStringList;
 begin
   Result := TStringList.Create;
-  if Finished then Result.Assign(FPaths);
+  FLock.Enter;
+  try
+    SettleQueuedCancellation;
+    // No UI reader sees an array while the worker can still mutate it.
+    if (FDone <> 0) and (TInterlocked.CompareExchange(FCancelled, 0, 0) = 0) then
+      Result.Assign(FPaths);
+  finally FLock.Leave; end;
 end;
 
 function TMediaImport.ErrorText: string;
 begin
-  Result := '';
-  if Finished then Result := FError;
+  FLock.Enter;
+  try
+    SettleQueuedCancellation;
+    Result := ''; if FDone <> 0 then Result := FError;
+  finally FLock.Leave; end;
 end;
 
 procedure TMediaImport.ReadPlaylist(const Path: string; Depth: Integer);
-var Lines: TStringList; Ext, Line: string; Position: Integer;
+var Lines: TStringList; Ext, Line: string; Position, Offset, Count: Integer;
+    Bytes: TBytes; Input: TBytesStream; PlaylistSize: Int64;
 begin
-  if Depth > 8 then Exit;
+  if Stopped or (Depth > 8) then Exit;
   var Stream := TFileStream.Create(Path, fmOpenRead or fmShareDenyNone);
   try
-    if Stream.Size > 16 * 1024 * 1024 then
+    PlaylistSize := Stream.Size;
+    if (PlaylistSize < 0) or (PlaylistSize > MaximumPlaylistBytes) then
       raise EReadError.Create('Playlist exceeds 16 MB.');
+    // One opened file and a fixed-size buffer: a growing/replaced playlist
+    // cannot bypass a size check performed on an earlier file handle.
+    SetLength(Bytes, Integer(PlaylistSize)); Offset := 0;
+    while Offset < Length(Bytes) do
+    begin
+      if Stopped then Exit;
+      Count := Stream.Read(Bytes[Offset], Min(65536, Length(Bytes) - Offset));
+      if Count <= 0 then raise EReadError.Create('Playlist changed while reading.');
+      Inc(Offset, Count);
+    end;
   finally Stream.Free; end;
-  Lines := TStringList.Create;
+  if Stopped then Exit;
+  Lines := TStringList.Create; Input := nil;
   try
-    try Lines.LoadFromFile(Path, TEncoding.UTF8);
-    except Lines.LoadFromFile(Path); end;
+    Input := TBytesStream.Create(Bytes);
+    try Lines.LoadFromStream(Input, TEncoding.UTF8);
+    except Input.Position := 0; Lines.LoadFromStream(Input); end;
+    FreeAndNil(Input); Bytes := nil; // do not retain read buffers across nested playlists
     Ext := LowerCase(ExtractFileExt(Path));
     // HLS is a media source, not a list of independent segments/variants.
     for Line in Lines do
+    begin
+      if Stopped then Exit;
       if StartsText('#EXT-X-', Trim(Line)) then
       begin FPaths.Add(Path); Exit; end;
+    end;
     for var RawLine in Lines do
     begin
       if Stopped then Exit;
@@ -115,13 +242,15 @@ begin
         Line := TPath.GetFullPath(ExtractFilePath(Path) + Line);
       Add(Line, True, Depth + 1);
     end;
-  finally Lines.Free; end;
+  finally Input.Free; Lines.Free; end;
 end;
 
 procedure TMediaImport.Add(const Source: string; Explicit: Boolean; Depth: Integer);
 var Search: TSearchRec; Ext: string; Attributes: DWORD;
 begin
   if Stopped or (Depth > 32) then Exit;
+  if (Source = '') or (Length(Source) > MaximumSourceLength) or
+    Source.Contains(#0) or Source.Contains(#13) or Source.Contains(#10) then Exit;
   if Source.Contains('://') then
   begin FPaths.Add(Source); Exit; end;
   Attributes := GetFileAttributes(PChar(Source));
@@ -156,8 +285,16 @@ begin
     '.opus', '.alac', '.aiff', '.ape']) then FPaths.Add(TPath.GetFullPath(Source));
 end;
 
-procedure TMediaImport.Execute;
+procedure TMediaImport.ExecuteWithToken(const Token: IIPTVCancelToken);
 begin
+  FLock.Enter;
+  try
+    if (FDone <> 0) or FExecuting then Exit;
+    if Token <> nil then FTask := Token;
+    SettleQueuedCancellation;
+    if FDone <> 0 then Exit;
+    FExecuting := True;
+  finally FLock.Leave; end;
   try
     try
       for var Source in FSources do
@@ -168,15 +305,43 @@ begin
     except
       FError := 'Some media sources could not be imported. Check access to the files.';
     end;
-  finally TInterlocked.Exchange(FDone, 1); end;
+  finally
+    var WasCancelled := CancellationRequested;
+    FLock.Enter;
+    try
+      if WasCancelled or (TInterlocked.CompareExchange(FCancelled, 0, 0) <> 0) or
+        ((FTask <> nil) and FTask.Cancelled) then
+      begin
+        TInterlocked.Exchange(FCancelled, 1);
+        FError := 'Media import cancelled.';
+      end;
+      FExecuting := False; FTask := nil;
+      TInterlocked.Exchange(FDone, 1);
+    finally FLock.Leave; end;
+  end;
+end;
+
+procedure TMediaImport.Execute;
+begin
+  ExecuteWithToken(nil);
 end;
 
 function ImportMedia(const Sources: TStrings): IMediaImport;
-var Request: IMediaImport;
+var Request: IMediaImport; Owner: TMediaImport; Token: IIPTVCancelToken;
 begin
-  Request := TMediaImport.Create(Sources);
-  Result := Request;
-  TThread.CreateAnonymousThread(procedure begin Request.Execute; end).Start;
+  Owner := TMediaImport.Create(Sources);
+  Request := Owner; Result := Request;
+  if Owner.Finished then Exit;
+  try
+    Token := ScheduleIPTVTask('media:import:' + TGUID.NewGuid.ToString, tpBackground,
+      procedure(const Cancel: IIPTVCancelToken)
+      begin
+        // Keep the request alive independently of UI ownership. The task
+        // token has no reference back to this closure, preventing a refcycle.
+        if Request <> nil then Owner.ExecuteWithToken(Cancel);
+      end);
+    if Token = nil then Owner.RejectQueue else Owner.AttachTask(Token);
+  except Owner.RejectQueue; end;
 end;
 
 end.

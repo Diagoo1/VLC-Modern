@@ -68,12 +68,11 @@ object FrmEffects: TFrmEffects
               Height = 15
               Caption = 'Preset:'
             end
-            object cboPresets: TComboBox
+            object cboPresets: TPlayerDropList
               Left = 192
               Top = 8
               Width = 240
               Height = 23
-              Style = csDropDownList
               TabOrder = 2
               OnChange = cboPresetsChange
             end
@@ -511,16 +510,12 @@ end
         Align = alClient
         BevelOuter = bvNone
         TabOrder = 0
-        object grpAudioSync: TModernCardPanel
+        object grpAudioSync: TGroupBox
           Left = 20
           Top = 20
           Width = 550
           Height = 120
-          object lblAudioSyncTitle: TLabel
-            Left = 16
-            Top = 12
-            Caption = 'Audio / Video Synchronization'
-          end
+          Caption = 'Audio / Video Synchronization'
           object lblAudioDelay: TLabel
             Left = 20
             Top = 35
@@ -565,16 +560,12 @@ end
             OnClick = btnAudioDelayPlusClick
           end
         end
-        object grpSubSync: TModernCardPanel
+        object grpSubSync: TGroupBox
           Left = 20
           Top = 155
           Width = 550
           Height = 120
-          object lblSubSyncTitle: TLabel
-            Left = 16
-            Top = 12
-            Caption = 'Subtitle Synchronization'
-          end
+          Caption = 'Subtitle Synchronization'
           object lblSubDelay: TLabel
             Left = 20
             Top = 35

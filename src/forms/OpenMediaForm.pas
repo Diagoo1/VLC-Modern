@@ -2,12 +2,12 @@ unit OpenMediaForm;
 
 interface
 
-uses CurvedControls, SettingsStore,
+uses PlayerChrome, CurvedControls, ComboMenus, SettingsStore,
   Winapi.Windows, Winapi.Messages, System.SysUtils, System.Classes, System.IniFiles, System.StrUtils,
   Vcl.Graphics, Vcl.Controls, Vcl.Forms, Vcl.Dialogs, Vcl.StdCtrls, Vcl.ComCtrls, Vcl.ExtCtrls;
 
 type
-  TFrmOpenMedia = class(TForm)
+  TFrmOpenMedia = class(TPlayerWindow)
     PageControl1: TPageControl;
     tabNetwork: TTabSheet;
     tabDisc: TTabSheet;
@@ -18,7 +18,7 @@ type
 
     // Network Tab
     lblNetworkURL: TLabel;
-    cboNetworkURL: TComboBox;
+    cboNetworkURL: TPlayerDropList;
     lblNetCaching: TLabel;
     edtNetCaching: TEdit;
     lblNetCachingMs: TLabel;
@@ -26,11 +26,11 @@ type
     // Disc Tab
     grpDiscType: TRadioGroup;
     lblDrive: TLabel;
-    cboDrives: TComboBox;
+    cboDrives: TPlayerDropList;
 
     // Capture Tab
     lblCaptureMode: TLabel;
-    cboCaptureMode: TComboBox;
+    cboCaptureMode: TPlayerDropList;
     lblScreenFps: TLabel;
     edtScreenFps: TEdit;
 
@@ -46,6 +46,8 @@ type
     procedure PopulateDrives;
     procedure LoadUrlHistory;
     procedure SaveUrlHistory(const AUrl: string);
+  protected
+    procedure DoShow; override;
   public
     procedure AfterConstruction; override;
     destructor Destroy; override;
@@ -61,6 +63,13 @@ implementation
 uses PlayerDialogs, PlayerLanguage;
 
 {$R *.dfm}
+
+procedure TFrmOpenMedia.DoShow;
+begin
+  if PageControl1.ActivePage <> nil then
+    PreparePlayerPageAppearance(PageControl1.ActivePage);
+  inherited;
+end;
 
 procedure TFrmOpenMedia.AfterConstruction;
 begin
@@ -81,6 +90,10 @@ begin
     while Page.ControlCount > 0 do Page.Controls[0].Parent := Card;
     Card.Parent := Page;
     FMediaCards[I] := Card;
+    // Wrap numeric inputs before the outer card is themed.
+    for var J := Card.ControlCount - 1 downto 0 do
+      if Card.Controls[J] is TEdit then
+        PreparePlayerEdit(TEdit(Card.Controls[J]));
   end;
   OnResize:=LayoutMedia;
   ApplyPlayerAppearance(Self);
@@ -100,7 +113,10 @@ procedure TFrmOpenMedia.LayoutMedia(Sender: TObject);
   begin Result:=MulDiv(Value,CurrentPPI,96); end;
   procedure Place(Control: TControl; X,Y,W,H: Integer);
   begin
-    if (Control is TEdit) and (Control.Parent is TModernCardPanel) then Control:=Control.Parent;
+    if (Control is TEdit) and (Control.Parent is TModernCardPanel) and
+      (Control.Parent <> FMediaCards[0]) and (Control.Parent <> FMediaCards[1]) and
+      (Control.Parent <> FMediaCards[2]) then
+      Control := Control.Parent;
     PlaceLocalized(Control, S(X), S(Y), W, S(H));
   end;
 begin
@@ -111,7 +127,13 @@ begin
   PageControl1.TabHeight:=S(36);
   for var Card in FMediaCards do
     if Assigned(Card) then
-      Card.SetBounds(S(10), S(12), Card.Parent.ClientWidth-S(20), Card.Parent.ClientHeight-S(24));
+    begin
+      var W := PageControl1.ClientWidth - S(20);
+      if W < S(200) then W := S(200);
+      var H := PageControl1.ClientHeight - PageControl1.TabHeight - S(28);
+      if H < S(160) then H := S(160);
+      Card.SetBounds(S(10), S(12), W, H);
+    end;
   Place(lblNetworkURL,24,24,FMediaCards[0].ClientWidth-S(48),24);
   Place(cboNetworkURL,24,56,FMediaCards[0].ClientWidth-S(48),32);
   Place(lblNetCaching,24,126,S(140),24);

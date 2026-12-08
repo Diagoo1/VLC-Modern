@@ -2,9 +2,9 @@
 
 interface
 
-uses System.Classes, System.Types, Vcl.Forms, Vcl.Menus;
+uses PlayerChrome, System.Classes, System.Types, Vcl.Forms, Vcl.Menus;
 
-procedure ShowPlayerMenu(OwnerForm: TForm; Items: TMenuItem; const Position: TPoint; FieldWidth: Integer = 0; OnDismiss: TNotifyEvent = nil; AnchorRight: Boolean = False);
+procedure ShowPlayerMenu(OwnerForm: TForm; Items: TMenuItem; const Position: TPoint; FieldWidth: Integer = 0; OnDismiss: TNotifyEvent = nil; AnchorRight: Boolean = False; AnchorHitRect: PRect = nil);
 procedure ClosePlayerMenus;
 function PlayerMenuWindow: TForm;
 function PlayerMenuShows(Items: TMenuItem): Boolean;
@@ -32,7 +32,7 @@ type
     procedure CloseFrom(Level: Integer);
   end;
 
-  TPlayerPopup = class(TForm)
+  TPlayerPopup = class(TPlayerWindow)
   private
     Entries: TList<TMenuItem>;
     HoverTimer: TTimer;
@@ -44,7 +44,8 @@ type
     SourceItems: TMenuItem;
     Closed: TNotifyEvent;
     IsCombo: Boolean;
-    ScrollDragging:Boolean;
+    AnchorBounds: TRect;
+    ScrollDragging, ScrollHovered: Boolean;
     procedure FadeTick(Sender:TObject);
     procedure BeginFade(Close:Boolean);
     procedure ScrollAt(Y:Integer);
@@ -141,9 +142,12 @@ begin
     Handled := True;
   end
   else if (Msg.message = WM_LBUTTONDOWN) or (Msg.message = WM_RBUTTONDOWN) or
-    (Msg.message = WM_NCLBUTTONDOWN) then
+    (Msg.message = WM_NCLBUTTONDOWN) or (Msg.message = WM_MBUTTONDOWN) or
+    (Msg.message = WM_NCRBUTTONDOWN) or (Msg.message = WM_NCMBUTTONDOWN) then
   begin
-    if Windows[0].IsCombo and (Msg.hwnd=HWND(Windows[0].SourceItems.Tag)) then Exit;
+    var Root := Windows[0];
+    if Root.IsCombo and (Msg.hwnd=HWND(Root.SourceItems.Tag)) and
+      (Root.AnchorBounds.IsEmpty or PtInRect(Root.AnchorBounds,Msg.pt)) then Exit;
     for var Popup in Windows do
       if GetAncestor(Msg.hwnd, GA_ROOT) = Popup.Handle then Exit;
     CloseFrom(0);
@@ -300,7 +304,7 @@ end;
 
 procedure TPlayerPopup.Paint;
 var
-  R, TextRect, ArrowRect: TRect;
+  R, TextRect: TRect;
   Item: TMenuItem;
   Caption, Shortcut: string;
 begin
@@ -332,7 +336,7 @@ begin
     TextRect := Rect(Padding * 4, R.Top, ClientWidth - Padding * 3, R.Bottom);
     Caption := Translate(StripHotkey(Item.Caption));
     Shortcut := ShortCutToText(Item.ShortCut);
-    var CaptionFlags := DT_SINGLELINE or DT_VCENTER or DT_END_ELLIPSIS;
+    var CaptionFlags := DT_SINGLELINE or DT_VCENTER or DT_END_ELLIPSIS or DT_NOPREFIX; // caption is already hotkey-stripped
     if PlayerIsArabic then
     begin
       CaptionFlags := CaptionFlags or DT_RTLREADING or DT_RIGHT;
@@ -352,17 +356,33 @@ begin
     Canvas.Pen.Width := Max(1, CurrentPPI div 96);
     if Item.Count > 0 then
     begin
-      var ArrowX := ClientWidth - Padding * 2;
-      var Direction := 1;
-      if PlayerIsArabic then
-      begin
-        ArrowX := Padding * 2;
-        Direction := -1;
+      // Antialiased, DPI-scaled chevron (the old 3 px GDI tick looked broken);
+      // brighter on the hovered row, mirrored for Arabic.
+      var G := TGPGraphics.Create(Canvas.Handle);
+      try
+        G.SetSmoothingMode(SmoothingModeAntiAlias);
+        var Unit_ := CurrentPPI / 96;
+        var ArrowColor := DP_COLOR_MUTED;
+        if (I = Selected) and Item.Enabled then ArrowColor := DP_COLOR_TEXT;
+        var PenArrow := TGPPen.Create(MakeGDIColor(ArrowColor), 1.6 * Unit_);
+        try
+          PenArrow.SetStartCap(LineCapRound);
+          PenArrow.SetEndCap(LineCapRound);
+          PenArrow.SetLineJoin(LineJoinRound);
+          var Direction: Single := 1;
+          var AX := Single(ClientWidth - Padding * 3);
+          if PlayerIsArabic then begin AX := Single(Padding * 3); Direction := -1; end;
+          var AY := Single(R.Top + RowHeight div 2);
+          var Half := 4.0 * Unit_;
+          var Depth := 2.5 * Unit_;
+          G.DrawLine(PenArrow, AX - Depth * Direction, AY - Half, AX + Depth * Direction, AY);
+          G.DrawLine(PenArrow, AX + Depth * Direction, AY, AX - Depth * Direction, AY + Half);
+        finally
+          PenArrow.Free;
+        end;
+      finally
+        G.Free;
       end;
-      ArrowRect := Rect(ArrowX, R.Top + RowHeight div 2, 0, 0);
-      Canvas.MoveTo(ArrowRect.Left - 2 * Direction, ArrowRect.Top - 3);
-      Canvas.LineTo(ArrowRect.Left + Direction, ArrowRect.Top);
-      Canvas.LineTo(ArrowRect.Left - 2 * Direction, ArrowRect.Top + 3);
     end;
     if Item.Checked then
     begin
@@ -394,10 +414,15 @@ begin
     var RailHeight:=ClientHeight-Padding*2;
     var ThumbHeight:=Max(24,RailHeight*VisibleRows div Entries.Count);
     var ThumbTop:=Padding+(RailHeight-ThumbHeight)*First div Max(1,Entries.Count-VisibleRows);
-    Canvas.Pen.Style:=psClear; Canvas.Brush.Color:=DP_COLOR_SCROLL;
+    Canvas.Pen.Style:=psClear;
+    if ScrollDragging then Canvas.Brush.Color:=DP_COLOR_ACCENT
+    else if ScrollHovered then Canvas.Brush.Color:=DP_COLOR_MUTED
+    else Canvas.Brush.Color:=DP_COLOR_SCROLL;
+    var ThumbW := 4;
+    if ScrollDragging then ThumbW := 5;
     var RailX := ClientWidth - 7;
     if PlayerIsArabic then RailX := 3;
-    Canvas.RoundRect(RailX, ThumbTop, RailX + 4, ThumbTop + ThumbHeight, 4, 4);
+    Canvas.RoundRect(RailX, ThumbTop, RailX + ThumbW, ThumbTop + ThumbHeight, ThumbW, ThumbW);
     Canvas.Pen.Style:=psSolid;
   end;
 end;
@@ -422,12 +447,18 @@ end;
 procedure TPlayerPopup.MouseDown(Button:TMouseButton; Shift:TShiftState; X,Y:Integer);
 begin
   inherited;
-  if (Button=mbLeft) and IsCombo and ((not PlayerIsArabic and (X > ClientWidth - 14)) or (PlayerIsArabic and (X < 14))) and (Entries.Count*RowHeight>ClientHeight-Padding*2) then
+  if (Button=mbLeft) and IsCombo and ((not PlayerIsArabic and (X >= ClientWidth - 18)) or (PlayerIsArabic and (X <= 18))) and (Entries.Count*RowHeight>ClientHeight-Padding*2) then
   begin ScrollDragging:=True; MouseCapture:=True; ScrollAt(Y); end;
 end;
 
 procedure TPlayerPopup.MouseMove(Shift: TShiftState; X, Y: Integer);
 begin
+  var NextHover := IsCombo and ((not PlayerIsArabic and (X >= ClientWidth - 18)) or (PlayerIsArabic and (X <= 18))) and (Entries.Count * RowHeight > ClientHeight - Padding * 2);
+  if NextHover <> ScrollHovered then
+  begin
+    ScrollHovered := NextHover;
+    Invalidate;
+  end;
   inherited;
   if ScrollDragging then begin ScrollAt(Y); Exit; end;
   SelectRow(RowAt(Y));
@@ -466,8 +497,20 @@ begin
   if (Controller.Windows.Count > Level + 1) and
      (Controller.Windows[Level + 1].SourceItems = Entries[Selected]) then Exit;
   Controller.CloseFrom(Level + 1);
-  TPlayerPopup.CreateMenu(TForm(PopupParent), Entries[Selected], Level + 1,
-    Point(Left + Width - Padding, Top + RowTop(Selected) - Padding));
+  // VCL parity: a parent's OnClick runs as its submenu opens, so dynamic
+  // submenus (Renderer) are rebuilt with current entries every time.
+  var Item := Entries[Selected];
+  var Row := Selected;
+  if Assigned(Item.OnClick) then
+  begin
+    Item.Click;
+    // The handler may open a window and close every menu (this one included).
+    if (Controller = nil) or not Controller.Windows.Contains(Self) or
+       (Row >= Entries.Count) or (Entries[Row] <> Item) then Exit;
+  end;
+  if Item.Count = 0 then Exit;
+  TPlayerPopup.CreateMenu(TForm(PopupParent), Item, Level + 1,
+    Point(Left + Width - Padding, Top + RowTop(Row) - Padding));
 end;
 
 procedure TPlayerPopup.HoverTick(Sender: TObject);
@@ -525,7 +568,7 @@ begin
   if Controller <> nil then Controller.CloseFrom(0);
 end;
 
-procedure ShowPlayerMenu(OwnerForm: TForm; Items: TMenuItem; const Position: TPoint; FieldWidth: Integer; OnDismiss: TNotifyEvent; AnchorRight: Boolean);
+procedure ShowPlayerMenu(OwnerForm: TForm; Items: TMenuItem; const Position: TPoint; FieldWidth: Integer; OnDismiss: TNotifyEvent; AnchorRight: Boolean; AnchorHitRect: PRect);
 begin
   if PlayerMenuShows(Items) then Exit;
   if Controller = nil then Controller := TMenuController.Create(Application);
@@ -533,7 +576,8 @@ begin
   // A rapid reopen must never leave two visible lists in the same field.
   for var Old in Controller.Retiring do begin Old.FadeTimer.Enabled:=False; ShowWindow(Old.Handle,SW_HIDE); Old.Release; end;
   Controller.Retiring.Clear;
-  TPlayerPopup.CreateMenu(OwnerForm, Items, 0, Position, FieldWidth, OnDismiss, AnchorRight);
+  var Popup := TPlayerPopup.CreateMenu(OwnerForm, Items, 0, Position, FieldWidth, OnDismiss, AnchorRight);
+  if AnchorHitRect<>nil then Popup.AnchorBounds := AnchorHitRect^;
 end;
 
 function PlayerMenuWindow: TForm;

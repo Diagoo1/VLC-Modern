@@ -15,15 +15,13 @@ object tabVideo: TTabSheet
       Height = 15
       Caption = 'Hardware-Accelerated Decoding:'
     end
-    object cboHwAccel: TComboBox
+    object cboHwAccel: TPlayerDropList
       Left = 18
       Top = 46
       Width = 320
-      Height = 23
-      Style = csOwnerDrawFixed
+      Height = 30
       ItemIndex = 0
       TabOrder = 0
-      Text = 'Automatic (Direct3D 11 / DXVA2)'
       Items.Strings = (
         'Automatic (Direct3D 11 / DXVA2)'
         'Direct3D 11 Video Acceleration (D3D11VA)'
@@ -62,15 +60,13 @@ object tabVideo: TTabSheet
       Height = 15
       Caption = 'Deinterlacing Filter:'
     end
-    object cboVout: TComboBox
+    object cboVout: TPlayerDropList
       Left = 18
       Top = 46
       Width = 220
-      Height = 23
-      Style = csOwnerDrawFixed
+      Height = 30
       ItemIndex = 0
       TabOrder = 0
-      Text = 'Automatic'
       Items.Strings = (
         'Automatic'
         'Direct3D 11'
@@ -78,15 +74,13 @@ object tabVideo: TTabSheet
         'Windows GDI'
         'OpenGL')
     end
-    object cboDeinterlace: TComboBox
+    object cboDeinterlace: TPlayerDropList
       Left = 280
       Top = 46
       Width = 220
-      Height = 23
-      Style = csOwnerDrawFixed
+      Height = 30
       ItemIndex = 1
       TabOrder = 1
-      Text = 'Auto (Dynamic)'
       Items.Strings = (
         'Off (Disabled)'
         'Auto (Dynamic)'

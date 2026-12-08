@@ -7,6 +7,11 @@
 #ifndef OutputPath
   #error Define the absolute output directory
 #endif
+#if Edition == "Lite"
+  #ifndef PluginsArchive
+    #error Define PluginsArchive and PluginsSHA (matching LibVLC plugin package)
+  #endif
+#endif
 
 #ifdef TestBuild
   #define InstallId "VLCModern.Installer.Fixture"
@@ -18,6 +23,12 @@
   #define RegisteredName "VLC Modern"
   #define Capabilities "Software\Orvana\VLCModern\Capabilities"
   #define MediaProgId "VLCModern.MediaFile"
+#endif
+
+#ifdef TestBuild
+  #define RegRoot "HKCU"
+#else
+  #define RegRoot "HKLM"
 #endif
 
 #define BinaryVersion GetVersionNumbersString(Payload + "\VLCModern.exe")
@@ -33,16 +44,22 @@ AppVersion={#ReleaseVersion}
 VersionInfoVersion={#BinaryVersion}
 AppVerName={#RegisteredName} {#ReleaseVersion} ({#Edition})
 AppPublisher=Tarek Sadek
+AppCopyright=Copyright (C) 2026 Tarek Sadek. All rights reserved.
 AppPublisherURL=https://diagoo1.github.io/VLC-Modern/
 AppSupportURL=https://github.com/Diagoo1/VLC-Modern/issues
 AppUpdatesURL=https://github.com/Diagoo1/VLC-Modern/releases
 DefaultDirName={autopf}\{#RegisteredName}
-UsePreviousAppDir=no
+UsePreviousAppDir=yes
 DefaultGroupName={#RegisteredName}
 DisableProgramGroupPage=yes
+#ifdef TestBuild
+; Test fixture installs per user (no elevation) so upgrade/relaunch can be exercised safely.
+PrivilegesRequired=lowest
+#else
 PrivilegesRequired=admin
-MinVersion=10.0
-ArchitecturesAllowed=x64compatible
+#endif
+; Win32 build: runs on 32- and 64-bit Windows 7 SP1 and later.
+MinVersion=6.1sp1
 ChangesAssociations=yes
 SetupIconFile=..\res\app_icon.ico
 UninstallDisplayIcon={app}\VLCModern.exe
@@ -64,23 +81,17 @@ Filename: "{app}\VLCModern.installed.ini"; Section: "Installation"; Key: "Scope"
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 #if Edition == "Lite"
 Name: "downloadplugins"; Description: "Download playback plugins (video, audio, subtitles and streaming)"; GroupDescription: "Optional downloads during setup"; Flags: unchecked
-Name: "downloadffmpeg"; Description: "Download FFmpeg (frame-accurate MP4 clipping)"; GroupDescription: "Optional downloads during setup"; Flags: unchecked
+Name: "downloadffmpeg"; Description: "Download FFmpeg (frame-accurate MP4 clipping)"; GroupDescription: "Optional downloads during setup"; Flags: unchecked; Check: IsWin64
 #endif
 
 [Files]
-Source: "{#Payload}\tools\quickjs-ng\*"; DestDir: "{app}\tools\quickjs-ng"; Flags: ignoreversion
-Source: "{#Payload}\VLCModern.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#Payload}\libvlc.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#Payload}\libvlccore.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#Payload}\README.txt"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#Payload}\VideoLAN-COPYING.txt"; DestDir: "{app}"; Flags: ignoreversion
+; The payload is the verified release stage (tools/publish-prep.ps1): app, LibVLC runtime,
+; native helpers, web client and licences. Lite carries the starter plugin set only.
+Source: "{#Payload}\*"; DestDir: "{app}"; Excludes: "\plugins\*"; Flags: ignoreversion recursesubdirs createallsubdirs
 #if Edition == "Full"
 Source: "{#Payload}\plugins\*"; DestDir: "{app}\plugins"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "{#Payload}\tools\ffmpeg.exe"; DestDir: "{app}\tools"; Flags: ignoreversion
-Source: "{#Payload}\tools\FFmpeg-*.txt"; DestDir: "{app}\tools"; Flags: ignoreversion
-Source: "{#Payload}\tools\.ffmpeg-release-digest"; DestDir: "{app}\tools"; Flags: ignoreversion
 #else
-Source: "{#Payload}\plugins\*"; DestDir: "{app}\plugins"; Flags: onlyifdoesntexist recursesubdirs createallsubdirs; Check: InstallStarterPlugins
+Source: "{#Payload}\plugins\*"; DestDir: "{app}\plugins"; Flags: ignoreversion recursesubdirs createallsubdirs; Check: InstallStarterPlugins
 #endif
 
 [Icons]
@@ -88,73 +99,80 @@ Name: "{autoprograms}\{#RegisteredName}"; Filename: "{app}\VLCModern.exe"; Worki
 Name: "{autodesktop}\{#RegisteredName}"; Filename: "{app}\VLCModern.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Registry]
-Root: HKLM; Subkey: "Software\Classes\{#MediaProgId}"; ValueType: string; ValueData: "VLC Modern media"; Flags: uninsdeletekey
-Root: HKLM; Subkey: "Software\Classes\{#MediaProgId}\DefaultIcon"; ValueType: string; ValueData: """{app}\VLCModern.exe"",0"
-Root: HKLM; Subkey: "Software\Classes\{#MediaProgId}\shell\open"; ValueType: string; ValueData: "Play with VLC Modern"
-Root: HKLM; Subkey: "Software\Classes\{#MediaProgId}\shell\open\command"; ValueType: string; ValueData: """{app}\VLCModern.exe"" ""%1"""
-Root: HKLM; Subkey: "{#Capabilities}"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#RegisteredName}"; Flags: uninsdeletekey
-Root: HKLM; Subkey: "{#Capabilities}"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Video and audio player with network streams and IPTV"
-Root: HKLM; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "{#RegisteredName}"; ValueData: "{#Capabilities}"; Flags: uninsdeletevalue
+Root: {#RegRoot}; Subkey: "Software\Classes\{#MediaProgId}"; ValueType: string; ValueData: "VLC Modern media"; Flags: uninsdeletekey
+Root: {#RegRoot}; Subkey: "Software\Classes\{#MediaProgId}\DefaultIcon"; ValueType: string; ValueData: """{app}\VLCModern.exe"",0"
+Root: {#RegRoot}; Subkey: "Software\Classes\{#MediaProgId}\shell\open"; ValueType: string; ValueData: "Play with VLC Modern"
+Root: {#RegRoot}; Subkey: "Software\Classes\{#MediaProgId}\shell\open\command"; ValueType: string; ValueData: """{app}\VLCModern.exe"" ""%1"""
+Root: {#RegRoot}; Subkey: "{#Capabilities}"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#RegisteredName}"; Flags: uninsdeletekey
+Root: {#RegRoot}; Subkey: "{#Capabilities}"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Video and audio player with network streams and IPTV"
+Root: {#RegRoot}; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "{#RegisteredName}"; ValueData: "{#Capabilities}"; Flags: uninsdeletevalue
 
-Root: HKLM; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".mp4"; ValueData: "{#MediaProgId}"
-Root: HKLM; Subkey: "Software\Classes\.mp4\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
-Root: HKLM; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".mkv"; ValueData: "{#MediaProgId}"
-Root: HKLM; Subkey: "Software\Classes\.mkv\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
-Root: HKLM; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".avi"; ValueData: "{#MediaProgId}"
-Root: HKLM; Subkey: "Software\Classes\.avi\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
-Root: HKLM; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".mov"; ValueData: "{#MediaProgId}"
-Root: HKLM; Subkey: "Software\Classes\.mov\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
-Root: HKLM; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".wmv"; ValueData: "{#MediaProgId}"
-Root: HKLM; Subkey: "Software\Classes\.wmv\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
-Root: HKLM; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".flv"; ValueData: "{#MediaProgId}"
-Root: HKLM; Subkey: "Software\Classes\.flv\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
-Root: HKLM; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".webm"; ValueData: "{#MediaProgId}"
-Root: HKLM; Subkey: "Software\Classes\.webm\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
-Root: HKLM; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".ts"; ValueData: "{#MediaProgId}"
-Root: HKLM; Subkey: "Software\Classes\.ts\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
-Root: HKLM; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".m2ts"; ValueData: "{#MediaProgId}"
-Root: HKLM; Subkey: "Software\Classes\.m2ts\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
-Root: HKLM; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".vob"; ValueData: "{#MediaProgId}"
-Root: HKLM; Subkey: "Software\Classes\.vob\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
-Root: HKLM; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".3gp"; ValueData: "{#MediaProgId}"
-Root: HKLM; Subkey: "Software\Classes\.3gp\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
-Root: HKLM; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".mpg"; ValueData: "{#MediaProgId}"
-Root: HKLM; Subkey: "Software\Classes\.mpg\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
-Root: HKLM; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".mpeg"; ValueData: "{#MediaProgId}"
-Root: HKLM; Subkey: "Software\Classes\.mpeg\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
-Root: HKLM; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".ogv"; ValueData: "{#MediaProgId}"
-Root: HKLM; Subkey: "Software\Classes\.ogv\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
-Root: HKLM; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".mp3"; ValueData: "{#MediaProgId}"
-Root: HKLM; Subkey: "Software\Classes\.mp3\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
-Root: HKLM; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".flac"; ValueData: "{#MediaProgId}"
-Root: HKLM; Subkey: "Software\Classes\.flac\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
-Root: HKLM; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".wav"; ValueData: "{#MediaProgId}"
-Root: HKLM; Subkey: "Software\Classes\.wav\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
-Root: HKLM; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".aac"; ValueData: "{#MediaProgId}"
-Root: HKLM; Subkey: "Software\Classes\.aac\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
-Root: HKLM; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".m4a"; ValueData: "{#MediaProgId}"
-Root: HKLM; Subkey: "Software\Classes\.m4a\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
-Root: HKLM; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".ogg"; ValueData: "{#MediaProgId}"
-Root: HKLM; Subkey: "Software\Classes\.ogg\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
-Root: HKLM; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".wma"; ValueData: "{#MediaProgId}"
-Root: HKLM; Subkey: "Software\Classes\.wma\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
-Root: HKLM; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".opus"; ValueData: "{#MediaProgId}"
-Root: HKLM; Subkey: "Software\Classes\.opus\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
-Root: HKLM; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".m3u"; ValueData: "{#MediaProgId}"
-Root: HKLM; Subkey: "Software\Classes\.m3u\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
-Root: HKLM; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".m3u8"; ValueData: "{#MediaProgId}"
-Root: HKLM; Subkey: "Software\Classes\.m3u8\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
-Root: HKLM; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".pls"; ValueData: "{#MediaProgId}"
-Root: HKLM; Subkey: "Software\Classes\.pls\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: {#RegRoot}; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".mp4"; ValueData: "{#MediaProgId}"
+Root: {#RegRoot}; Subkey: "Software\Classes\.mp4\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: {#RegRoot}; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".mkv"; ValueData: "{#MediaProgId}"
+Root: {#RegRoot}; Subkey: "Software\Classes\.mkv\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: {#RegRoot}; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".avi"; ValueData: "{#MediaProgId}"
+Root: {#RegRoot}; Subkey: "Software\Classes\.avi\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: {#RegRoot}; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".mov"; ValueData: "{#MediaProgId}"
+Root: {#RegRoot}; Subkey: "Software\Classes\.mov\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: {#RegRoot}; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".wmv"; ValueData: "{#MediaProgId}"
+Root: {#RegRoot}; Subkey: "Software\Classes\.wmv\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: {#RegRoot}; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".flv"; ValueData: "{#MediaProgId}"
+Root: {#RegRoot}; Subkey: "Software\Classes\.flv\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: {#RegRoot}; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".webm"; ValueData: "{#MediaProgId}"
+Root: {#RegRoot}; Subkey: "Software\Classes\.webm\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: {#RegRoot}; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".ts"; ValueData: "{#MediaProgId}"
+Root: {#RegRoot}; Subkey: "Software\Classes\.ts\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: {#RegRoot}; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".m2ts"; ValueData: "{#MediaProgId}"
+Root: {#RegRoot}; Subkey: "Software\Classes\.m2ts\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: {#RegRoot}; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".vob"; ValueData: "{#MediaProgId}"
+Root: {#RegRoot}; Subkey: "Software\Classes\.vob\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: {#RegRoot}; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".3gp"; ValueData: "{#MediaProgId}"
+Root: {#RegRoot}; Subkey: "Software\Classes\.3gp\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: {#RegRoot}; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".mpg"; ValueData: "{#MediaProgId}"
+Root: {#RegRoot}; Subkey: "Software\Classes\.mpg\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: {#RegRoot}; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".mpeg"; ValueData: "{#MediaProgId}"
+Root: {#RegRoot}; Subkey: "Software\Classes\.mpeg\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: {#RegRoot}; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".ogv"; ValueData: "{#MediaProgId}"
+Root: {#RegRoot}; Subkey: "Software\Classes\.ogv\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: {#RegRoot}; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".mp3"; ValueData: "{#MediaProgId}"
+Root: {#RegRoot}; Subkey: "Software\Classes\.mp3\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: {#RegRoot}; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".flac"; ValueData: "{#MediaProgId}"
+Root: {#RegRoot}; Subkey: "Software\Classes\.flac\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: {#RegRoot}; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".wav"; ValueData: "{#MediaProgId}"
+Root: {#RegRoot}; Subkey: "Software\Classes\.wav\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: {#RegRoot}; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".aac"; ValueData: "{#MediaProgId}"
+Root: {#RegRoot}; Subkey: "Software\Classes\.aac\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: {#RegRoot}; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".m4a"; ValueData: "{#MediaProgId}"
+Root: {#RegRoot}; Subkey: "Software\Classes\.m4a\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: {#RegRoot}; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".ogg"; ValueData: "{#MediaProgId}"
+Root: {#RegRoot}; Subkey: "Software\Classes\.ogg\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: {#RegRoot}; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".wma"; ValueData: "{#MediaProgId}"
+Root: {#RegRoot}; Subkey: "Software\Classes\.wma\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: {#RegRoot}; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".opus"; ValueData: "{#MediaProgId}"
+Root: {#RegRoot}; Subkey: "Software\Classes\.opus\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: {#RegRoot}; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".m3u"; ValueData: "{#MediaProgId}"
+Root: {#RegRoot}; Subkey: "Software\Classes\.m3u\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: {#RegRoot}; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".m3u8"; ValueData: "{#MediaProgId}"
+Root: {#RegRoot}; Subkey: "Software\Classes\.m3u8\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: {#RegRoot}; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".pls"; ValueData: "{#MediaProgId}"
+Root: {#RegRoot}; Subkey: "Software\Classes\.pls\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
 
 [Run]
+; In-app update runs Setup with /SILENT /RELAUNCH=1: start the player again as the signed-in user.
+Filename: "{app}\VLCModern.exe"; WorkingDir: "{app}"; Flags: nowait runasoriginaluser; Check: RelaunchAfterUpdate
 Filename: "{app}\VLCModern.exe"; WorkingDir: "{app}"; Description: "Launch VLC Modern"; Flags: nowait postinstall skipifsilent runasoriginaluser
 Filename: "ms-settings:defaultapps?registeredAppMachine=VLC%20Modern"; Description: "Open Windows Default Apps to choose file associations"; Flags: shellexec nowait postinstall skipifsilent runasoriginaluser unchecked
 
 [InstallDelete]
-#if Edition == "Full"
-Type: files; Name: "{app}\plugins\.lite-baseline"
-#endif
+; Plugins are bound to the exact libvlccore build: an upgrade never keeps plugins of another
+; LibVLC version (stale DLLs crash or break playback). Lite re-downloads the matching set.
+Type: filesandordirs; Name: "{app}\plugins"; Check: ReplacePlugins
+Type: filesandordirs; Name: "{app}\plugins.pending"
+Type: filesandordirs; Name: "{app}\maintenance\plugins-rollback"
+Type: files; Name: "{app}	ools\quickjs-ng\qjs.exe"
+Type: files; Name: "{app}	ools\quickjs-ng\LICENSE"
+Type: dirifempty; Name: "{app}	ools\quickjs-ng"
 Type: files; Name: "{app}\tools\node\node.exe"
 Type: files; Name: "{app}\tools\node\LICENSE"
 Type: dirifempty; Name: "{app}\tools\node"
@@ -169,8 +187,24 @@ Type: dirifempty; Name: "{app}\maintenance"
 Type: filesandordirs; Name: "{app}\tools"
 Type: dirifempty; Name: "{app}"
 
-#if Edition == "Lite"
 [Code]
+function RelaunchAfterUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
+end;
+
+function ReplacePlugins: Boolean;
+var Stamp: AnsiString;
+begin
+  // Keep a Lite user's downloaded full set only when it belongs to this exact LibVLC build.
+  Result := True;
+#if Edition == "Lite"
+  if LoadStringFromFile(ExpandConstant('{app}\plugins\.release-digest'), Stamp) then
+    Result := Trim(String(Stamp)) <> 'sha256:{#PluginsSHA}';
+#endif
+end;
+
+#if Edition == "Lite"
 const
 #ifdef OfflineFixture
   #ifndef TestBuild
@@ -180,8 +214,8 @@ const
 #else
   ReleaseURL = 'https://github.com/Diagoo1/VLC-Modern/releases/download/components-v1/';
 #endif
-  PluginsArchive = 'VLC-Modern-LibVLC3-971959D4-x86-Plugins.zip';
-  PluginsSHA = '452c93c5f119bb4e81cffc2b497d49cb30cac712917cae08bef6f3f90c03d3a3';
+  PluginsArchive = '{#PluginsArchive}';
+  PluginsSHA = '{#PluginsSHA}';
   FFmpegArchive = 'VLC-Modern-FFmpeg-Windows-x64.zip';
   FFmpegSHA = '609355d6ca814f0c8fb3f4089825846ef86df1ffffe0f850e573645ded20e132';
 

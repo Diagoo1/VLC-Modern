@@ -1,0 +1,6 @@
+LIBRARY iptvxz
+EXPORTS
+    iptv_xz_abi
+    iptv_xz_create
+    iptv_xz_step
+    iptv_xz_destroy

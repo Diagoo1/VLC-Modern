@@ -64,6 +64,7 @@
   "Disc": "Disque",
   "Capture Device": "Périphérique de capture",
   "Live TV & IPTV": "TV en direct et IPTV",
+  "Streaming Services": "Services de streaming",
   "IPTV Home": "Accueil IPTV",
   "Categories": "Catégories",
   "CATEGORIES": "CATÉGORIES",
@@ -939,5 +940,15 @@
   "IPTV & Live Stream Studio (F8)": "Studio IPTV et direct (F8)",
   "Downloading update %s… %d%%": "Téléchargement de la mise à jour %s… %d%%",
   "Update download failed. Try again.": "Échec du téléchargement. Réessayez.",
-  "The update installer could not start.": "Impossible de lancer l’installation."
+  "The update installer could not start.": "Impossible de lancer l’installation.",
+  "Playback controls": "Commandes de lecture",
+  "Quick search": "Recherche rapide",
+  "Search player commands": "Rechercher une commande",
+  "No matching commands": "Aucune commande correspondante",
+  "This folder is empty": "Ce dossier est vide",
+  "IPTV library tools...": "Outils de la bibliothèque IPTV...",
+  "Up": "Remonter",
+  "Select": "Sélectionner",
+  "Open": "Ouvrir",
+  "All Files": "Tous les fichiers"
 }

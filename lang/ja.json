@@ -226,6 +226,7 @@
   "Disc": "ディスク",
   "Capture Device": "キャプチャ機器",
   "Live TV & IPTV": "ライブテレビとIPTV",
+  "Streaming Services": "ストリーミングサービス",
   "Convert": "コンバーター",
   "Stream": "ストリーム",
   "Save": "保存する",
@@ -926,5 +927,15 @@
   "Transparent": "透明",
   "Video Formats (.mp4, .mkv, .avi, .mov, .wmv, .webm, .flv, .ts)": "動画形式 (.mp4, .mkv, .avi, .mov, .wmv, .webm, .flv, .ts)",
   "Audio Formats (.mp3, .flac, .wav, .aac, .m4a, .ogg, .wma)": "音声形式 (.mp3, .flac, .wav, .aac, .m4a, .ogg, .wma)",
-  "Playlist Files (.m3u, .m3u8, .pls, .xspf)": "プレイリスト (.m3u, .m3u8, .pls, .xspf)"
+  "Playlist Files (.m3u, .m3u8, .pls, .xspf)": "プレイリスト (.m3u, .m3u8, .pls, .xspf)",
+  "Playback controls": "再生コントロール",
+  "Quick search": "クイック検索",
+  "Search player commands": "プレーヤーのコマンドを検索",
+  "No matching commands": "一致するコマンドはありません",
+  "This folder is empty": "このフォルダーは空です",
+  "IPTV library tools...": "IPTV ライブラリ ツール...",
+  "Up": "上へ",
+  "Select": "選択",
+  "Open": "開く",
+  "All Files": "すべてのファイル"
 }

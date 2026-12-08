@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "note": "Pinned inputs for the native Windows build recipe and the separate thin-launcher cross-build. Actual build status and hashes are recorded in each produced bundle receipt. Cross-compilation does not establish Windows execution; target runtime acceptance is required before activation.",
+  "yt_dlp_source": {
+    "name": "yt-dlp-source-6f73a8d1664a58cdef8c25f01ffb5ab9cf730408.tar.gz",
+    "url": "https://github.com/yt-dlp/yt-dlp/archive/6f73a8d1664a58cdef8c25f01ffb5ab9cf730408.tar.gz",
+    "sha256": "b166214b906f15aaf4c5aa30f92deee8bb50f70b43fe19c0f31e3dd123192cac",
+    "size": 3090283,
+    "commit": "6f73a8d1664a58cdef8c25f01ffb5ab9cf730408"
+  },
+  "python_version": "3.14.10",
+  "python_compatibility_source": "https://github.com/adang1345/PythonVista/tree/v3.14.10",
+  "python": {
+    "x86": {
+      "name": "pythonx86.3.14.10.nupkg",
+      "url": "https://github.com/adang1345/PythonVista/releases/download/v3.14.10/pythonx86.3.14.10.nupkg",
+      "sha256": "0d68bdd494e3a1195ec6cf98c755f27b1a3c622c8da74b99084f3bab6b5ec706",
+      "size": 13695544
+    },
+    "x64": {
+      "name": "python.3.14.10.nupkg",
+      "url": "https://github.com/adang1345/PythonVista/releases/download/v3.14.10/python.3.14.10.nupkg",
+      "sha256": "baf47d5734cad95bd3dcf0ab32a8a35ee06f769a91b638e3ab5676049e3cb71d",
+      "size": 15247908
+    }
+  },
+  "upstream_tag": "2026.11.23"
+}

@@ -1,0 +1,9 @@
+{
+  "project": "https://github.com/video-dev/hls.js",
+  "version": "1.6.19",
+  "archive_url": "https://registry.npmjs.org/hls.js/-/hls.js-1.6.19.tgz",
+  "archive_sha256": "a35046767c8dff431fb02b565451d1214378ffc48928355f3622d4702ec2aca0",
+  "hls.min.js_sha256": "72b87a6e58db623feca73ab370970c1126ec06eb3dcd0a67fd14b47b6340b820",
+  "license": "Apache-2.0",
+  "bytes": 543243
+}

@@ -136,15 +136,13 @@ object FrmCustomize: TFrmCustomize
       Height = 15
       Caption = 'Bottom Dock Height:'
     end
-    object cboDockHeight: TComboBox
+    object cboDockHeight: TPlayerDropList
       Left = 140
       Top = 138
       Width = 180
       Height = 23
-      Style = csDropDownList
       ItemIndex = 1
       TabOrder = 8
-      Text = 'Standard (94 px)'
       Items.Strings = (
         'Compact (75 px)'
         'Standard (94 px)'
@@ -172,15 +170,13 @@ object FrmCustomize: TFrmCustomize
       Height = 15
       Caption = 'Card Corner Radius:'
     end
-    object cboAccentColor: TComboBox
+    object cboAccentColor: TPlayerDropList
       Left = 18
       Top = 50
       Width = 230
       Height = 23
-      Style = csDropDownList
       ItemIndex = 0
       TabOrder = 0
-      Text = 'Cyan Accent (#60CDFF)'
       Items.Strings = (
         'Cyan Accent (#60CDFF)'
         'VLC Classic Orange (#E67E22)'
@@ -188,15 +184,13 @@ object FrmCustomize: TFrmCustomize
         'Royal Purple (#9B59B6)'
         'Teal Accent (#008080)')
     end
-    object cboCornerRadius: TComboBox
+    object cboCornerRadius: TPlayerDropList
       Left = 280
       Top = 50
       Width = 230
       Height = 23
-      Style = csDropDownList
       ItemIndex = 0
       TabOrder = 1
-      Text = 'Windows 11 Fluent (10 px)'
       Items.Strings = (
         'Windows 11 Fluent (10 px)'
         'Subtle Round (6 px)'

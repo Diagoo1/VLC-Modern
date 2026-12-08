@@ -226,6 +226,7 @@
   "Disc": "Диск",
   "Capture Device": "Пристрій захоплення",
   "Live TV & IPTV": "Телевізор та IPTV",
+  "Streaming Services": "Стрімінгові сервіси",
   "Convert": "Конвертер",
   "Stream": "Потоки",
   "Save": "Зберегти",
@@ -926,5 +927,15 @@
   "Transparent": "Прозорий",
   "Video Formats (.mp4, .mkv, .avi, .mov, .wmv, .webm, .flv, .ts)": "Формати відео (.mp4, .mkv, .avi, .mov, .wmv, .webm, .flv, .ts)",
   "Audio Formats (.mp3, .flac, .wav, .aac, .m4a, .ogg, .wma)": "Формати аудіо (.mp3, .flac, .wav, .aac, .m4a, .ogg, .wma)",
-  "Playlist Files (.m3u, .m3u8, .pls, .xspf)": "Списки відтворення (.m3u, .m3u8, .pls, .xspf)"
+  "Playlist Files (.m3u, .m3u8, .pls, .xspf)": "Списки відтворення (.m3u, .m3u8, .pls, .xspf)",
+  "Playback controls": "Керування відтворенням",
+  "Quick search": "Швидкий пошук",
+  "Search player commands": "Пошук команд програвача",
+  "No matching commands": "Відповідних команд немає",
+  "This folder is empty": "Ця папка порожня",
+  "IPTV library tools...": "Інструменти бібліотеки IPTV...",
+  "Up": "Вгору",
+  "Select": "Вибрати",
+  "Open": "Відкрити",
+  "All Files": "Усі файли"
 }

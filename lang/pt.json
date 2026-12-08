@@ -226,6 +226,7 @@
   "Disc": "Disco",
   "Capture Device": "Captura",
   "Live TV & IPTV": "TV ao vivo e IPTV",
+  "Streaming Services": "Serviços de streaming",
   "Convert": "Converter",
   "Stream": "Fluxo",
   "Save": "Gravar",
@@ -926,5 +927,15 @@
   "Transparent": "Transparente",
   "Video Formats (.mp4, .mkv, .avi, .mov, .wmv, .webm, .flv, .ts)": "Formatos de vídeo (.mp4, .mkv, .avi, .mov, .wmv, .webm, .flv, .ts)",
   "Audio Formats (.mp3, .flac, .wav, .aac, .m4a, .ogg, .wma)": "Formatos de áudio (.mp3, .flac, .wav, .aac, .m4a, .ogg, .wma)",
-  "Playlist Files (.m3u, .m3u8, .pls, .xspf)": "Listas de reprodução (.m3u, .m3u8, .pls, .xspf)"
+  "Playlist Files (.m3u, .m3u8, .pls, .xspf)": "Listas de reprodução (.m3u, .m3u8, .pls, .xspf)",
+  "Playback controls": "Controlos de reprodução",
+  "Quick search": "Pesquisa rápida",
+  "Search player commands": "Pesquisar comandos do leitor",
+  "No matching commands": "Nenhum comando correspondente",
+  "This folder is empty": "Esta pasta está vazia",
+  "IPTV library tools...": "Ferramentas da biblioteca IPTV...",
+  "Up": "Acima",
+  "Select": "Selecionar",
+  "Open": "Abrir",
+  "All Files": "Todos os arquivos"
 }

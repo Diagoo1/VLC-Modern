@@ -21,6 +21,7 @@ object FrmMediaInfo: TFrmMediaInfo
     Width = 143
     Height = 17
     Caption = 'Media & Stream Details'
+    ShowAccelChar = False
     Font.Charset = DEFAULT_CHARSET
     Font.Color = clWindowText
     Font.Height = -13

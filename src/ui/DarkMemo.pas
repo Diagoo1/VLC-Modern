@@ -13,6 +13,7 @@ type
     Dragging, Updating: Boolean;
     procedure MemoProc(var Msg: TMessage);
     procedure UpdateGeometry;
+    procedure SyncColor;
     procedure MoveTo(Y: Integer);
     procedure Metrics(out First, Maximum, Thumb: Integer);
   protected
@@ -46,12 +47,20 @@ begin
   Memo.WindowProc:=Original;
   inherited;
 end;
+// A memo hosted in a card takes the card colour, and the rail paints with the
+// memo colour: no inner frame and no darker scrollbar strip.
+procedure TDarkMemoScroll.SyncColor;
+begin
+  if (Memo.Parent is TModernCardPanel) and (Memo.Color <> TModernCardPanel(Memo.Parent).CardColor) then
+    Memo.Color := TModernCardPanel(Memo.Parent).CardColor;
+end;
 procedure TDarkMemoScroll.UpdateGeometry;
 var R: TRect; Gap: Integer;
 begin
   if Updating or (csDestroying in ComponentState) then Exit;
   Updating:=True;
   try
+    SyncColor;
     Gap:=MulDiv(10,CurrentPPI,96);
     SetBounds(Memo.ClientWidth-MulDiv(14,CurrentPPI,96),0,
       MulDiv(14,CurrentPPI,96),Memo.ClientHeight);
@@ -88,7 +97,8 @@ end;
 procedure TDarkMemoScroll.Paint;
 var First,Maximum,Thumb,Y: Integer; G: TGPGraphics; Pen: TGPPen;
 begin
-  Canvas.Brush.Color:=DP_COLOR_SURFACE;
+  SyncColor;
+  Canvas.Brush.Color:=Memo.Color;
   Canvas.FillRect(ClientRect);
   Metrics(First,Maximum,Thumb);
   if Maximum=0 then Exit;

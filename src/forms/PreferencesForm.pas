@@ -2,13 +2,13 @@
 
 interface
 
-uses SettingsStore,
+uses PlayerChrome, SettingsStore,
   Winapi.Windows, Winapi.Messages, Winapi.ShlObj, Winapi.Dwmapi, System.IOUtils, System.SysUtils, System.Classes, System.IniFiles, System.Math,
   System.Generics.Collections, System.Win.Registry, Vcl.Graphics, Vcl.Controls, Vcl.Forms, Vcl.Dialogs,
-  Vcl.StdCtrls, Vcl.ComCtrls, Vcl.ExtCtrls, CurvedControls, AdvancedSettings, SettingsNavigation;
+  Vcl.StdCtrls, Vcl.ComCtrls, Vcl.ExtCtrls, CurvedControls, AdvancedSettings, SettingsNavigation, ComboMenus, UiTween;
 
 type
-  TFrmPreferences = class(TForm)
+  TFrmPreferences = class(TPlayerWindow)
     pnlLeft: TPanel;
     lblCategoriesTitle: TLabel;
     treeCategories: TTreeView;
@@ -25,8 +25,9 @@ type
     grpStartup: TGroupBox;
     chkSingleInstance: TPlayerCheckBox;
     lblTheme: TLabel;
-    cboTheme: TComboBox;
+    cboTheme: TPlayerDropList;
     chkRememberSize: TPlayerCheckBox;
+    chkCloseToTray: TPlayerCheckBox;
     chkStartFullscreen: TPlayerCheckBox;
     chkBossKeyHide: TPlayerCheckBox;
     chkCinemaMode: TPlayerCheckBox;
@@ -36,32 +37,32 @@ type
     chkShowOSD: TPlayerCheckBox;
     chkShowFilename: TPlayerCheckBox;
     lblOsdDuration: TLabel;
-    cboOsdDuration: TComboBox;
+    cboOsdDuration: TPlayerDropList;
     lblOsdSize: TLabel;
-    cboOsdSize: TComboBox;
+    cboOsdSize: TPlayerDropList;
     grpMouse: TGroupBox;
     lblSingleClick: TLabel;
-    cboSingleClick: TComboBox;
+    cboSingleClick: TPlayerDropList;
     lblDblClick: TLabel;
-    cboDblClick: TComboBox;
+    cboDblClick: TPlayerDropList;
     chkWheelVolume: TPlayerCheckBox;
 
     // Tab 1: Playback
     tabPlayback: TTabSheet;
     grpPlaybackGen: TGroupBox;
     lblResume: TLabel;
-    cboResume: TComboBox;
+    cboResume: TPlayerDropList;
     lblAfterPlayback: TLabel;
-    cboAfterPlayback: TComboBox;
+    cboAfterPlayback: TPlayerDropList;
     chkSaveHistory: TPlayerCheckBox;
     chkAutoPlayNext: TPlayerCheckBox;
     grpSpeedJump: TGroupBox;
     lblJumpShort: TLabel;
-    cboJumpShort: TComboBox;
+    cboJumpShort: TPlayerDropList;
     lblJumpMedium: TLabel;
-    cboJumpMedium: TComboBox;
+    cboJumpMedium: TPlayerDropList;
     lblJumpLong: TLabel;
-    cboJumpLong: TComboBox;
+    cboJumpLong: TPlayerDropList;
     chkScaletempo: TPlayerCheckBox;
     chkShowSpeedOSD: TPlayerCheckBox;
 
@@ -69,22 +70,22 @@ type
     tabVideo: TTabSheet;
     grpHardware: TGroupBox;
     lblHwAccel: TLabel;
-    cboHwAccel: TComboBox;
+    cboHwAccel: TPlayerDropList;
     chkZeroCopy: TPlayerCheckBox;
     grpVideoOut: TGroupBox;
     lblVout: TLabel;
-    cboVout: TComboBox;
+    cboVout: TPlayerDropList;
     lblDeinterlace: TLabel;
-    cboDeinterlace: TComboBox;
+    cboDeinterlace: TPlayerDropList;
     chkAspectAuto: TPlayerCheckBox;
 
     // Tab 3: Audio
     tabAudio: TTabSheet;
     grpAudioOut: TGroupBox;
     lblAout: TLabel;
-    cboAout: TComboBox;
+    cboAout: TPlayerDropList;
     lblChannels: TLabel;
-    cboChannels: TComboBox;
+    cboChannels: TPlayerDropList;
     chkRememberVolume: TPlayerCheckBox;
     chkNormalizer: TPlayerCheckBox;
     grpVolumeDef: TGroupBox;
@@ -96,11 +97,11 @@ type
     tabSubtitles: TTabSheet;
     grpSubStyle: TGroupBox;
     lblSubFont: TLabel;
-    cboSubFont: TComboBox;
+    cboSubFont: TPlayerDropList;
     lblSubSize: TLabel;
-    cboSubSize: TComboBox;
+    cboSubSize: TPlayerDropList;
     lblSubEncoding: TLabel;
-    cboSubEncoding: TComboBox;
+    cboSubEncoding: TPlayerDropList;
     chkSubBold: TPlayerCheckBox;
     chkSubAutoLoad: TPlayerCheckBox;
 
@@ -108,14 +109,14 @@ type
     tabNetwork: TTabSheet;
     grpStreamBuffer: TGroupBox;
     lblNetCache: TLabel;
-    cboNetCache: TComboBox;
+    cboNetCache: TPlayerDropList;
     lblLiveEdge: TLabel;
-    cboLiveEdge: TComboBox;
+    cboLiveEdge: TPlayerDropList;
     chkHlsHardware: TPlayerCheckBox;
     grpUserAgent: TGroupBox;
     lblUserAgent: TLabel;
-    cboUserAgent: TComboBox;
-    chkPassReferer: TPlayerCheckBox;
+    cboUserAgent: TPlayerDropList;
+    chkPassReferer, chkKeepIPTVOpen: TPlayerCheckBox;
 
     // Tab 6: Associations
     tabAssociations: TTabSheet;
@@ -137,13 +138,27 @@ type
     procedure CreateParams(var Params: TCreateParams); override;
   private
     FNavigation: TSettingsNavigation;
+    FNavigationToggle: TModernVectorButton;
+    FNavigationTimer: TTimer;
+    FNavigationCollapsed: Boolean;
+    FNavigationMotion: TUiTween;
+    // One shared clock drives the rail and the native, fully interactive cards.
+    // No snapshots and no per-card timers.
+    FPageMotion: TUiTween;
+    FPageMotionPage: TTabSheet;
+    FGroupDesignTop: TDictionary<TGroupBox, Integer>;
+    FGroupDesignLeft: TDictionary<TGroupBox, Integer>;
+    FUpdatePage: TTabSheet;
+    FUpdateScheduleGroup, FUpdateCheckGroup: TGroupBox;
+    FUpdateSchedule, FUpdateDay, FUpdateHour: TPlayerDropList;
+
     FRightColumns: TList<TControl>;
     FDesignLeft: TDictionary<TControl, Integer>;
     FLayoutBusy: Boolean;
     FEnterFullscreen: TPlayerCheckBox;
     FComponentsButton: TPlayerTextButton;
     FLanguageLabel: TLabel;
-    FLanguage: TComboBox;
+    FLanguage: TPlayerDropList;
     FPageHeader: TPanel;
     FPageTitle, FPageHint: TLabel;
     FAdvanced: TAdvancedSettings;
@@ -154,16 +169,25 @@ type
     FEffectsBounds: TRect;
     FEffectsBorder: TFormBorderStyle;
     FEffectsMinWidth, FEffectsMinHeight: Integer;
+    procedure StartPageMotion;
+    procedure PositionPageMotion;
     procedure OpenComponents(Sender: TObject);
     procedure PrepareActivePage(Sender:TObject);
     procedure LoadPagePreferences(PageIndex:Integer);
     procedure RememberColumns(Page:TTabSheet);
+    procedure BuildUpdatePage;
+    procedure UpdateScheduleChanged(Sender: TObject);
+
     procedure NavigationClick(Sender: TObject);
     procedure AttachEffects(Sender: TObject);
     procedure PrepareEffects;
     procedure LayoutSettings(Sender: TObject);
+    procedure LayoutNavigation;
+    procedure ToggleNavigation(Sender: TObject);
+    procedure AnimateNavigation(Sender: TObject);
     function GetIniPath: string;
   public
+    procedure OpenUpdates;
     destructor Destroy; override;
     procedure AfterConstruction; override;
     procedure EnsurePage(PageIndex:Integer);
@@ -179,19 +203,20 @@ var
 
 implementation
 
-uses FileAssociations, PlayerDialogs, MainForm, EffectsForm, PageTransitions, RuntimeComponents, PlayerLanguage;
+uses FileAssociations, PlayerDialogs, MainForm, EffectsForm, PageTransitions, RuntimeComponents, PlayerLanguage, AboutForm;
 
 {$R *.dfm}
 
 procedure TFrmPreferences.CreateParams(var Params: TCreateParams);
 begin
   inherited;
+  // Present the rail and native settings controls in one composed window.
   Params.ExStyle := Params.ExStyle or WS_EX_COMPOSITED;
 end;
 
 type TDeferredPageAccess=class(TTabSheet);
 
-procedure SelectStoredChoice(Combo:TComboBox; const Value:string);
+procedure SelectStoredChoice(Combo:TPlayerDropList; const Value:string);
 begin
   var Index:=Combo.Items.IndexOf(Value);
   if Index<0 then Index:=Combo.Items.Add(Value);
@@ -201,6 +226,14 @@ end;
 procedure TFrmPreferences.AfterConstruction;
 begin
   inherited;
+  if PlayerIsArabic then BiDiMode := bdRightToLeftReadingOnly;
+  Font.Name := PlayerUIFont;
+  Font.Quality := fqClearTypeNatural;
+
+  PopupMode := pmExplicit;
+  PopupParent := Application.MainForm;
+  DisableAlign;
+  try
   Constraints.MinWidth := MulDiv(880, CurrentPPI, 96);
   Constraints.MinHeight := MulDiv(640, CurrentPPI, 96);
   ClientWidth := MulDiv(960, CurrentPPI, 96);
@@ -213,16 +246,18 @@ begin
   FEnterFullscreen.SetBounds(280,chkWheelVolume.Top,250,24);
   FLanguageLabel := TLabel.Create(Self);
   FLanguageLabel.Parent := grpStartup;
-  FLanguageLabel.Caption := 'Language (applies on restart)';
+  FLanguageLabel.Caption := Translate('Language');
   FLanguageLabel.SetBounds(cboTheme.Left, MulDiv(82, CurrentPPI, 96), cboTheme.Width, 22);
-  FLanguage := TComboBox.Create(Self);
+  FLanguage := TPlayerDropList.Create(Self);
   FLanguage.Name := 'InterfaceLanguage';
   FLanguage.Parent := grpStartup;
-  FLanguage.Style := csDropDownList;
   FLanguage.SetBounds(cboTheme.Left, MulDiv(104, CurrentPPI, 96), cboTheme.Width, cboTheme.Height);
+  FLanguage.Items.BeginUpdate;
+  try
   FLanguage.Items.Add(Translate(PlayerLanguageNames[0]));
   for var I := 1 to High(PlayerLanguageNames) do
     FLanguage.Items.Add(PlayerLanguageNames[I]);
+  finally FLanguage.Items.EndUpdate; end;
   for var I := 0 to cboTheme.Items.Count - 1 do
     cboTheme.Items[I] := Translate(cboTheme.Items[I]);
   FComponentsButton := TPlayerTextButton.Create(Self);
@@ -249,14 +284,36 @@ begin
   FNavigation.Parent := pnlLeft;
   FNavigation.Font.Size := 10;
   FNavigation.OnClick := NavigationClick;
+  FNavigation.Items.BeginUpdate;
+  try
   for var I := 0 to PageControlPages.PageCount - 2 do
     FNavigation.Items.Add(Translate(PageControlPages.Pages[I].Caption));
   FNavigation.Items.Add(Translate('Equalizer and audio filters'));
   FNavigation.Items.Add(Translate('Picture adjustments'));
   FNavigation.Items.Add(Translate('Audio and subtitle timing'));
+  FNavigation.Items.Add(Translate('Updates'));
+  finally FNavigation.Items.EndUpdate; end;
   FNavigation.ItemIndex := 0;
+  FNavigationToggle := TModernVectorButton.Create(Self);
+  FNavigationToggle.Parent := FNavigation;
+  FNavigationToggle.Name := 'SettingsNavigationToggle';
+  FNavigationToggle.Caption := '';
+  FNavigationToggle.IconKind := ikMenu;
+  FNavigationToggle.PremiumIcon := True;
+  FNavigationToggle.Hint := Translate('Categories');
+  FNavigationToggle.ShowHint := True;
+  FNavigationToggle.OnClick := ToggleNavigation;
+  FNavigationTimer := TTimer.Create(Self);
+  FNavigationTimer.Enabled := False;
+  // Leave time for the native controls to paint between timer messages.
+  FNavigationTimer.Interval := 10;
+  FNavigationTimer.OnTimer := AnimateNavigation;
+  FPageMotion.Reset(1);
   PageControlPages.ActivePageIndex := 0;
   lblCategoriesTitle.Visible := False;
+  // Make the native page control a stable composited child. During sidebar
+  // animation it travels with pnlMain but never resizes dozens of HWNDs.
+  PageControlPages.Align := alNone;
   FPageHeader := TPanel.Create(Self);
   FPageHeader.Parent := pnlMain;
   FPageHeader.Align := alTop;
@@ -273,8 +330,10 @@ begin
   FPageHint.SetBounds(MulDiv(23, CurrentPPI, 96), MulDiv(48, CurrentPPI, 96), 600, 20);
   FPageHint.Caption := 'Make the player feel like yours.';
   OnShow := AttachEffects;
-  FRightColumns:=TList<TControl>.Create;
+  FRightColumns := TList<TControl>.Create;
   FDesignLeft := TDictionary<TControl, Integer>.Create;
+  FGroupDesignTop := TDictionary<TGroupBox, Integer>.Create;
+  FGroupDesignLeft := TDictionary<TGroupBox, Integer>.Create;
   if PlayerIsArabic then
   begin
     FPageTitle.AutoSize := False;
@@ -285,17 +344,147 @@ begin
   RememberColumns(tabGeneral);
   PageControlPages.OnChange:=PrepareActivePage;
   LoadPagePreferences(0);
-  OnResize := LayoutSettings;
-  LayoutSettings(nil);
   ApplyPlayerAppearance(Self);
-  FNavigation.DoubleBuffered := True;
+  OnResize := LayoutSettings;
+  FNavigation.DoubleBuffered := False; // Its own retained backbuffer.
+  pnlLeft.DoubleBuffered := False;       // Avoid nested framebuffer copies.
+  PageControlPages.DoubleBuffered := False; // Native settings fields paint once.
+  pnlMain.DoubleBuffered := False;      // Avoid compositing the full native page on every resize.
   FPageHint.Font.Color := DP_COLOR_MUTED;
   lblCategoriesTitle.Font.Color := DP_COLOR_MUTED;
+  finally
+    EnableAlign;
+  end;
+  LayoutSettings(nil);
+  // Correct start for the very first page-only animation, even if no sidebar
+  // toggle has yet occurred.
+  FNavigationMotion.Reset(pnlLeft.Width);
 end;
 
 procedure TFrmPreferences.OpenComponents(Sender: TObject);
 begin
   ShowRuntimeComponents(Self);
+end;
+
+procedure TFrmPreferences.OpenUpdates;
+begin
+  FNavigation.ItemIndex := FNavigation.Items.Count - 1;
+  NavigationClick(FNavigation);
+
+end;
+
+procedure TFrmPreferences.UpdateScheduleChanged(Sender: TObject);
+begin
+  FUpdateDay.Enabled := FUpdateSchedule.ItemIndex = 2;
+  FUpdateHour.Enabled := FUpdateSchedule.ItemIndex in [1..3];
+end;
+
+procedure TFrmPreferences.BuildUpdatePage;
+  function S(Value: Integer): Integer;
+  begin Result := MulDiv(Value, CurrentPPI, 96); end;
+  function Choice(const Caption: string; X, Y: Integer): TPlayerDropList;
+  begin
+    var LabelControl := TLabel.Create(Self);
+    LabelControl.Parent := FUpdateScheduleGroup;
+    LabelControl.Caption := Translate(Caption);
+    LabelControl.AutoSize := False;
+    if PlayerIsArabic then LabelControl.Alignment := taRightJustify;
+    PlaceLocalized(LabelControl, S(X), S(Y), S(225), S(23));
+    Result := TPlayerDropList.Create(Self);
+    Result.Parent := FUpdateScheduleGroup;
+    PlaceLocalized(Result, S(X), S(Y + 25), S(225), S(34));
+  end;
+begin
+  FUpdatePage := TTabSheet.Create(Self);
+  FUpdatePage.PageControl := PageControlPages;
+  FUpdatePage.TabVisible := False;
+  FUpdatePage.Caption := Translate('Updates');
+  var PanelWidth := Max(S(490), FUpdatePage.ClientWidth - S(36));
+  FUpdateScheduleGroup := TGroupBox.Create(Self);
+  FUpdateScheduleGroup.Parent := FUpdatePage;
+  FUpdateScheduleGroup.Caption := Translate('Update schedule');
+  PlaceLocalized(FUpdateScheduleGroup, S(12), S(14), PanelWidth, S(176));
+  FUpdateScheduleGroup.Anchors := [akLeft, akTop, akRight];
+  FUpdateSchedule := Choice('Automatic update checks', 18, 26);
+  for var Value in ['On startup', 'Every day', 'Every week', 'Every month', 'Never'] do
+    FUpdateSchedule.Items.Add(Translate(Value));
+  FUpdateDay := Choice('Day of the week', 254, 26);
+  for var Day in ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'] do
+    FUpdateDay.Items.Add(Translate(Day));
+  FUpdateHour := Choice('Check at (local time)', 18, 100);
+  for var Hour := 0 to 23 do FUpdateHour.Items.Add(Format('%.2d:00', [Hour]));
+  FUpdateCheckGroup := TGroupBox.Create(Self);
+  FUpdateCheckGroup.Parent := FUpdatePage;
+  FUpdateCheckGroup.Caption := Translate('Check and install');
+  PlaceLocalized(FUpdateCheckGroup, S(12), S(214), PanelWidth, S(137));
+  FUpdateCheckGroup.Anchors := [akLeft, akTop, akRight];
+  var UpdateCard := FUpdateCheckGroup;
+  var CheckButton := TPlayerTextButton.Create(Self);
+  CheckButton.Parent := UpdateCard;
+  CheckButton.Caption := Translate('Check for updates');
+  CheckButton.IsAccent := True;
+  PlaceLocalized(CheckButton, S(18), S(74), S(216), S(36));
+  var Status := TLabel.Create(Self);
+  Status.Parent := UpdateCard;
+  Status.AutoSize := False;
+  Status.WordWrap := True;
+  if PlayerIsArabic then Status.Alignment := taRightJustify;
+  Status.Caption := Translate('Check for a newer release of VLC Modern.');
+  PlaceLocalized(Status, S(18), S(28), PanelWidth - S(36), S(37));
+  var ProgressFrame := TModernCardPanel.Create(Self);
+  ProgressFrame.Parent := UpdateCard;
+  ProgressFrame.CardColor := DP_COLOR_ELEVATED;
+  ProgressFrame.BorderColor := DP_COLOR_BORDER;
+  ProgressFrame.CornerRadius := 10;
+  PlaceLocalized(ProgressFrame, S(250), S(74), Max(S(100), PanelWidth - S(269)), S(36));
+  ProgressFrame.Visible := False;
+  var Percent := TLabel.Create(Self);
+  Percent.Parent := ProgressFrame;
+  Percent.AutoSize := False;
+  Percent.Alignment := taCenter;
+  Percent.Layout := tlCenter;
+  Percent.Caption := '0%';
+  Percent.SetBounds(ProgressFrame.Width-S(52), 0, S(48), S(36));
+  var Track := TShape.Create(Self);
+  Track.Parent := ProgressFrame;
+  Track.SetBounds(S(12), S(15), Max(1, ProgressFrame.Width-S(68)), S(6));
+  Track.Shape := stRoundRect;
+  Track.Pen.Style := psClear;
+  Track.Brush.Color := DP_COLOR_BORDER;
+  Track.Visible := False;
+  var Fill := TShape.Create(Self);
+  Fill.Parent := ProgressFrame;
+  Fill.BoundsRect := Track.BoundsRect;
+  Fill.Width := 0;
+  Fill.Shape := stRoundRect;
+  Fill.Pen.Style := psClear;
+  Fill.Brush.Color := DP_COLOR_ACCENT;
+  Fill.Visible := False;
+  var Updater := TFrmAbout.Create(Self);
+  Updater.AttachUpdateControls(Self, CheckButton, Status, Track, Fill, ProgressFrame, Percent);
+  FUpdateSchedule.OnChange := UpdateScheduleChanged;
+  var Ini := TAppSettings.Create(GetIniPath);
+  try
+    FUpdateSchedule.ItemIndex := EnsureRange(Ini.ReadInteger('Updates','Schedule',0),0,4);
+    FUpdateDay.ItemIndex := EnsureRange(Ini.ReadInteger('Updates','Day',2)-1,0,6);
+    FUpdateHour.ItemIndex := EnsureRange(Ini.ReadInteger('Updates','Hour',12),0,23);
+  finally Ini.Free; end;
+  UpdateScheduleChanged(nil);
+  PreparePlayerPageAppearance(FUpdatePage, True);
+  // The Updates cards are dynamically created (not streamed from a tab DFM).
+  // Retain their original vertical offsets for native, reversible entrance.
+  FGroupDesignTop.AddOrSetValue(FUpdateScheduleGroup,
+    MulDiv(FUpdateScheduleGroup.Top, 96, CurrentPPI));
+  FGroupDesignTop.AddOrSetValue(FUpdateCheckGroup,
+    MulDiv(FUpdateCheckGroup.Top, 96, CurrentPPI));
+end;
+
+function SettingsMotionTime: UInt64;
+var Counter, Frequency: Int64;
+begin
+  QueryPerformanceCounter(Counter);
+  QueryPerformanceFrequency(Frequency);
+  Result := UInt64(Counter * 1000 div Frequency);
 end;
 
 procedure TFrmPreferences.NavigationClick(Sender: TObject);
@@ -315,6 +504,7 @@ const Hints: array[0..12] of string = (
   'Keep audio and subtitles in time with the video.');
 var Started, Finished, Frequency: Int64;
 begin
+  var PreviousPage := PageControlPages.ActivePage;
   var TimingLog := GetEnvironmentVariable('VLC_PREFERENCES_TIMING_LOG');
   if TimingLog <> '' then QueryPerformanceCounter(Started);
   if FNavigation.ItemIndex < 0 then Exit;
@@ -323,11 +513,17 @@ begin
     if (FNavigation.ItemIndex in [3,4]) and Assigned(FAdvanced) then FAdvanced.QueueRefresh;
     FPageTitle.Caption := FNavigation.Items[FNavigation.ItemIndex];
     if FNavigation.ItemIndex <= High(Hints) then FPageHint.Caption := Translate(Hints[FNavigation.ItemIndex]);
-    if FNavigation.ItemIndex < FEffectsPage.PageIndex then SelectPageAnimated(PageControlPages, FNavigation.ItemIndex)
+    if FNavigation.ItemIndex = FNavigation.Items.Count - 1 then
+    begin
+      if FUpdatePage = nil then BuildUpdatePage;
+      FPageHint.Caption := Translate('Check for new versions and choose when to check automatically.');
+      PageControlPages.ActivePageIndex := FUpdatePage.PageIndex;
+    end
+    else if FNavigation.ItemIndex < FEffectsPage.PageIndex then PageControlPages.ActivePageIndex := FNavigation.ItemIndex
     else
     begin
       AttachEffects(nil);
-      SelectPageAnimated(PageControlPages, FEffectsPage.PageIndex);
+      PageControlPages.ActivePageIndex := FEffectsPage.PageIndex;
       if Assigned(FrmEffects) then
       begin
         var EffectIndex := FNavigation.ItemIndex - FEffectsPage.PageIndex;
@@ -335,8 +531,10 @@ begin
       end;
     end;
   finally
-    if pnlMain.Showing then
-      RedrawWindow(pnlMain.Handle, nil, 0, RDW_INVALIDATE or RDW_ALLCHILDREN);
+    // The old page-switch path invalidated the same deep VCL tree twice,
+    // forcing Cairo controls to erase/repaint. The page control paints its
+    // newly active page; animate its native group panels on the common clock.
+    if PageControlPages.ActivePage <> PreviousPage then StartPageMotion;
   end;
   if TimingLog <> '' then
   begin
@@ -350,28 +548,180 @@ begin
   end;
 end;
 
+procedure TFrmPreferences.StartPageMotion;
+begin
+  // A rapid second section switch continues from the current interpolated
+  // position instead of teleporting the new page back to its start offset.
+  var MotionNow := SettingsMotionTime;
+  if FPageMotion.Active then FPageMotion.Advance(MotionNow)
+  else FPageMotion.Reset(0);
+  FPageMotionPage := PageControlPages.ActivePage;
+  // All native Settings controls move through ONE PageControl HWND. Moving
+  // individual GroupBoxes/child HWNDs 60 times a second caused Cairo jitter.
+  FPageMotion.MoveTo(1, MotionNow, 245);
+  PositionPageMotion;
+  if Assigned(FNavigationTimer) then FNavigationTimer.Enabled := True;
+end;
+
+procedure TFrmPreferences.PositionPageMotion;
+var
+  Offset: Integer;
+begin
+  if not Assigned(PageControlPages) then Exit;
+  Offset := 0;
+  if FPageMotion.Active and (FPageMotionPage = PageControlPages.ActivePage) then
+  begin
+    Offset := Round((1.0 - FPageMotion.Value) * MulDiv(12, CurrentPPI, 96));
+    if PlayerIsArabic then Offset := -Offset;
+  end;
+  // A single HWND move is materially cheaper than repositioning every
+  // Settings GroupBox and each edit/dropdown/checkbox during every tick.
+  if PageControlPages.Left <> Offset then PageControlPages.Left := Offset;
+end;
+
+procedure TFrmPreferences.ToggleNavigation(Sender: TObject);
+begin
+  FNavigationCollapsed := not FNavigationCollapsed;
+  var MotionNow := SettingsMotionTime;
+  // Reverse from the width already committed to the native controls.
+  FNavigationMotion.Reset(pnlLeft.Width);
+
+  var Target := 262;
+  if FNavigationCollapsed then Target := 66;
+  FNavigationMotion.MoveTo(MulDiv(Target, CurrentPPI, 96), MotionNow, 285);
+  FNavigationTimer.Enabled := True;
+end;
+
+procedure TFrmPreferences.AnimateNavigation(Sender: TObject);
+var
+  NavWidthChanged, Profile: Boolean;
+  Started, LayoutDone, PaintDone, Frequency: Int64;
+  NewWidth: Integer;
+  Timing: TDwmTimingInfo;
+begin
+  Profile := IsConsole and (GetEnvironmentVariable('VLC_SETTINGS_FRAME_PROFILE') <> '');
+  if Profile then QueryPerformanceCounter(Started);
+
+  var NowTick := SettingsMotionTime;
+  FNavigationMotion.Advance(NowTick);
+  FPageMotion.Advance(NowTick);
+  NewWidth := Round(FNavigationMotion.Value);
+  if FNavigationMotion.Active then
+  begin
+    var EndWidth := MulDiv(262, CurrentPPI, 96);
+    if FNavigationCollapsed then EndWidth := MulDiv(66, CurrentPPI, 96);
+    // Commit the endpoint in the preceding layout pass, so one remaining
+    // pixel does not schedule its own native-control resize and repaint.
+    if Abs(NewWidth-EndWidth) <= 2 then
+    begin
+      NewWidth := EndWidth;
+      FNavigationMotion.Reset(EndWidth);
+    end;
+  end;
+  NavWidthChanged := (pnlLeft.Width <> NewWidth) and
+    (not FNavigationMotion.Active or (Abs(pnlLeft.Width-NewWidth) > 1));
+  if not NavWidthChanged then NewWidth := pnlLeft.Width;
+  if NavWidthChanged then pnlLeft.Width := NewWidth;
+  FNavigation.Compact := NewWidth <= MulDiv(70, CurrentPPI, 96);
+  // A13 postponed the *entire* native page reflow until the final tick.
+  // This made a 245px card-width jump after the rail had already stopped.
+  // A14 uses the SAME TUiTween clock and performs a bounded, active-page-only
+  // layout transaction at each changed width. The page, card borders and
+  // native input geometry therefore agree within the current frame.
+  if NavWidthChanged then LayoutSettings(FNavigationTimer)
+  else PositionPageMotion;
+  // No synchronous offscreen-page sweep on the last animation frame.
+  // A full layout here caused a last-frame pause even after the card jump was
+  // fixed. Previously loaded pages are reconciled when they become active.
+  FNavigationTimer.Enabled := FNavigationMotion.Active or FPageMotion.Active;
+  if Profile then
+  begin
+    QueryPerformanceCounter(LayoutDone);
+    if GetEnvironmentVariable('VLC_SETTINGS_FRAME_PROFILE') = '1' then
+      RedrawWindow(Handle, nil, 0, RDW_UPDATENOW or RDW_ALLCHILDREN);
+    QueryPerformanceCounter(PaintDone);
+    QueryPerformanceFrequency(Frequency);
+    Writeln(Format('FRAME start_us=%d layout_us=%d paint_us=%d rail=%d',
+      [Started * 1000000 div Frequency,
+       (LayoutDone - Started) * 1000000 div Frequency,
+       (PaintDone - LayoutDone) * 1000000 div Frequency, NewWidth]));
+    Timing := Default(TDwmTimingInfo);
+    Timing.cbSize := SizeOf(Timing);
+    if Succeeded(DwmGetCompositionTimingInfo(0, Timing)) then
+      Writeln(Format('DWM frame=%d presented_us=%d refresh_us=%d dropped=%d',
+        [Int64(Timing.cFrameDisplayed), Int64(Timing.qpcFrameDisplayed) * 1000000 div Frequency,
+         Int64(Timing.qpcRefreshPeriod) * 1000000 div Frequency, Int64(Timing.cFramesDropped)]));
+  end;
+end;
+
+procedure TFrmPreferences.LayoutNavigation;
+begin
+  var Gap := MulDiv(12, CurrentPPI, 96);
+  if Assigned(FNavigation) then
+  begin
+    var HeaderHeight := MulDiv(33, CurrentPPI, 96);
+    var CollapseWidth := MulDiv(66, CurrentPPI, 96);
+    var ExpandWidth := MulDiv(262, CurrentPPI, 96);
+    var Mix := EnsureRange((pnlLeft.ClientWidth - CollapseWidth) /
+      Max(1.0, Double(ExpandWidth - CollapseWidth)), 0.0, 1.0);
+    var ExpandedLeft := Gap;
+    if PlayerIsArabic then ExpandedLeft := ExpandWidth - Gap - HeaderHeight;
+    var CollapsedLeft := (CollapseWidth - HeaderHeight) div 2;
+    // Interpolate between FIXED endpoint positions. Recomputing the collapsed
+    // center from each transient width made the button move out, then back.
+    var ToggleLeft := Round(CollapsedLeft + (ExpandedLeft - CollapsedLeft) * Mix) - Gap div 2;
+    var ToggleTop := Gap - Gap div 2;
+    if (FNavigationToggle.Left <> ToggleLeft) or (FNavigationToggle.Top <> ToggleTop) or
+       (FNavigationToggle.Width <> HeaderHeight) or (FNavigationToggle.Height <> HeaderHeight) then
+      FNavigationToggle.SetBounds(ToggleLeft, ToggleTop, HeaderHeight, HeaderHeight);
+    var NavLeft := Gap div 2;
+    var NavTop := Gap div 2;
+    var NavWidth := Max(1, pnlLeft.ClientWidth - Gap);
+    var NavHeight := Max(1, pnlLeft.ClientHeight - Gap - NavTop);
+    if (FNavigation.Left <> NavLeft) or (FNavigation.Top <> NavTop) or
+       (FNavigation.Width <> NavWidth) or (FNavigation.Height <> NavHeight) then
+      FNavigation.SetBounds(NavLeft, NavTop, NavWidth, NavHeight);
+  end;
+end;
+
 procedure TFrmPreferences.LayoutSettings(Sender: TObject);
+  procedure PlaceIfChanged(Control: TControl; X, Y, W, H: Integer);
+  begin
+    if PlayerIsArabic and Assigned(Control.Parent) then
+      X := Control.Parent.ClientWidth - X - W;
+    if (Control.Left <> X) or (Control.Top <> Y) or
+       (Control.Width <> W) or (Control.Height <> H) then
+      Control.SetBounds(X, Y, W, H);
+  end;
 var W, H, Gap, Half, Margin: Integer; Group: TGroupBox; Child: TControl;
 begin
   if FLayoutBusy or (FRightColumns=nil) then Exit;
   FLayoutBusy:=True;
-  DisableAlign;
+  // Only the *settled* pass adjusts all tabs and the footer. Active frames
+  // touch just the page currently on screen; never DisableAlign/EnableAlign
+  // on the entire form 60 times/second (the original A11 jitter source).
+  var ActiveOnly := Sender = FNavigationTimer;
+  if not ActiveOnly then DisableAlign;
   try
   W := MulDiv(96, CurrentPPI, 96);
   H := MulDiv(32, CurrentPPI, 96);
   Gap := MulDiv(12, CurrentPPI, 96);
+  if not ActiveOnly then
+  begin
   if pnlBottom.Height <> H + Gap * 2 then pnlBottom.Height := H + Gap * 2;
-  var CancelLeft := pnlBottom.ClientWidth - W - Gap;
+  // The band spans the full window (PlayerChrome); keep the buttons the
+  // same 18 px from both window edges.
+  var Inset := MulDiv(6, CurrentPPI, 96);
+  if pnlBottom.Left > 0 then Inset := 0;
+  var CancelLeft := pnlBottom.ClientWidth - W - Gap - Inset;
   var ButtonStep := -(W + Gap);
-  var SideWidth := pnlLeft.ClientWidth - Gap * 2;
+  var SideWidth := MulDiv(262, CurrentPPI, 96) - Gap * 2;
   var FooterLeft := pnlLeft.Left - pnlBottom.Left + Gap;
   if PlayerIsArabic then
   begin
-    CancelLeft := Gap;
+    CancelLeft := Gap + Inset;
     ButtonStep := W + Gap;
-    FooterLeft := pnlBottom.ClientWidth - pnlLeft.Width + Gap;
-    FPageTitle.Width := Max(0, FPageHeader.ClientWidth - Gap * 4);
-    FPageHint.Width := FPageTitle.Width;
+    FooterLeft := pnlBottom.ClientWidth - SideWidth - Gap - Inset;
   end;
   btnCancel.SetBounds(CancelLeft, Gap, W, H);
   btnSave.SetBounds(CancelLeft + ButtonStep, Gap, W, H);
@@ -389,22 +739,60 @@ begin
     FComponentsButton.SetBounds(FooterLeft, Gap, ActionWidth, H);
     btnReset.SetBounds(FooterLeft + ActionWidth + Gap, Gap, SideWidth - Gap - ActionWidth, H);
   end;
-  if Assigned(FNavigation) then FNavigation.SetBounds(Gap, Gap,
-    SideWidth, Max(0, pnlLeft.ClientHeight - Gap * 2));
-  // Keep both columns aligned and use the available page width. Effects owns
-  // its own responsive layout and is deliberately excluded here.
+  end;
+  // Maintain a single continuous geometry for the native page. A13 kept
+  // PageControlPages at the expanded width during the entire rail tween and
+  // resized it by ~245px on the final frame. The page is a single HWND; its
+  // active GroupBoxes and their existing interactive children follow below.
+  // Geometry is calculated from the actual, already-interpolated pnlMain width.
+  var PageH := Max(1, pnlMain.ClientHeight - FPageHeader.Height);
+  var PageW := Max(1, pnlMain.ClientWidth);
+  if (PageControlPages.Top <> FPageHeader.Height) or
+     (PageControlPages.Width <> PageW) or (PageControlPages.Height <> PageH) then
+    PageControlPages.SetBounds(PageControlPages.Left, FPageHeader.Height, PageW, PageH);
+  if PlayerIsArabic then
+  begin
+    var HeaderWidth := Max(0, FPageHeader.ClientWidth - Gap * 4);
+    if FPageTitle.Width <> HeaderWidth then FPageTitle.Width := HeaderWidth;
+    if FPageHint.Width <> HeaderWidth then FPageHint.Width := HeaderWidth;
+  end;
+  LayoutNavigation;
+  PositionPageMotion;
+  if Assigned(FPageTitle) and Assigned(FPageHint) then
+  begin
+    // Fixed Cairo header: moving two VCL labels each frame created visible
+    // text flicker. The content page itself performs the short entrance.
+    var TitleLeft := MulDiv(22,CurrentPPI,96);
+    var HintLeft := MulDiv(23,CurrentPPI,96);
+    if FPageTitle.Left <> TitleLeft then FPageTitle.Left := TitleLeft;
+    if FPageHint.Left <> HintLeft then FPageHint.Left := HintLeft;
+  end;
+  // Keep both columns aligned continuously with the current page width.
+  // Effects retains its independent responsive layout.
   Margin := MulDiv(18, CurrentPPI, 96);
+
   for var P := 0 to PageControlPages.PageCount - 1 do
-    if PageControlPages.Pages[P] <> FEffectsPage then
+    if ((not ActiveOnly) or (P = PageControlPages.ActivePageIndex)) and (PageControlPages.Pages[P] <> FEffectsPage) and (PageControlPages.Pages[P] <> FUpdatePage) then
       for var I := 0 to PageControlPages.Pages[P].ControlCount - 1 do
         if PageControlPages.Pages[P].Controls[I] is TGroupBox then
         begin
           Group := TGroupBox(PageControlPages.Pages[P].Controls[I]);
           var PageWidth := PageControlPages.Pages[P].ClientWidth;
           var GroupWidth := System.Math.Max(0, PageWidth - Gap * 3);
-          var GroupLeft := Group.Left;
+          var GroupLeft := Gap;
+          var DesignLeft := 0;
+          if (not PlayerIsArabic) and FGroupDesignLeft.TryGetValue(Group, DesignLeft) then
+            GroupLeft := MulDiv(DesignLeft, CurrentPPI, 96);
           if PlayerIsArabic then GroupLeft := PageWidth - GroupWidth - Gap;
-          Group.SetBounds(GroupLeft, Group.Top, GroupWidth, Group.Height);
+          var GroupTop := Group.Top;
+          var DesignTop := 0;
+          if FGroupDesignTop.TryGetValue(Group, DesignTop) then
+            GroupTop := MulDiv(DesignTop, CurrentPPI, 96);
+          // Width, left column and right column share the same frame geometry.
+          // Only values that actually changed issue SetBounds.
+          if (Group.Left <> GroupLeft) or (Group.Top <> GroupTop) or
+             (Group.Width <> GroupWidth) then
+            Group.SetBounds(GroupLeft, GroupTop, GroupWidth, Group.Height);
           Half := Group.ClientWidth div 2;
           for var J := 0 to Group.ControlCount - 1 do
           begin
@@ -420,7 +808,7 @@ begin
               LogicalLeft := Half + Margin div 2;
             if (Group = grpStartup) and (Child is TPlayerCheckBox) then
               ChildWidth := Max(0, Half - Margin * 3 div 2);
-            if (Child is TComboBox) and (Group <> grpSpeedJump) then
+            if (Child is TPlayerDropList) and (Group <> grpSpeedJump) then
               if Child = cboUserAgent then
                 ChildWidth := Group.ClientWidth - LogicalLeft - Margin
               else ChildWidth := Half - Margin * 3 div 2;
@@ -434,30 +822,49 @@ begin
               Child.SetBounds(LogicalLeft, Child.Top, ChildWidth, Child.Height);
           end;
         end;
-  chkWheelVolume.Caption := Translate('Mouse wheel adjusts volume');
-  PlaceLocalized(chkWheelVolume, Margin, chkWheelVolume.Top,
-    grpMouse.ClientWidth div 2-Margin*2, chkWheelVolume.Height);
-  PlaceLocalized(FEnterFullscreen, grpMouse.ClientWidth div 2+Margin div 2,
-    FEnterFullscreen.Top, grpMouse.ClientWidth div 2-Margin*2, FEnterFullscreen.Height);
-  if Assigned(tbDefaultVol) then begin
-  PlaceLocalized(tbDefaultVol, Margin, tbDefaultVol.Top,
+  // Updates uses custom two-column controls; move the whole existing cards,
+  // never remake or resize their interactive children during the entrance.
+  if (FUpdatePage <> nil) and (PageControlPages.ActivePage = FUpdatePage) and
+     (FPageMotionPage = FUpdatePage) then
+    for var I := 0 to FUpdatePage.ControlCount - 1 do
+      if FUpdatePage.Controls[I] is TGroupBox then
+      begin
+        var UpdateGroup := TGroupBox(FUpdatePage.Controls[I]);
+        var UpdateTop := UpdateGroup.Top;
+        var OriginalTop := 0;
+        if FGroupDesignTop.TryGetValue(UpdateGroup, OriginalTop) then
+        begin
+          UpdateTop := MulDiv(OriginalTop, CurrentPPI, 96);
+          if UpdateGroup.Top <> UpdateTop then UpdateGroup.Top := UpdateTop;
+        end;
+      end;
+  if not ActiveOnly then chkWheelVolume.Caption := Translate('Mouse wheel adjusts volume');
+  if (not ActiveOnly) or (PageControlPages.ActivePage = tabGeneral) then
+  begin
+    PlaceIfChanged(chkWheelVolume, Margin, chkWheelVolume.Top,
+      grpMouse.ClientWidth div 2-Margin*2, chkWheelVolume.Height);
+    PlaceIfChanged(FEnterFullscreen, grpMouse.ClientWidth div 2+Margin div 2,
+      FEnterFullscreen.Top, grpMouse.ClientWidth div 2-Margin*2, FEnterFullscreen.Height);
+  end;
+  if Assigned(tbDefaultVol) and ((not ActiveOnly) or (grpVolumeDef.Parent=PageControlPages.ActivePage)) then begin
+  PlaceIfChanged(tbDefaultVol, Margin, tbDefaultVol.Top,
     grpVolumeDef.ClientWidth - Margin * 2 - MulDiv(64, CurrentPPI, 96), tbDefaultVol.Height);
-  PlaceLocalized(lblDefVolVal, grpVolumeDef.ClientWidth - Margin - MulDiv(48, CurrentPPI, 96),
+  PlaceIfChanged(lblDefVolVal, grpVolumeDef.ClientWidth - Margin - MulDiv(48, CurrentPPI, 96),
     lblDefVolVal.Top, lblDefVolVal.Width, lblDefVolVal.Height);
   end;
-  if Assigned(cboJumpShort) then begin
+  if Assigned(cboJumpShort) and ((not ActiveOnly) or (grpSpeedJump.Parent=PageControlPages.ActivePage)) then begin
   // This section has three columns, not the two-column layout used elsewhere.
   W := (grpSpeedJump.ClientWidth - Margin * 2 - Gap * 2) div 3;
-  PlaceLocalized(cboJumpShort, Margin, cboJumpShort.Top, W, cboJumpShort.Height);
-  PlaceLocalized(cboJumpMedium, Margin + W + Gap, cboJumpMedium.Top, W, cboJumpMedium.Height);
-  PlaceLocalized(cboJumpLong, Margin + (W + Gap) * 2, cboJumpLong.Top, W, cboJumpLong.Height);
+  PlaceIfChanged(cboJumpShort, Margin, cboJumpShort.Top, W, cboJumpShort.Height);
+  PlaceIfChanged(cboJumpMedium, Margin + W + Gap, cboJumpMedium.Top, W, cboJumpMedium.Height);
+  PlaceIfChanged(cboJumpLong, Margin + (W + Gap) * 2, cboJumpLong.Top, W, cboJumpLong.Height);
   lblJumpShort.Left := cboJumpShort.Left;
   lblJumpMedium.Left := cboJumpMedium.Left;
   lblJumpLong.Left := cboJumpLong.Left;
   end;
   finally
-    EnableAlign;
-    FLayoutBusy:=False;
+    if not ActiveOnly then EnableAlign;
+    FLayoutBusy := False;
   end;
 end;
 
@@ -465,6 +872,9 @@ destructor TFrmPreferences.Destroy;
 begin
   OnResize:=nil; OnShow:=nil; OnHide:=nil;
   DetachEffects(nil);
+  if Assigned(FNavigationTimer) then FNavigationTimer.Enabled := False;
+  FreeAndNil(FGroupDesignLeft);
+  FreeAndNil(FGroupDesignTop);
   FreeAndNil(FDesignLeft);
   FreeAndNil(FRightColumns);
   inherited;
@@ -527,6 +937,10 @@ begin
     if Page.Controls[I] is TGroupBox then
     begin
       var Group:=TGroupBox(Page.Controls[I]);
+      if Assigned(FGroupDesignTop) and not FGroupDesignTop.ContainsKey(Group) then
+        FGroupDesignTop.Add(Group, MulDiv(Group.Top, 96, CurrentPPI));
+      if Assigned(FGroupDesignLeft) and not FGroupDesignLeft.ContainsKey(Group) then
+        FGroupDesignLeft.Add(Group, MulDiv(Group.Left, 96, CurrentPPI));
       for var J := 0 to Group.ControlCount - 1 do
       begin
         var Child := Group.Controls[J];
@@ -558,6 +972,8 @@ begin
     // Streamed fragments contain 96-DPI design coordinates. Their parent page
     // already has the monitor PPI, so VCL does not scale these late children.
     TDeferredPageAccess(Page).ScaleControls(CurrentPPI,96);
+    if (PageIndex = 5) and PlayerIsArabic then
+      chkKeepIPTVOpen.Caption := 'إبقاء نافذة IPTV مفتوحة أثناء التشغيل';
     FPageLoaded[PageIndex]:=True;
     if PageIndex=1 then begin
       cboResume.Items[0]:='Resume automatically'; cboResume.Items[1]:='Ask before resuming';
@@ -626,7 +1042,14 @@ begin
 end;
 
 procedure TFrmPreferences.PrepareActivePage(Sender:TObject);
-begin EnsurePage(PageControlPages.ActivePageIndex); end;
+begin
+  EnsurePage(PageControlPages.ActivePageIndex);
+  // An offscreen tab may still have its previous width after sidebar motion.
+  // Size only the newly selected tab now, instead of resizing all hidden tabs
+  // during the rail animation or forcing a full layout at the final tick.
+  if Assigned(FNavigationTimer) and Assigned(FRightColumns) then
+    LayoutSettings(FNavigationTimer);
+end;
 
 procedure TFrmPreferences.LoadPreferences;
 begin
@@ -639,12 +1062,11 @@ end;
 
 procedure TFrmPreferences.FormCreate(Sender: TObject);
 begin
-  DoubleBuffered := True;
+  DoubleBuffered := False;
   if Assigned(pnlBottom) then pnlBottom.DoubleBuffered := True;
-  if Assigned(pnlLeft) then pnlLeft.DoubleBuffered := True;
-  if Assigned(PageControlPages) then PageControlPages.DoubleBuffered := True;
+  if Assigned(pnlLeft) then pnlLeft.DoubleBuffered := False;
+  if Assigned(PageControlPages) then PageControlPages.DoubleBuffered := False;
   if Assigned(FPageHeader) then FPageHeader.DoubleBuffered := True;
-  LoadPreferences;
 end;
 
 procedure TFrmPreferences.treeCategoriesChange(Sender: TObject; Node: TTreeNode);
@@ -678,6 +1100,13 @@ var
 begin
   Ini := TAppSettings.Create(GetIniPath);
   try
+    if (PageIndex < 0) and Assigned(FUpdatePage) then
+    begin
+      FUpdateSchedule.ItemIndex := EnsureRange(Ini.ReadInteger('Updates','Schedule',0),0,4);
+      FUpdateDay.ItemIndex := EnsureRange(Ini.ReadInteger('Updates','Day',2)-1,0,6);
+      FUpdateHour.ItemIndex := EnsureRange(Ini.ReadInteger('Updates','Hour',12),0,23);
+      UpdateScheduleChanged(nil);
+    end;
     // General
     if ((PageIndex<0) or (PageIndex=0)) and FPageLoaded[0] then begin
     cboTheme.ItemIndex := EnsureRange(Ini.ReadInteger('Interface', 'Theme', 0), 0, 2);
@@ -690,6 +1119,7 @@ begin
     end;
     chkSingleInstance.Checked := Ini.ReadBool('General', 'SingleInstance', True);
     chkRememberSize.Checked := Ini.ReadBool('General', 'RememberSize', True);
+    chkCloseToTray.Checked := Ini.ReadBool('General', 'CloseToTray', False);
     chkStartFullscreen.Checked := Ini.ReadBool('General', 'StartFullscreen', False);
     chkBossKeyHide.Checked := Ini.ReadBool('General', 'BossKeyHide', True);
     chkShowMenuBar.Checked := Ini.ReadBool('Interface', 'ShowMenuBar', True);
@@ -758,6 +1188,7 @@ begin
     chkHlsHardware.Checked := Ini.ReadBool('Network', 'HlsHardware', True);
     SelectStoredChoice(cboUserAgent,Ini.ReadString('Network', 'UserAgent', 'VLC/3.0.18 LibVLC/3.0.18'));
     chkPassReferer.Checked := Ini.ReadBool('Network', 'PassReferer', True);
+    chkKeepIPTVOpen.Checked := Ini.ReadBool('Network', 'KeepIPTVOpen', False);
 
     end;
     // Associations
@@ -777,6 +1208,12 @@ var
 begin
   Ini := TAppSettings.Create(GetIniPath);
   try
+    if Assigned(FUpdatePage) then
+    begin
+      Ini.WriteInteger('Updates','Schedule',FUpdateSchedule.ItemIndex);
+      Ini.WriteInteger('Updates','Day',FUpdateDay.ItemIndex+1);
+      Ini.WriteInteger('Updates','Hour',FUpdateHour.ItemIndex);
+    end;
     // General
     if FPageLoaded[0] then begin
     Ini.WriteInteger('Interface', 'Theme', cboTheme.ItemIndex);
@@ -784,6 +1221,7 @@ begin
       Ini.WriteString('Interface', 'Language', PlayerLanguageCodes[FLanguage.ItemIndex]);
     Ini.WriteBool('General', 'SingleInstance', chkSingleInstance.Checked);
     Ini.WriteBool('General', 'RememberSize', chkRememberSize.Checked);
+    Ini.WriteBool('General', 'CloseToTray', chkCloseToTray.Checked);
     Ini.WriteBool('General', 'StartFullscreen', chkStartFullscreen.Checked);
     Ini.WriteBool('General', 'BossKeyHide', chkBossKeyHide.Checked);
     Ini.WriteBool('Interface', 'ShowMenuBar', chkShowMenuBar.Checked);
@@ -852,6 +1290,7 @@ begin
     Ini.WriteBool('Network', 'HlsHardware', chkHlsHardware.Checked);
     Ini.WriteString('Network', 'UserAgent', cboUserAgent.Text);
     Ini.WriteBool('Network', 'PassReferer', chkPassReferer.Checked);
+    Ini.WriteBool('Network', 'KeepIPTVOpen', chkKeepIPTVOpen.Checked);
 
     end;
     // Associations
@@ -872,7 +1311,7 @@ begin
   if Assigned(FrmEffects) and (FrmEffects.Parent = FEffectsPage) then FrmEffects.btnSaveClick(nil);
   if Assigned(FrmMain) then FrmMain.ReloadPlayerPreferences;
   if Assigned(FrmMain) then
-    FrmMain.ShowOSD('Preferences saved; media settings apply on next open');
+    FrmMain.ShowOSD('Preferences saved successfully.');
 end;
 
 procedure TFrmPreferences.btnSaveClick(Sender: TObject);
@@ -897,6 +1336,7 @@ begin
   FLanguage.ItemIndex := 0;
   chkSingleInstance.Checked := True;
   chkRememberSize.Checked := True;
+  chkCloseToTray.Checked := False;
   chkStartFullscreen.Checked := False;
   chkBossKeyHide.Checked := True;
   chkCinemaMode.Checked := False;
@@ -947,6 +1387,7 @@ begin
   chkHlsHardware.Checked := True;
   SelectStoredChoice(cboUserAgent,'VLC/3.0.18 LibVLC/3.0.18');
   chkPassReferer.Checked := True;
+  chkKeepIPTVOpen.Checked := False;
 
   if Assigned(FAdvanced) then FAdvanced.Reset;
   PlayerMessage('Default settings restored. Select Apply or OK to save.');

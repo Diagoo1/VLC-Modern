@@ -64,6 +64,7 @@
   "Disc": "Datenträger",
   "Capture Device": "Aufnahmegerät",
   "Live TV & IPTV": "Live-TV und IPTV",
+  "Streaming Services": "Streaming-Dienste",
   "IPTV Home": "IPTV-Startseite",
   "Categories": "Kategorien",
   "CATEGORIES": "KATEGORIEN",
@@ -939,5 +940,15 @@
   "ONLINE (%dms)": "ONLINE (%d ms)",
   "Downloading update %s… %d%%": "Update %s wird heruntergeladen… %d%%",
   "Update download failed. Try again.": "Download fehlgeschlagen. Erneut versuchen.",
-  "The update installer could not start.": "Das Installationsprogramm konnte nicht starten."
+  "The update installer could not start.": "Das Installationsprogramm konnte nicht starten.",
+  "Playback controls": "Wiedergabesteuerung",
+  "Quick search": "Schnellsuche",
+  "Search player commands": "Player-Befehle suchen",
+  "No matching commands": "Keine passenden Befehle",
+  "This folder is empty": "Dieser Ordner ist leer",
+  "IPTV library tools...": "IPTV-Bibliothekswerkzeuge...",
+  "Up": "Nach oben",
+  "Select": "Auswählen",
+  "Open": "Öffnen",
+  "All Files": "Alle Dateien"
 }

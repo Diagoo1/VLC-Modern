@@ -226,6 +226,7 @@
   "Disc": "Disc",
   "Capture Device": "Capture Device",
   "Live TV & IPTV": "Live TV & IPTV",
+  "Streaming Services": "Streaming Services",
   "Convert": "Convert",
   "Stream": "Stream",
   "Save": "Save",
@@ -916,6 +917,7 @@
   "Stalker / MAC...": "Stalker / MAC...",
   "Downloading update %s… %d%%": "Downloading update %s… %d%%",
   "Update download failed. Try again.": "Update download failed. Try again.",
+  "The update was installed. Restart VLC Modern to use it.": "The update was installed. Restart VLC Modern to use it.",
   "The update installer could not start.": "The update installer could not start.",
   "Video Formats (.mp4, .mkv, .avi, .mov, .wmv, .webm, .flv, .ts)": "Video Formats (.mp4, .mkv, .avi, .mov, .wmv, .webm, .flv, .ts)",
   "Audio Formats (.mp3, .flac, .wav, .aac, .m4a, .ogg, .wma)": "Audio Formats (.mp3, .flac, .wav, .aac, .m4a, .ogg, .wma)",
@@ -926,5 +928,15 @@
   "White": "White",
   "Normal": "Normal",
   "Display real-time speed percentage badge on bottom control bar": "Display real-time speed percentage badge on bottom control bar",
-  "Fit window": "Fit window"
+  "Fit window": "Fit window",
+  "Playback controls": "Playback controls",
+  "Quick search": "Quick search",
+  "Search player commands": "Search player commands",
+  "No matching commands": "No matching commands",
+  "This folder is empty": "This folder is empty",
+  "IPTV library tools...": "IPTV library tools...",
+  "Up": "Up",
+  "Select": "Select",
+  "Open": "Open",
+  "All Files": "All Files"
 }

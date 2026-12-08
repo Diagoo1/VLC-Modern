@@ -29,36 +29,32 @@ object tabSubtitles: TTabSheet
       Height = 15
       Caption = 'Text Encoding:'
     end
-    object cboSubFont: TComboBox
+    object cboSubFont: TPlayerDropList
+      AllowCustomInput = True
       Left = 18
       Top = 46
       Width = 220
-      Height = 23
+      Height = 30
       ItemIndex = 0
       TabOrder = 0
-      Text = 'Segoe UI'
       Items.Strings = ('Segoe UI' 'Arial' 'Tahoma' 'Roboto' 'Cairo' 'Trebuchet MS')
     end
-    object cboSubSize: TComboBox
+    object cboSubSize: TPlayerDropList
       Left = 280
       Top = 46
       Width = 220
-      Height = 23
-      Style = csOwnerDrawFixed
+      Height = 30
       ItemIndex = 1
       TabOrder = 1
-      Text = 'Normal (22pt)'
       Items.Strings = ('Small (16pt)' 'Normal (22pt)' 'Large (28pt)' 'Very Large (36pt)')
     end
-    object cboSubEncoding: TComboBox
+    object cboSubEncoding: TPlayerDropList
       Left = 18
       Top = 104
       Width = 220
-      Height = 23
-      Style = csOwnerDrawFixed
+      Height = 30
       ItemIndex = 0
       TabOrder = 2
-      Text = 'Universal (UTF-8)'
       Items.Strings = (
         'Universal (UTF-8)'
         'Arabic (Windows-1256)'

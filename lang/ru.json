@@ -69,6 +69,7 @@
   "Destination": "Назначение",
   "Start": "Начать",
   "Live TV & IPTV": "Прямой эфир и IPTV",
+  "Streaming Services": "Стриминговые сервисы",
   "IPTV Home": "Главная IPTV",
   "Categories": "Категории",
   "CATEGORIES": "КАТЕГОРИИ",
@@ -938,5 +939,15 @@
   "Windows error %d.": "Ошибка Windows %d.",
   "Downloading update %s… %d%%": "Загрузка обновления %s… %d%%",
   "Update download failed. Try again.": "Не удалось загрузить обновление. Повторите попытку.",
-  "The update installer could not start.": "Не удалось запустить установщик."
+  "The update installer could not start.": "Не удалось запустить установщик.",
+  "Playback controls": "Управление воспроизведением",
+  "Quick search": "Быстрый поиск",
+  "Search player commands": "Поиск команд проигрывателя",
+  "No matching commands": "Подходящих команд нет",
+  "This folder is empty": "Эта папка пуста",
+  "IPTV library tools...": "Инструменты библиотеки IPTV...",
+  "Up": "Вверх",
+  "Select": "Выбрать",
+  "Open": "Открыть",
+  "All Files": "Все файлы"
 }

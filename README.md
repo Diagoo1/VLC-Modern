@@ -63,9 +63,10 @@ The IPTV source workflow was informed by [IPTVnator](https://github.com/4gray/ip
 
 ## Build from source
 
-1. Install Delphi 13 with its Win32 compiler, Windows SDK, and PowerShell 7.
-2. Put `dcc32` on PATH and run `build.bat` from the repository root.
-3. Place the matching **32-bit LibVLC 3.0.x** runtime files (3.0.24 is the tested engine) beside the executable.
+1. Install Delphi 13 with its Win32 compiler, the Windows SDK (for `rc.exe`), and PowerShell 7.
+2. Provide the pinned helper binaries, which are not stored in the repository: `runtime\sqlite\sqlite3.dll` (x86), `runtime\xz\x86\iptvxz.dll` (built from `native/xz`), and `runtime\native\x86\MediaNative.dll` + `DecoderHost.exe` with `runtime\native\NATIVE_PROVENANCE.json` (built by `native/build_native.py`). The build checks each one against the SHA-256 pinned in `tools/build.ps1`.
+3. Put `dcc32` on PATH and run `build.bat` from the repository root.
+4. Place the matching **32-bit LibVLC 3.0.x** runtime files (3.0.24 is the tested engine) beside the executable.
 
 ```text
 bin/
@@ -81,14 +82,20 @@ Obtain the runtime from [VideoLAN](https://www.videolan.org/vlc/).
 
 | Path | Contents |
 | --- | --- |
-| `src/core` | Playback integration and settings |
+| `src/core` | Playback, IPTV, updates and settings |
 | `src/forms` | Main window and dialogs |
 | `src/ui` | Custom controls, menus, and rendering |
-| `res` | Application icon, startup artwork, and embedded layouts |
-| `tools` | Build scripts |
+| `res` | Application icon, startup artwork, fonts and embedded layouts |
+| `lang` | Interface translations |
+| `native` | Small native helpers (C/C++) |
+| `clients/web` | Web remote |
+| `installer` | Inno Setup script for the Setup editions |
+| `tools` | Build, release and runtime scripts |
 
 ## Copyright and notices
 
-VLC Modern © 2026 Tarek Sadek.
+VLC Modern © 2026 Tarek Sadek. All rights reserved.
+
+The source code is published so you can read it, learn from it and report problems; it is not open source. You may download the official releases and use them free of charge. Copying, modifying or redistributing VLC Modern needs written permission. See [LICENSE](LICENSE) for the full terms and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the components it uses.
 
 Playback is powered by [LibVLC](https://www.videolan.org/vlc/libvlc.html), © VideoLAN and the VLC authors, licensed under LGPL-2.1-or-later. Every release package lists the licence texts and corresponding sources of its third-party components in its `licenses` folder. VLC is a trademark of VideoLAN. VLC Modern is an independent project and is not affiliated with or endorsed by VideoLAN.

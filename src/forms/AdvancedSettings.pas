@@ -2,16 +2,16 @@ unit AdvancedSettings;
 
 interface
 
-uses CurvedControls, System.Classes, Vcl.Controls, Vcl.ComCtrls, Vcl.StdCtrls, Vcl.ExtCtrls, SettingsStore;
+uses CurvedControls, System.Classes, Vcl.Controls, Vcl.ComCtrls, Vcl.StdCtrls, Vcl.ExtCtrls, SettingsStore, ComboMenus;
 
 type
   TAdvancedSettings = class(TComponent)
   private
-    Aspect, Crop, Zoom, AudioLanguage, SubLanguage, SubMargin: TComboBox;
-    AudioTrack, SubTrack, Device: TComboBox;
-    Transform, ReplayGain, ReplayPreamp, ReplayDefault: TComboBox;
-    Sharpen, Deband: TComboBox;
-    TextColor, OutlineSize, Shadow, Background: TComboBox;
+    Aspect, Crop, Zoom, AudioLanguage, SubLanguage, SubMargin: TPlayerDropList;
+    AudioTrack, SubTrack, Device: TPlayerDropList;
+    Transform, ReplayGain, ReplayPreamp, ReplayDefault: TPlayerDropList;
+    Sharpen, Deband: TPlayerDropList;
+    TextColor, OutlineSize, Shadow, Background: TPlayerDropList;
     PeakProtection: TPlayerCheckBox;
     DeviceIDs: TStringList;
     FLoading: Boolean;
@@ -46,7 +46,7 @@ constructor TAdvancedSettings.CreatePages(AOwner: TComponent; VideoPage, AudioPa
     Result.SetBounds(MulDiv(12, Page.CurrentPPI, 96), MulDiv(Top, Page.CurrentPPI, 96),
       MulDiv(546, Page.CurrentPPI, 96), MulDiv(Height, Page.CurrentPPI, 96));
   end;
-  function Choice(Parent: TGroupBox; const Caption, Values: string; X, Y: Integer; Editable: Boolean = False): TComboBox;
+  function Choice(Parent: TGroupBox; const Caption, Values: string; X, Y: Integer; Editable: Boolean = False): TPlayerDropList;
   var LabelControl: TLabel; D: Integer;
   begin
     D := Parent.CurrentPPI;
@@ -54,13 +54,13 @@ constructor TAdvancedSettings.CreatePages(AOwner: TComponent; VideoPage, AudioPa
     LabelControl.Parent := Parent;
     LabelControl.Caption := Caption;
     LabelControl.SetBounds(MulDiv(X, D, 96), MulDiv(Y, D, 96), MulDiv(240, D, 96), MulDiv(18, D, 96));
-    Result := TComboBox.Create(Self);
+    Result := TPlayerDropList.Create(Self);
     Result.Parent := Parent;
-    if Editable then Result.Style := csDropDown else Result.Style := csOwnerDrawFixed;
+    Result.AllowCustomInput := Editable;
     Result.Items.Delimiter := '|';
     Result.Items.StrictDelimiter := True;
     Result.Items.DelimitedText := Values;
-    Result.SetBounds(MulDiv(X, D, 96), MulDiv(Y + 22, D, 96), MulDiv(240, D, 96), MulDiv(28, D, 96));
+    Result.SetBounds(MulDiv(X, D, 96), MulDiv(Y + 22, D, 96), MulDiv(240, D, 96), MulDiv(30, D, 96));
     if Result.Items.Count > 0 then Result.ItemIndex := 0;
   end;
   procedure LoadButton(Parent: TGroupBox; const Caption: string; Audio: Boolean);
@@ -144,7 +144,7 @@ begin
     else if TPlayerTextButton(Sender).Tag = 1 then
       Dialog.Filter := 'Audio files|*.aac;*.ac3;*.dts;*.eac3;*.flac;*.m4a;*.mp3;*.ogg;*.opus;*.wav;*.wma|All files|*.*'
     else Dialog.Filter := 'Subtitles|*.srt;*.ass;*.ssa;*.vtt;*.sub;*.idx|All files|*.*';
-    if not Dialog.Execute then Exit;
+    if not ExecutePlayerFileDialog(Dialog) then Exit;
     var Loaded: Boolean;
     if TPlayerTextButton(Sender).Tag = 2 then Loaded := FrmMain.LoadSecondarySubtitleFile(Dialog.FileName)
     else if TPlayerTextButton(Sender).Tag = 1 then Loaded := FrmMain.LoadAudioFile(Dialog.FileName)
@@ -255,7 +255,7 @@ begin
 end;
 
 procedure TAdvancedSettings.RefreshTracks;
-  procedure FillTracks(Combo: TComboBox; Head: Plibvlc_track_description_t; Selected: Integer);
+  procedure FillTracks(Combo: TPlayerDropList; Head: Plibvlc_track_description_t; Selected: Integer);
   var Item: Plibvlc_track_description_t;
   begin
     Combo.Items.Clear;

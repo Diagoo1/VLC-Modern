@@ -2,8 +2,8 @@ unit SeekPreview;
 
 interface
 
-uses Winapi.Windows, System.SysUtils, System.Classes, System.SyncObjs,
-  Vcl.Graphics, Vcl.ExtCtrls, LibVLC;
+uses System.SysUtils, System.Classes, System.Types, Vcl.Graphics, Vcl.ExtCtrls,
+  SeekPreviewModel, SeekPreviewService;
 
 type
   TRoundedPreviewImage = class(TImage)
@@ -11,34 +11,42 @@ type
     procedure Paint; override;
   end;
 
-  // Decoder callbacks only copy pixels. All VCL work stays on the UI thread.
+  // UI facade only. HTTP, cache IO, image decoding and video work belong to
+  // the service worker. Results are polled; no worker retains a VCL callback.
   TSeekPreview = class
   private
-    FInstance: Plibvlc_instance_t;
-    FPlayer: Plibvlc_media_player_t;
-    FMedia: Plibvlc_media_t;
-    FGuard: TCriticalSection;
-    FPixels, FFrame: TBytes;
-    FPlane: Pointer;
-    FPath: string;
-    FTarget, FRequested: Int64;
-    FWaitingForFrame: Boolean;
-    FReady: Boolean;
-    FTimer: TTimer;
     FImage: TImage;
-    FLastSeek: UInt64;
+    FTimer: TTimer;
+    FService: ISeekPreviewService;
+    FSourceID, FImageSource: string;
+    FTargetMS, FImagePositionMS: Int64;
+    FHasFrame, FClosed: Boolean;
+    // Picture area of this source without its black bars; it only grows, so
+    // a dark scene never crops into the real picture.
+    FCropSource: string;
+    FCrop: System.Types.TRect;
+    FOnChanged: TNotifyEvent;
+    procedure ClearImage;
+    procedure DisplayFrame(const Pixels: TBytes; PositionMS: Int64);
     procedure Tick(Sender: TObject);
   public
-    constructor Create(Instance: Plibvlc_instance_t; Image: TImage);
+    constructor Create(Image: TImage);
     destructor Destroy; override;
-    procedure Request(const Path: string; TimeMs: Int64);
+    procedure RequestSource(const Value: TSeekPreviewRequest);
     procedure Suspend;
-    function DiagnosticState:string;
+    procedure Park;
+    procedure Close;
+    function Finished: Boolean;
+    function DiagnosticState: string;
+    property HasFrame: Boolean read FHasFrame;
+    // Media time of the picture on show (valid while HasFrame).
+    property ImagePositionMS: Int64 read FImagePositionMS;
+    property OnChanged: TNotifyEvent read FOnChanged write FOnChanged;
   end;
 
 implementation
 
-uses Winapi.GDIPAPI, Winapi.GDIPOBJ, CurvedControls, Vcl.Controls;
+uses System.Math, Winapi.GDIPAPI, Winapi.GDIPOBJ, CurvedControls, Vcl.Controls;
 
 type TPreviewGraphicAccess = class(TGraphicControl);
 
@@ -71,178 +79,199 @@ begin
   finally Texture.Free; Path.Free; G.Free; Bitmap.Free; end;
 end;
 
-type
-  TLock = function(Opaque: Pointer; Planes: PPointer): Pointer; cdecl;
-  TUnlock = procedure(Opaque, Picture: Pointer; Planes: PPointer); cdecl;
-  TDisplay = procedure(Opaque, Picture: Pointer); cdecl;
-  TSetCallbacks = procedure(Player: Plibvlc_media_player_t; Lock: TLock;
-    Unlock: TUnlock; Display: TDisplay; Opaque: Pointer); cdecl;
-  TSetFormat = procedure(Player: Plibvlc_media_player_t; Chroma: PAnsiChar;
-    Width, Height, Pitch: Cardinal); cdecl;
-
-function LockFrame(Opaque: Pointer; Planes: PPointer): Pointer; cdecl;
-begin
-  Planes^ := TSeekPreview(Opaque).FPlane;
-  Result := nil;
-end;
-
-procedure UnlockFrame(Opaque, Picture: Pointer; Planes: PPointer); cdecl;
-var P: TSeekPreview;
-begin
-  P := TSeekPreview(Opaque);
-  P.FGuard.Enter;
-  try
-    Move(P.FPlane^, P.FFrame[0], Length(P.FFrame));
-    P.FReady := True;
-  finally P.FGuard.Leave; end;
-end;
-
-constructor TSeekPreview.Create(Instance: Plibvlc_instance_t; Image: TImage);
-var Callbacks: TSetCallbacks; Format: TSetFormat; Chroma: AnsiString;
+constructor TSeekPreview.Create(Image: TImage);
 begin
   inherited Create;
-  FGuard := TCriticalSection.Create;
-  FInstance := Instance;
-  SetLength(FPixels, 176 * 100 * 4 + 31);
-  FPlane := Pointer((NativeUInt(@FPixels[0]) + 31) and not NativeUInt(31));
-  SetLength(FFrame, 176 * 100 * 4);
   FImage := Image;
-  FRequested := -1;
-  FPlayer := libvlc_media_player_new(Instance);
-  @Callbacks := GetProcAddress(GetModuleHandle('libvlc.dll'), 'libvlc_video_set_callbacks');
-  @Format := GetProcAddress(GetModuleHandle('libvlc.dll'), 'libvlc_video_set_format');
-  if (FPlayer = nil) or not Assigned(Callbacks) or not Assigned(Format) then
-    raise Exception.Create('Video preview decoder unavailable');
-  Callbacks(FPlayer, LockFrame, UnlockFrame, nil, Self);
-  Chroma := 'RV32';
-  Format(FPlayer, PAnsiChar(Chroma), 176, 100, 176 * 4);
+  FTargetMS := -1;
+  FService := NewSeekPreviewService;
   FTimer := TTimer.Create(nil);
   FTimer.Enabled := False;
-  FTimer.Interval := 50;
+  FTimer.Interval := 15; // one timer slice: a decoded frame is shown at once
   FTimer.OnTimer := Tick;
 end;
 
 destructor TSeekPreview.Destroy;
 begin
-  if FTimer <> nil then
-  begin
-    FTimer.Enabled := False;
-    FTimer.Free;
-    FTimer := nil;
-  end;
-  if FPlayer <> nil then
-  begin
-    try
-      libvlc_media_player_stop(FPlayer);
-      libvlc_media_player_release(FPlayer);
-    except
-    end;
-    FPlayer := nil;
-  end;
-  if FMedia <> nil then
-  begin
-    try
-      libvlc_media_release(FMedia);
-    except
-    end;
-    FMedia := nil;
-  end;
-  FGuard.Free;
+  FOnChanged := nil;
+  Close;
+  FreeAndNil(FTimer);
+  FImage := nil;
+  // The service owns itself until its worker exits. Closing the facade never
+  // waits on network/native IO or leaves a callback pointing at this object.
+  FService := nil;
   inherited;
 end;
 
-procedure TSeekPreview.Request(const Path: string; TimeMs: Int64);
-var Encoded, Option: UTF8String;
+procedure TSeekPreview.ClearImage;
 begin
-  // Live streams cannot seek; do not create a second network connection.
-  if not FileExists(Path) then Exit;
-  if FPath <> Path then
+  var Changed := FHasFrame;
+  FHasFrame := False;
+  FImageSource := '';
+  if FImage <> nil then
   begin
+    FImage.Visible := False;
     FImage.Picture.Assign(nil);
-    if FPlayer <> nil then libvlc_media_player_stop(FPlayer);
-    if FMedia <> nil then
-    begin
-      libvlc_media_release(FMedia);
-      FMedia := nil;
-    end;
-    Encoded := UTF8Encode(Path);
-    FMedia := libvlc_media_new_path(FInstance, PAnsiChar(Encoded));
-    if FMedia = nil then Exit;
-    Option := ':no-audio';
-    libvlc_media_add_option(FMedia, PAnsiChar(Option));
-    Option := ':no-sub-autodetect-file';
-    libvlc_media_add_option(FMedia, PAnsiChar(Option));
-    Option := ':no-osd';
-    libvlc_media_add_option(FMedia, PAnsiChar(Option));
-    Option := ':no-spu';
-    libvlc_media_add_option(FMedia, PAnsiChar(Option));
-    Option := ':avcodec-hw=none';
-    libvlc_media_add_option(FMedia, PAnsiChar(Option));
-    libvlc_media_player_set_media(FPlayer, FMedia);
-    FPath := Path;
-    FRequested := -1;
-    FWaitingForFrame := False;
-    FReady := False;
-    libvlc_media_player_play(FPlayer);
   end;
-  FTarget := TimeMs;
-  if FTimer <> nil then FTimer.Enabled := True;
+  if Changed and Assigned(FOnChanged) then FOnChanged(Self);
+end;
+
+// Rows/columns whose pixels are (almost) all black are letterbox/pillarbox
+// bars. One pass over the 176x100 frame (~17.6k pixels) per decoded picture.
+function DetectPictureArea(const Pixels: TBytes): System.Types.TRect;
+const W = SeekPreviewWidth; H = SeekPreviewHeight; Dark = 28;
+  function Lit(X, Y: Integer): Boolean;
+  begin
+    var P := (Y * W + X) * 4;
+    Result := (Pixels[P] > Dark) or (Pixels[P + 1] > Dark) or (Pixels[P + 2] > Dark);
+  end;
+  function RowLit(Y: Integer): Boolean;
+  begin
+    var N := 0;
+    for var X := 0 to W - 1 do if Lit(X, Y) then Inc(N);
+    Result := N * 50 > W; // more than 2% of the row
+  end;
+  function ColLit(X, Top, Bottom: Integer): Boolean;
+  begin
+    var N := 0;
+    for var Y := Top to Bottom - 1 do if Lit(X, Y) then Inc(N);
+    Result := N * 50 > (Bottom - Top);
+  end;
+begin
+  Result := System.Types.Rect(0, 0, W, H);
+  var Top := 0;
+  while (Top < H) and not RowLit(Top) do Inc(Top);
+  if Top >= H then Exit; // a black frame: nothing to learn from it
+  var Bottom := H;
+  while (Bottom > Top) and not RowLit(Bottom - 1) do Dec(Bottom);
+  var Left := 0;
+  while (Left < W) and not ColLit(Left, Top, Bottom) do Inc(Left);
+  var Right := W;
+  while (Right > Left) and not ColLit(Right - 1, Top, Bottom) do Dec(Right);
+  // Ignore thin noise and refuse implausible crops (titles on black etc.).
+  if Top <= 2 then Top := 0;
+  if H - Bottom <= 2 then Bottom := H;
+  if Left <= 2 then Left := 0;
+  if W - Right <= 2 then Right := W;
+  if ((Bottom - Top) * 10 < H * 4) or ((Right - Left) * 10 < W * 4) then Exit;
+  Result := System.Types.Rect(Left, Top, Right, Bottom);
+end;
+
+procedure TSeekPreview.DisplayFrame(const Pixels: TBytes; PositionMS: Int64);
+var Bitmap: TBitmap; Area: System.Types.TRect; Target: Double; NewSize, CropX, CropY, CropW, CropH, Row: Integer;
+begin
+  if (FImage = nil) or
+    (Length(Pixels) <> SeekPreviewWidth * SeekPreviewHeight * 4) then Exit;
+  // Fill the card with the picture itself (as YouTube does): drop the black
+  // bars of the frame, then centre-crop to the card's shape.
+  Area := DetectPictureArea(Pixels);
+  if (FCropSource = FSourceID) and not FCrop.IsEmpty then Area := System.Types.TRect.Union(Area, FCrop);
+  FCropSource := FSourceID;
+  FCrop := Area;
+  CropX := Area.Left; CropY := Area.Top;
+  CropW := Area.Right - Area.Left; CropH := Area.Bottom - Area.Top;
+  Target := SeekPreviewWidth / SeekPreviewHeight;
+  if (FImage.Width > 0) and (FImage.Height > 0) then Target := FImage.Width / FImage.Height;
+  if CropW / CropH > Target then
+  begin
+    NewSize := Max(1, Round(CropH * Target));
+    Inc(CropX, (CropW - NewSize) div 2);
+    CropW := NewSize;
+  end
+  else
+  begin
+    NewSize := Max(1, Round(CropW / Target));
+    Inc(CropY, (CropH - NewSize) div 2);
+    CropH := NewSize;
+  end;
+  Bitmap := TBitmap.Create;
+  try
+    Bitmap.PixelFormat := pf32bit;
+    Bitmap.SetSize(CropW, CropH);
+    // Service pixels are top-down and VCL ScanLine[0] is the top visual row
+    // (it already hides the bottom-up DIB layout), so rows copy straight across.
+    for Row := 0 to CropH - 1 do
+      Move(Pixels[((CropY + Row) * SeekPreviewWidth + CropX) * 4],
+        Bitmap.ScanLine[Row]^, CropW * 4);
+    FImage.Picture.Assign(Bitmap);
+    FImage.Visible := True;
+    FHasFrame := True;
+    FImageSource := FSourceID;
+    FImagePositionMS := PositionMS;
+  finally Bitmap.Free; end;
+  if Assigned(FOnChanged) then FOnChanged(Self);
+end;
+
+procedure TSeekPreview.RequestSource(const Value: TSeekPreviewRequest);
+begin
+  if FClosed or (FService = nil) then Exit;
+  if Value.AudioOnly or (Value.SourceID = '') or (Value.TargetMS < 0) then
+  begin Suspend; Exit; end;
+  // Keep the last picture while the next target decodes (scrubbing shows a
+  // continuous strip of frames instead of blinking empty on every move).
+  // As in the original player: the picture belongs to its file and survives
+  // a pause/leave, so a new hover on the same file shows it at once.
+  if FImageSource <> Value.SourceID then ClearImage;
+  FSourceID := Value.SourceID;
+  FTargetMS := Value.TargetMS;
+  FService.Request(Value);
+  FTimer.Enabled := True;
+  Tick(nil);
+end;
+
+procedure TSeekPreview.Tick(Sender: TObject);
+var Frame: TSeekPreviewFrame;
+begin
+  if FClosed or (FService = nil) or (FSourceID = '') then
+  begin FTimer.Enabled := False; Exit; end;
+  if not FService.TryTake(Frame) then Exit;
+  // Stay armed: a newer target may still be decoding after this frame.
+  if Frame.SourceID <> FSourceID then Exit;
+  // The answer to the newest request ends polling until the next request.
+  if Abs(Frame.PositionMS - FTargetMS) < 500 then FTimer.Enabled := False;
+  // A refused/failed attempt keeps the last picture of this source (the hover
+  // retries); clearing it made the card shrink to the time bubble and regrow.
+  if Length(Frame.Pixels) = SeekPreviewWidth * SeekPreviewHeight * 4 then
+    DisplayFrame(Frame.Pixels, Frame.PositionMS);
 end;
 
 procedure TSeekPreview.Suspend;
 begin
   if FTimer <> nil then FTimer.Enabled := False;
-  if FPlayer <> nil then libvlc_media_player_set_pause(FPlayer, 1);
-  if FWaitingForFrame then FRequested := -1;
-  FWaitingForFrame := False;
+  FSourceID := '';
+  FTargetMS := -1;
+  if FService <> nil then FService.Suspend;
+  // Keep the picture (owner's original keeps its paused decoder's last frame);
+  // a request for another file clears it in RequestSource.
 end;
 
-function TSeekPreview.DiagnosticState:string;
+// Pointer left the bar: stop pending work but keep the last picture of this
+// source, so returning to the bar shows a frame at once while the new
+// position decodes.
+procedure TSeekPreview.Park;
 begin
-  Result:=Format('target=%d requested=%d time=%d ready=%s visible=%s state=%d',[FTarget,FRequested,libvlc_media_player_get_time(FPlayer),BoolToStr(FReady,True),BoolToStr(FImage.Parent.Visible,True),Ord(libvlc_media_player_get_state(FPlayer))]);
+  if FTimer <> nil then FTimer.Enabled := False;
+  FTargetMS := -1;
+  if FService <> nil then FService.Suspend;
 end;
 
-procedure TSeekPreview.Tick(Sender: TObject);
-var Bmp: TBitmap; Row: Integer;
+procedure TSeekPreview.Close;
 begin
-  if (FImage = nil) or (FImage.Parent = nil) or not FImage.Parent.Showing then
-  begin
-    Suspend;
-    Exit;
-  end;
-  if (FTarget <> FRequested) and
-     (GetTickCount64 - FLastSeek >= 100) and
-     (not FWaitingForFrame or (GetTickCount64 - FLastSeek >= 250)) and
-     (libvlc_media_player_is_seekable(FPlayer) <> 0) then
-  begin
-    FGuard.Enter;
-    try
-      FReady := False;
-    finally FGuard.Leave; end;
-    FRequested := FTarget;
-    FWaitingForFrame := True;
-    FLastSeek := GetTickCount64;
-    libvlc_media_player_set_time(FPlayer, FRequested);
-    libvlc_media_player_set_pause(FPlayer, 0);
-  end;
-  if not FWaitingForFrame or (FRequested < 0) or
-     (Abs(libvlc_media_player_get_time(FPlayer) - FRequested) > 700) then Exit;
-  Bmp := TBitmap.Create;
-  try
-    Bmp.PixelFormat := pf32bit;
-    Bmp.SetSize(176, 100);
-    FGuard.Enter;
-    try
-      if not FReady then Exit;
-      for Row := 0 to 99 do
-        Move(FFrame[Row * 176 * 4], Bmp.ScanLine[Row]^, 176 * 4);
-      FReady := False;
-    finally FGuard.Leave; end;
-    FWaitingForFrame := False;
-    FImage.Picture.Assign(Bmp);
-    FImage.Visible := True;
-  finally Bmp.Free; end;
-  libvlc_media_player_set_pause(FPlayer, 1);
+  if FClosed then Exit;
+  FClosed := True;
+  Suspend;
+  if FService <> nil then FService.Close;
+end;
+
+function TSeekPreview.Finished: Boolean;
+begin
+  Result := (FService = nil) or FService.Finished;
+end;
+
+function TSeekPreview.DiagnosticState: string;
+begin
+  if FService = nil then Result := 'preview: idle'
+  else Result := FService.DiagnosticState;
 end;
 
 end.

@@ -30,13 +30,13 @@ object FrmOpenMedia: TFrmOpenMedia
         Height = 15
         Caption = 'Please enter a network URL (HTTP, RTSP, RTMP):'
       end
-      object cboNetworkURL: TComboBox
+      object cboNetworkURL: TPlayerDropList
+        Editable = True
         Left = 16
         Top = 45
         Width = 435
         Height = 23
         TabOrder = 0
-        Text = 'https://'
       end
       object lblNetCaching: TLabel
         Left = 16
@@ -85,12 +85,11 @@ object FrmOpenMedia: TFrmOpenMedia
         Height = 15
         Caption = 'Disc Device:'
       end
-      object cboDrives: TComboBox
+      object cboDrives: TPlayerDropList
         Left = 90
         Top = 102
         Width = 150
         Height = 23
-        Style = csDropDownList
         TabOrder = 1
       end
     end
@@ -104,15 +103,13 @@ object FrmOpenMedia: TFrmOpenMedia
         Height = 15
         Caption = 'Capture Mode:'
       end
-      object cboCaptureMode: TComboBox
+      object cboCaptureMode: TPlayerDropList
         Left = 16
         Top = 45
         Width = 250
         Height = 23
-        Style = csDropDownList
         ItemIndex = 0
         TabOrder = 0
-        Text = 'Desktop Screen Capture (screen://)'
         Items.Strings = (
           'Desktop Screen Capture (screen://)'
           'DirectShow Device (Webcam / Mic)')

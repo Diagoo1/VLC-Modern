@@ -64,6 +64,7 @@
   "Disc": "Disco",
   "Capture Device": "Dispositivo de captura",
   "Live TV & IPTV": "TV en directo e IPTV",
+  "Streaming Services": "Servicios de streaming",
   "IPTV Home": "Inicio de IPTV",
   "Categories": "Categorías",
   "CATEGORIES": "CATEGORÍAS",
@@ -939,5 +940,15 @@
   "~%d:%.2d remaining": "Quedan ~%d:%.2d",
   "Downloading update %s… %d%%": "Descargando la actualización %s… %d%%",
   "Update download failed. Try again.": "Error de descarga. Inténtalo de nuevo.",
-  "The update installer could not start.": "No se pudo iniciar el instalador."
+  "The update installer could not start.": "No se pudo iniciar el instalador.",
+  "Playback controls": "Controles de reproducción",
+  "Quick search": "Búsqueda rápida",
+  "Search player commands": "Buscar comandos del reproductor",
+  "No matching commands": "No hay comandos coincidentes",
+  "This folder is empty": "Esta carpeta está vacía",
+  "IPTV library tools...": "Herramientas de la biblioteca IPTV...",
+  "Up": "Subir",
+  "Select": "Seleccionar",
+  "Open": "Abrir",
+  "All Files": "Todos los archivos"
 }

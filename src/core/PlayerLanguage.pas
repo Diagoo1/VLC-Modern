@@ -1,4 +1,4 @@
-﻿unit PlayerLanguage;
+unit PlayerLanguage;
 
 interface
 
@@ -8,8 +8,11 @@ const
   PlayerLanguageCodes: array[0..14] of string = ('system', 'en', 'ar', 'fr', 'de', 'es', 'ru',
     'it', 'nl', 'zh_cn', 'ja', 'ko', 'pt', 'tr', 'uk');
   PlayerLanguageNames: array[0..14] of string = ('Follow system', 'English',
-    #$0627#$0644#$0639#$0631#$0628#$064A#$0629, 'Fran'#$00E7'ais', 'Deutsch', 'Espa'#$00F1'ol', 'Русский',
-    'Italiano', 'Nederlands', '简体中文', '日本語', '한국어', 'Português', 'Türkçe', 'Українська');
+    #$0627#$0644#$0639#$0631#$0628#$064A#$0629, 'Fran'#$00E7'ais', 'Deutsch',
+    'Espa'#$00F1'ol', #$0420#$0443#$0441#$0441#$043A#$0438#$0439,
+    'Italiano', 'Nederlands', #$7B80#$4F53#$4E2D#$6587, #$65E5#$672C#$8A9E,
+    #$D55C#$AD6D#$C5B4, 'Portugu'#$00EA's', 'T'#$00FC'rk'#$00E7'e',
+    #$0423#$043A#$0440#$0430#$0457#$043D#$0441#$044C#$043A#$0430);
 
 procedure InitializePlayerLanguage;
 function PlayerLanguageChoice: string;
@@ -28,10 +31,11 @@ implementation
 
 uses
   Winapi.Windows, System.Classes, System.IOUtils, System.JSON, System.TypInfo,
-  Vcl.Forms, Vcl.StdCtrls, Vcl.Graphics, SettingsStore;
+  System.Generics.Collections, Vcl.Forms, Vcl.StdCtrls, Vcl.Graphics, SettingsStore;
 
 var
   Catalog: TJSONObject;
+  CatalogMap: TDictionary<string, string>;
   Arabic, CairoLoaded, LocalizeInterface: Boolean;
   CairoRegular, CairoBold: THandle;
   CairoFontCollection: TGPPrivateFontCollection;
@@ -114,7 +118,14 @@ begin
     SetLength(Data, Resource.Size);
     Resource.ReadBuffer(Data[0], Length(Data));
     Parsed := TJSONObject.ParseJSONValue(TEncoding.UTF8.GetString(Data));
-    if Parsed is TJSONObject then Catalog := TJSONObject(Parsed)
+    if Parsed is TJSONObject then
+    begin
+      Catalog := TJSONObject(Parsed);
+      CatalogMap := TDictionary<string, string>.Create(Catalog.Count);
+      for var Pair in Catalog do
+        if Pair.JsonValue is TJSONString then
+          CatalogMap.AddOrSetValue(Pair.JsonString.Value, TJSONString(Pair.JsonValue).Value);
+    end
     else Parsed.Free;
   finally
     Resource.Free;
@@ -150,12 +161,11 @@ end;
 
 function Translate(const Source: string): string;
 var
-  Value: TJSONValue;
+  Mapped: string;
 begin
   Result := Source;
-  if Catalog = nil then Exit;
-  Value := Catalog.GetValue(Source.Trim);
-  if Value is TJSONString then Result := Value.Value;
+  if CatalogMap = nil then Exit;
+  if CatalogMap.TryGetValue(Source.Trim, Mapped) then Result := Mapped;
 end;
 
 function LocalizeMessageText(const Source: string): string;
@@ -233,7 +243,7 @@ begin
   begin
     if (Control is TComboBox) and SameText(Control.Name, 'cboNetworkURL') then
       Control.BiDiMode := bdLeftToRight
-    else
+    else if Control is TCustomForm then
       Control.BiDiMode := bdRightToLeftReadingOnly;
   end;
   if not (Control is TCustomEdit) then
@@ -246,13 +256,15 @@ begin
       if Source <> Localized then SetStrProp(Control, CaptionInfo, Localized);
     end;
   end;
-  if Arabic and (Control is TPlayerCheckBox) and not TLocalizedControlAccess(Control).AutoSize then
+  if Arabic and ((Control is TPlayerCheckBox) or (Control is TPlayerGraphicCheckBox)) and
+     not TLocalizedControlAccess(Control).AutoSize then
   begin
     var MinimumHeight := MulDiv(21, Control.CurrentPPI, 96);
     if Control.Height < MinimumHeight then Control.Height := MinimumHeight;
   end;
-  Control.Hint := Translate(Control.Hint);
-  if TLocalizedControlAccess(Control).Font.Name = 'Segoe UI' then
+  if Control.Hint <> '' then Control.Hint := Translate(Control.Hint);
+  if ((Control is TCustomForm) or not TLocalizedControlAccess(Control).ParentFont) and
+     (TLocalizedControlAccess(Control).Font.Name = 'Segoe UI') then
     TLocalizedControlAccess(Control).Font.Name := PlayerUIFont;
   if (Control is TLabel) and not TLocalizedControlAccess(Control).AutoSize and
      not TLabel(Control).WordWrap and (TLabel(Control).Caption <> '') then
@@ -278,6 +290,7 @@ end;
 initialization
 
 finalization
+  CatalogMap.Free;
   Catalog.Free;
   CairoFontCollection.Free;
   if CairoBold <> 0 then RemoveFontMemResourceEx(CairoBold);

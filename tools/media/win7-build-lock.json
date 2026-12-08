@@ -1,0 +1,42 @@
+{
+  "schema": 1,
+  "target": "Windows 7 SP1 x86/x64, classic MSVCRT, static x264 + zimg",
+  "sources": [
+    {
+      "id": "ffmpeg",
+      "version": "7.1.6",
+      "commit": "7.1.6",
+      "url": "https://ffmpeg.org/releases/ffmpeg-7.1.6.tar.xz",
+      "name": "ffmpeg-7.1.6.tar.xz",
+      "size": 11104116,
+      "sha256": "d1406dea139dba8b99409d78222272fe25fe30cc5dad7e11c70874f45e4ed17f"
+    },
+    {
+      "id": "x264",
+      "version": "31e19f92f00c7003fa115047ce50978bc98c3a0d",
+      "commit": "31e19f92f00c7003fa115047ce50978bc98c3a0d",
+      "url": "https://github.com/mirror/x264/archive/31e19f92f00c7003fa115047ce50978bc98c3a0d.tar.gz",
+      "name": "x264-31e19f92f00c7003fa115047ce50978bc98c3a0d.tar.gz",
+      "size": 943381,
+      "sha256": "d053c9d86988d6bc78237ca5205865c5ddf99c98ef4cd9927eec8f6d388f6dd9"
+    },
+    {
+      "id": "zimg",
+      "version": "3.0.6",
+      "commit": "f819b14e8f39d1282400b0d9543e8ef73c1b2bbd",
+      "url": "https://github.com/sekrit-twc/zimg/archive/f819b14e8f39d1282400b0d9543e8ef73c1b2bbd.tar.gz",
+      "name": "zimg-f819b14e8f39d1282400b0d9543e8ef73c1b2bbd.tar.gz",
+      "size": 326822,
+      "sha256": "4dc9faba466bce429226f0f5454cb7948ec2b70f6b5b6de383898227b38e51da"
+    },
+    {
+      "id": "dav1d",
+      "version": "1.5.5",
+      "commit": "6c7bee685677fd997a431302be4fea8ea4017606",
+      "url": "https://github.com/videolan/dav1d/archive/6c7bee685677fd997a431302be4fea8ea4017606.tar.gz",
+      "name": "dav1d-6c7bee685677fd997a431302be4fea8ea4017606.tar.gz",
+      "size": 1773416,
+      "sha256": "725d0ebe5bd19316aaaeee84a170b0f6f3930fc7cf53fa0c5bbe3c86ba1c2b15"
+    }
+  ]
+}

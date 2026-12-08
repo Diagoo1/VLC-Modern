@@ -226,6 +226,7 @@
   "Disc": "디스크",
   "Capture Device": "캡처 장치",
   "Live TV & IPTV": "라이브 TV 및 IPTV",
+  "Streaming Services": "스트리밍 서비스",
   "Convert": "을 읽다",
   "Stream": "스트레이트",
   "Save": "(주)",
@@ -926,5 +927,15 @@
   "Transparent": "투명",
   "Video Formats (.mp4, .mkv, .avi, .mov, .wmv, .webm, .flv, .ts)": "비디오 형식 (.mp4, .mkv, .avi, .mov, .wmv, .webm, .flv, .ts)",
   "Audio Formats (.mp3, .flac, .wav, .aac, .m4a, .ogg, .wma)": "오디오 형식 (.mp3, .flac, .wav, .aac, .m4a, .ogg, .wma)",
-  "Playlist Files (.m3u, .m3u8, .pls, .xspf)": "재생 목록 (.m3u, .m3u8, .pls, .xspf)"
+  "Playlist Files (.m3u, .m3u8, .pls, .xspf)": "재생 목록 (.m3u, .m3u8, .pls, .xspf)",
+  "Playback controls": "재생 제어",
+  "Quick search": "빠른 검색",
+  "Search player commands": "플레이어 명령 검색",
+  "No matching commands": "일치하는 명령 없음",
+  "This folder is empty": "이 폴더는 비어 있습니다",
+  "IPTV library tools...": "IPTV 라이브러리 도구...",
+  "Up": "위로",
+  "Select": "선택",
+  "Open": "열기",
+  "All Files": "모든 파일"
 }

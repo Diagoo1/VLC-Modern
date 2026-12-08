@@ -2,13 +2,13 @@ unit CustomizeForm;
 
 interface
 
-uses SettingsStore,
+uses PlayerChrome, SettingsStore,
   Winapi.Windows, Winapi.Messages, System.SysUtils, System.Classes, System.IniFiles,
   Vcl.Graphics, Vcl.Controls, Vcl.Forms, Vcl.Dialogs, Vcl.StdCtrls, Vcl.ExtCtrls,
-  CurvedControls;
+  CurvedControls, ComboMenus;
 
 type
-  TFrmCustomize = class(TForm)
+  TFrmCustomize = class(TPlayerWindow)
     grpTopBar: TGroupBox;
     chkShowMenuBar: TPlayerCheckBox;
     chkShowLiveTVBtn: TPlayerCheckBox;
@@ -22,12 +22,12 @@ type
     chkShowFullscreenBtn: TPlayerCheckBox;
     chkShowAdvControls: TPlayerCheckBox;
     lblDockHeight: TLabel;
-    cboDockHeight: TComboBox;
+    cboDockHeight: TPlayerDropList;
     grpThemeAccent: TGroupBox;
     lblAccentColor: TLabel;
-    cboAccentColor: TComboBox;
+    cboAccentColor: TPlayerDropList;
     lblCornerRadius: TLabel;
-    cboCornerRadius: TComboBox;
+    cboCornerRadius: TPlayerDropList;
     pnlBottom: TPanel;
     btnReset: TPlayerTextButton;
     btnApply: TPlayerTextButton;

@@ -2,12 +2,12 @@ unit MediaInfoForm;
 
 interface
 
-uses CurvedControls, Winapi.Windows, Winapi.Messages, System.SysUtils, System.Classes,
+uses PlayerChrome, CurvedControls, Winapi.Windows, Winapi.Messages, System.SysUtils, System.Classes,
   Vcl.Graphics, Vcl.Controls, Vcl.Forms, Vcl.Dialogs, Vcl.StdCtrls,
   Vcl.ComCtrls, Vcl.ExtCtrls, LibVLC;
 
 type
-  TFrmMediaInfo = class(TForm)
+  TFrmMediaInfo = class(TPlayerWindow)
     pnlBottom: TPanel;
     btnClose: TPlayerTextButton;
     mmoDetails: TMemo;
@@ -27,7 +27,7 @@ var
 
 implementation
 
-uses PlayerDialogs, PlayerLanguage, System.Math;
+uses PlayerDialogs, PlayerLanguage, System.Math, VideoPlaybackPolicy;
 
 {$R *.dfm}
 
@@ -46,7 +46,7 @@ begin
   FDetailsCard.CornerRadius := 12;
   mmoDetails.Parent := FDetailsCard;
   mmoDetails.AlignWithMargins := True;
-  mmoDetails.Margins.SetBounds(3,3,3,3);
+  mmoDetails.Margins.SetBounds(6,6,4,6); // clear the 12 px rounded corners
   mmoDetails.Align := alClient;
   OnResize:=LayoutInfo;
   ApplyPlayerAppearance(Self);
@@ -88,12 +88,18 @@ var
   AspectStr: PAnsiChar;
   AudioTrackCount, SpuTrackCount: Integer;
   AudioTracks, SpuTracks, CurTrack: Plibvlc_track_description_t;
-  MetaTitle, MetaArtist, MetaAlbum, MetaDate: PAnsiChar;
   S: TStringList;
+  procedure AddMeta(const Caption: string; Meta: libvlc_meta_t);
+  var Value: string;
+  begin
+    Value := LibVLCMetadataText(AMedia, Ord(Meta));
+    Value := LibVLCNetworkSafeTitle(Value, AFilePath);
+    if Value <> '' then S.Add(Caption + LibVLCDiagnosticLocation(Value));
+  end;
 begin
   S := TStringList.Create;
   try
-    if AFilePath <> '' then S.Add(Translate('File Path: ') + AFilePath);
+    if AFilePath <> '' then S.Add(Translate('File Path: ') + LibVLCDiagnosticLocation(AFilePath));
     if FileExists(AFilePath) then
     begin
       var LSize: Int64 := 0;
@@ -118,30 +124,10 @@ begin
         S.Add(Format('Duration: %.2d:%.2d:%.2d (%d ms)', [Hh, Mm, Ss, DurationMs]));
       end;
 
-      MetaTitle := libvlc_media_get_meta(AMedia, Ord(libvlc_meta_Title));
-      if MetaTitle <> nil then
-      begin
-        S.Add('Title: ' + UTF8ToString(MetaTitle));
-        libvlc_free(MetaTitle);
-      end;
-      MetaArtist := libvlc_media_get_meta(AMedia, Ord(libvlc_meta_Artist));
-      if MetaArtist <> nil then
-      begin
-        S.Add('Artist: ' + UTF8ToString(MetaArtist));
-        libvlc_free(MetaArtist);
-      end;
-      MetaAlbum := libvlc_media_get_meta(AMedia, Ord(libvlc_meta_Album));
-      if MetaAlbum <> nil then
-      begin
-        S.Add('Album: ' + UTF8ToString(MetaAlbum));
-        libvlc_free(MetaAlbum);
-      end;
-      MetaDate := libvlc_media_get_meta(AMedia, Ord(libvlc_meta_Date));
-      if MetaDate <> nil then
-      begin
-        S.Add('Year / Date: ' + UTF8ToString(MetaDate));
-        libvlc_free(MetaDate);
-      end;
+      AddMeta('Title: ', libvlc_meta_Title);
+      AddMeta('Artist: ', libvlc_meta_Artist);
+      AddMeta('Album: ', libvlc_meta_Album);
+      AddMeta('Year / Date: ', libvlc_meta_Date);
     end;
 
     S.Add('');
@@ -154,7 +140,7 @@ begin
       begin
         try
           var PArr := TracksPtr;
-          for var TI := 0 to Integer(TrackCount) - 1 do
+          for var TI := 0 to Integer(Min(TrackCount, Cardinal(256))) - 1 do
           begin
             var Trk := PArr^;
             if Trk <> nil then
@@ -168,7 +154,7 @@ begin
               begin
                 var DescP := libvlc_media_get_codec_description(Trk^.i_type, Trk^.i_codec);
                 if DescP <> nil then
-                  CodecDesc := UTF8ToString(DescP) + ' [' + FourCCStr + ']';
+                  CodecDesc := LibVLCDiagnosticLocation(UTF8ToString(DescP)) + ' [' + FourCCStr + ']';
               end;
 
               case Trk^.i_type of
@@ -178,8 +164,12 @@ begin
                   var FPS := 0.0;
                   if (VT <> nil) and (VT^.i_frame_rate_den > 0) then
                     FPS := VT^.i_frame_rate_num / VT^.i_frame_rate_den;
-                  S.Add(Format('Video Track #%d: %s | %dx%d | %.3f fps | Bitrate: %d kbps',
-                    [Trk^.i_id, CodecDesc, VT^.i_width, VT^.i_height, FPS, Trk^.i_bitrate div 1000]));
+                  if VT <> nil then
+                    S.Add(Format('Video Track #%d: %s | %dx%d | %.3f fps | Bitrate: %d kbps',
+                      [Trk^.i_id, CodecDesc, VT^.i_width, VT^.i_height, FPS, Trk^.i_bitrate div 1000]))
+                  else
+                    S.Add(Format('Video Track #%d: %s | Video details unavailable',
+                      [Trk^.i_id, CodecDesc]));
                 end;
                 libvlc_track_audio:
                 begin
@@ -193,7 +183,7 @@ begin
                 libvlc_track_text:
                 begin
                   var LangS := '';
-                  if Trk^.psz_language <> nil then LangS := ' (' + UTF8ToString(Trk^.psz_language) + ')';
+                  if Trk^.psz_language <> nil then LangS := ' (' + LibVLCDiagnosticLocation(UTF8ToString(Trk^.psz_language)) + ')';
                   S.Add(Format('Subtitle Track #%d: %s%s', [Trk^.i_id, CodecDesc, LangS]));
                 end;
               end;
@@ -222,8 +212,8 @@ begin
       AspectStr := libvlc_video_get_aspect_ratio(APlayer);
       if AspectStr <> nil then
       begin
-        S.Add('Aspect Ratio: ' + UTF8ToString(AspectStr));
-        libvlc_free(AspectStr);
+        try S.Add('Aspect Ratio: ' + LibVLCDiagnosticLocation(UTF8ToString(AspectStr)));
+        finally libvlc_free(AspectStr); end;
       end
       else
         S.Add(Translate('Aspect Ratio: Default / Auto'));
@@ -237,32 +227,49 @@ begin
     begin
       AudioTrackCount := Max(0, libvlc_audio_get_track_count(APlayer));
       S.Add(Format(Translate('Total Audio Tracks: %d'), [AudioTrackCount]));
+      var ActualDeviceID := '';
+      if TryGetLibVLCAudioDevice(APlayer, ActualDeviceID) then
+        S.Add('Observed audio output device: ' + ActualDeviceID)
+      else
+        S.Add('Observed audio output device: unavailable from the active output');
+      S.Add('Bitstream / receiver codec capability: not established by the selected device name');
+      S.Add(Format('Audio synchronization offset: %.1f ms', [libvlc_audio_get_delay(APlayer) / 1000.0]));
       AudioTracks := libvlc_audio_get_track_description(APlayer);
       CurTrack := AudioTracks;
-      while CurTrack <> nil do
-      begin
-        S.Add(Format('  - [ID %d] %s', [CurTrack^.i_id, UTF8ToString(CurTrack^.psz_name)]));
-        CurTrack := CurTrack^.p_next;
+      try
+        var Shown := 0;
+        while (CurTrack <> nil) and (Shown < 256) do
+        begin
+          var TrackName := '';
+          if CurTrack^.psz_name <> nil then TrackName := LibVLCDiagnosticLocation(UTF8ToString(CurTrack^.psz_name));
+          S.Add(Format('  - [ID %d] %s', [CurTrack^.i_id, TrackName]));
+          Inc(Shown); CurTrack := CurTrack^.p_next;
+        end;
+      finally
+        if AudioTracks <> nil then libvlc_track_description_list_release(AudioTracks);
       end;
-      if AudioTracks <> nil then
-        libvlc_track_description_list_release(AudioTracks);
     end;
 
     S.Add('');
     S.Add(Translate('Subtitles (SPU Streams)'));
     if APlayer <> nil then
     begin
-      SpuTrackCount := libvlc_video_get_spu_count(APlayer);
+      SpuTrackCount := Max(0, libvlc_video_get_spu_count(APlayer));
       S.Add(Format(Translate('Total Subtitle Tracks: %d'), [SpuTrackCount]));
       SpuTracks := libvlc_video_get_spu_description(APlayer);
       CurTrack := SpuTracks;
-      while CurTrack <> nil do
-      begin
-        S.Add(Format('  - [ID %d] %s', [CurTrack^.i_id, UTF8ToString(CurTrack^.psz_name)]));
-        CurTrack := CurTrack^.p_next;
+      try
+        var Shown := 0;
+        while (CurTrack <> nil) and (Shown < 256) do
+        begin
+          var TrackName := '';
+          if CurTrack^.psz_name <> nil then TrackName := LibVLCDiagnosticLocation(UTF8ToString(CurTrack^.psz_name));
+          S.Add(Format('  - [ID %d] %s', [CurTrack^.i_id, TrackName]));
+          Inc(Shown); CurTrack := CurTrack^.p_next;
+        end;
+      finally
+        if SpuTracks <> nil then libvlc_track_description_list_release(SpuTracks);
       end;
-      if SpuTracks <> nil then
-        libvlc_track_description_list_release(SpuTracks);
     end;
 
     S.Add('');
@@ -273,29 +280,44 @@ begin
       FillChar(Stats, SizeOf(Stats), 0);
       if Assigned(libvlc_media_get_stats) and (libvlc_media_get_stats(AMedia, @Stats) <> 0) then
       begin
-        S.Add(Format('Input Bitrate: %.1f kbps (%.2f Mbps)', [Stats.InputBitrate * 8000.0, (Stats.InputBitrate * 8.0) / 1000.0]));
-        S.Add(Format('Demux Bitrate: %.1f kbps', [Stats.DemuxBitrate * 8000.0]));
-        S.Add(Format('Data Read: %.2f MB (%d bytes)', [Stats.ReadBytes / (1024.0 * 1024.0), Stats.ReadBytes]));
+        if not IsNan(Stats.InputBitrate) and not IsInfinite(Stats.InputBitrate) and (Stats.InputBitrate >= 0) then
+          S.Add(Format('Input Bitrate: %.1f kbps (%.2f Mbps)', [Stats.InputBitrate * 8000.0, Stats.InputBitrate * 8.0]));
+        if not IsNan(Stats.DemuxBitrate) and not IsInfinite(Stats.DemuxBitrate) and (Stats.DemuxBitrate >= 0) then
+          S.Add(Format('Demux Bitrate: %.1f kbps', [Stats.DemuxBitrate * 8000.0]));
+        if Stats.ReadBytes >= 0 then
+          S.Add(Format('Data Read: %.2f MB (%d bytes)', [Stats.ReadBytes / (1024.0 * 1024.0), Stats.ReadBytes]))
+        else S.Add('Data Read: unavailable (LibVLC 3 counter range exceeded)');
         S.Add(Format('Video Frames Displayed: %d frames', [Stats.DisplayedPictures]));
         S.Add(Format('Video Frames Dropped / Lost: %d frames', [Stats.LostPictures]));
-        if (Stats.DisplayedPictures + Stats.LostPictures) > 0 then
+        if (Stats.DisplayedPictures >= 0) and (Stats.LostPictures >= 0) and
+           (Int64(Stats.DisplayedPictures) + Stats.LostPictures > 0) then
         begin
-          var DropRate := (Stats.LostPictures / (Stats.DisplayedPictures + Stats.LostPictures)) * 100.0;
-          S.Add(Format('Dropped Frames Ratio: %.2f%%', [DropRate]));
+          var DropRate := (Stats.LostPictures / (Int64(Stats.DisplayedPictures) + Stats.LostPictures)) * 100.0;
+          S.Add(Format('Dropped Frames Ratio (input lifetime): %.2f%%', [DropRate]));
         end
         else
-          S.Add('Dropped Frames Ratio: 0.00% (Smooth Playback)');
+          S.Add('Dropped Frames Ratio: N/A (no complete frame samples)');
         S.Add(Format('Audio Buffers Played: %d buffers', [Stats.PlayedAudioBuffers]));
         S.Add(Format('Audio Buffers Lost: %d buffers', [Stats.LostAudioBuffers]));
       end
       else
-        S.Add('Performance Statistics: Active stream decoding');
+        S.Add('Performance Statistics: Not available from this input');
     end;
 
     S.Add('');
     S.Add(Translate('VLC Engine'));
     if IsLibVLCLoaded then
-      S.Add(Translate('VLC Core Version: ') + string(libvlc_get_version()))
+    begin
+      S.Add(Translate('VLC Core Version: ') + LibVLCLoadedVersion);
+      S.Add('Decoder: not reported by the LibVLC 3 public statistics API');
+      S.Add('Output precision / HDR: not reported by this LibVLC 3 public track ABI');
+      S.Add('Native Direct3D11 can handle HDR output / tone mapping; source, display and driver still determine the result');
+      var NativeReason := '';
+      if NativeSDROutputAvailable(LibVLCLoadedVersion, ReadPlaybackDeviceProfile, NativeReason) then
+        S.Add('Native SDR output option: available; active color output is not verified by this diagnostic')
+      else
+        S.Add('Native SDR output option: ' + NativeReason);
+    end
     else
       S.Add('VLC Core: Not Loaded');
 

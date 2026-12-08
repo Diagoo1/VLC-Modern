@@ -1,14 +1,14 @@
-﻿unit EffectsForm;
+unit EffectsForm;
 
 interface
 
-uses SettingsStore,
+uses PlayerChrome, SettingsStore,
   Winapi.Windows, Winapi.Messages, System.SysUtils, System.Classes,
   Vcl.Graphics, Vcl.Controls, Vcl.Forms, Vcl.Dialogs, Vcl.StdCtrls,
-  Vcl.ComCtrls, Vcl.ExtCtrls, LibVLC, CurvedControls;
+  Vcl.ComCtrls, Vcl.ExtCtrls, LibVLC, CurvedControls, ComboMenus;
 
 type
-  TFrmEffects = class(TForm)
+  TFrmEffects = class(TPlayerWindow)
     PageControl1: TPageControl;
     tabAudio: TTabSheet;
     tabVideo: TTabSheet;
@@ -26,7 +26,7 @@ type
     chkEnableEQ: TPlayerCheckBox;
     chk2Pass: TPlayerCheckBox;
     lblPreset: TLabel;
-    cboPresets: TComboBox;
+    cboPresets: TPlayerDropList;
     btnResetEQ: TPlayerTextButton;
     pnlBands: TPanel;
     lblPreamp: TLabel;
@@ -80,14 +80,14 @@ type
 
     // Sync Tab
     pnlSync: TPanel;
-    grpAudioSync: TModernCardPanel;
+    grpAudioSync: TGroupBox;
     lblAudioDelay: TLabel;
     lblAudioDelayVal: TLabel;
     tbAudioDelay: TPlayerSlider;
     btnAudioDelayMinus: TPlayerTextButton;
     btnAudioDelayPlus: TPlayerTextButton;
-    grpSubSync: TModernCardPanel;
-    lblAudioSyncTitle, lblSubSyncTitle: TLabel;
+    grpSubSync: TGroupBox;
+
     lblSubDelay: TLabel;
     lblSubDelayVal: TLabel;
     tbSubDelay: TPlayerSlider;
@@ -157,6 +157,9 @@ type
     procedure PrepareEffectTabs;
     procedure SyncSyncTab;
     procedure ApplyPresetIndex(AIndex: Integer);
+    function RestoreSavedEQ(Enabled: Boolean): Boolean;
+    function CaptureProfileEQ(out Preamp: Single; out Bands: TArray<Single>): Boolean;
+    function ApplyProfileEQ(Preamp: Single; const Bands: TArray<Single>; Enabled: Boolean): Boolean;
   end;
 
 var
@@ -204,7 +207,7 @@ procedure TFrmEffects.FrameEffectPage(Page: TTabSheet);
 begin
   Page.DisableAlign;
   try
-    var Card := TModernCardPanel.Create(Self);
+    var Card := TGroupBox.Create(Self);
     var Body := TPanel.Create(Self);
     Body.BevelOuter := bvNone;
     Body.ParentBackground := False;
@@ -212,19 +215,11 @@ begin
     Body.SetBounds(0, 0, Page.ClientWidth, Page.ClientHeight);
     while Page.ControlCount > 0 do Page.Controls[0].Parent := Body;
     Card.Parent := Page;
-    Card.CardColor := DP_COLOR_SURFACE;
-    Card.BorderColor := DP_COLOR_BORDER;
+    Card.Caption := Translate(Page.Caption);
     Card.AlignWithMargins := True;
     Card.Margins.SetBounds(10, 8, 10, 8);
     Card.Align := alClient;
-    var Heading := TLabel.Create(Self);
-    Heading.Parent := Card;
-    Heading.AlignWithMargins := True;
-    Heading.Margins.SetBounds(16, 7, 16, 0);
-    Heading.Align := alTop;
-    Heading.Caption := Translate(Page.Caption);
-    Heading.Font.Style := [fsBold];
-    if PlayerIsArabic then Heading.Alignment := taRightJustify;
+
     Body.Parent := Card;
     Body.AlignWithMargins := True;
     Body.Margins.SetBounds(5, 0, 5, 5);
@@ -288,16 +283,13 @@ procedure TFrmEffects.LayoutEffects(Sender: TObject);
     else if PlayerIsArabic then L.Alignment := taRightJustify;
     PlaceLocalized(L, X, Y, W, S(27));
   end;
-  procedure SyncCard(Card: TModernCardPanel; Title, NameLabel, ValueLabel: TLabel;
+  procedure SyncCard(Card: TGroupBox; NameLabel, ValueLabel: TLabel;
     Slider: TPlayerSlider; MinusButton, PlusButton: TPlayerTextButton; Y: Integer);
   begin
     Card.SetBounds(S(20), S(Y), Max(S(260), pnlSync.ClientWidth-S(40)), S(120));
-    Card.CardColor := DP_COLOR_SURFACE;
-    Card.BorderColor := DP_COLOR_BORDER;
-    Title.Font.Style := [fsBold];
-    PlaceLabel(Title, S(18), S(10), Card.ClientWidth-S(36));
-    PlaceLabel(NameLabel, S(18), S(42), Card.ClientWidth-S(140));
-    PlaceLabel(ValueLabel, Card.ClientWidth-S(120), S(42), S(100), True);
+
+    PlaceLabel(NameLabel, S(18), S(30), Card.ClientWidth-S(140));
+    PlaceLabel(ValueLabel, Card.ClientWidth-S(120), S(30), S(100), True);
     PlaceLocalized(Slider, S(18), S(72), Card.ClientWidth-S(163), S(32));
     PlaceLocalized(MinusButton, Card.ClientWidth-S(146), S(72), S(62), S(30));
     PlaceLocalized(PlusButton, Card.ClientWidth-S(80), S(72), S(62), S(30));
@@ -330,18 +322,17 @@ begin
   if pnlAudioTop.Height <> S(56) then pnlAudioTop.Height := S(56);
   PageControl1.TabHeight := S(36);
   PageControlAudio.TabHeight := S(30);
-  if PlayerIsArabic then
-  begin
-    PlaceLocalized(chkEnableEQ, S(16), S(12), S(64), S(30));
-    PlaceLocalized(chk2Pass, S(86), S(12), S(105), S(30));
-    lblPreset.AutoSize := False;
-    lblPreset.Alignment := taRightJustify;
-    PlaceLocalized(lblPreset, S(197), S(16), S(80), S(24));
-    PlaceLocalized(cboPresets, S(286), S(12), Max(S(120), pnlAudioTop.ClientWidth - S(430)), S(30));
-  end
-  else
-    cboPresets.SetBounds(S(204), S(12), Max(S(130), pnlAudioTop.ClientWidth - S(350)), S(30));
-  PlaceLocalized(btnResetEQ, pnlAudioTop.ClientWidth - S(130), S(12), S(114), S(30));
+  var PresetX := S(226);
+  if PlayerIsArabic then PresetX := S(256);
+  PlaceLocalized(chkEnableEQ, S(16), S(12), S(66), S(32));
+  PlaceLocalized(chk2Pass, S(86), S(12), S(72), S(32));
+  lblPreset.AutoSize := False;
+  lblPreset.Layout := tlCenter;
+  if PlayerIsArabic then lblPreset.Alignment := taRightJustify;
+  PlaceLocalized(lblPreset, S(162), S(12), PresetX - S(170), S(32));
+  var ResetX := pnlAudioTop.ClientWidth - S(130);
+  PlaceLocalized(cboPresets, PresetX, S(12), Max(1, ResetX - PresetX - S(12)), S(32));
+  PlaceLocalized(btnResetEQ, ResetX, S(12), S(114), S(32));
   var Labels: array[0..10] of TLabel;
   Labels[0] := lblPreamp;
   Labels[1] := lblBand0; Labels[2] := lblBand1; Labels[3] := lblBand2;
@@ -382,10 +373,10 @@ begin
     PlaceLocalized(VideoSliders[I], S(178), Y, VideoWidth, S(32));
     PlaceLabel(VideoValues[I], S(194)+VideoWidth, Y+S(3), S(76), True);
   end;
-  PlaceLocalized(btnResetVideo, S(24), S(258), S(120), S(32));
-  SyncCard(grpAudioSync, lblAudioSyncTitle, lblAudioDelay, lblAudioDelayVal,
+  PlaceLocalized(btnResetVideo, S(24), S(258), S(176), S(32));
+  SyncCard(grpAudioSync, lblAudioDelay, lblAudioDelayVal,
     tbAudioDelay, btnAudioDelayMinus, btnAudioDelayPlus, 16);
-  SyncCard(grpSubSync, lblSubSyncTitle, lblSubDelay, lblSubDelayVal,
+  SyncCard(grpSubSync, lblSubDelay, lblSubDelayVal,
     tbSubDelay, btnSubDelayMinus, btnSubDelayPlus, 148);
   for var Check in [chkEnableCompressor, chkEnableSpatializer, chkEnableWidener] do
     PlaceLocalized(Check, S(24), S(10), Max(S(100), Check.Parent.ClientWidth - S(180)), S(30));
@@ -441,7 +432,7 @@ begin
   SyncReset.Caption := 'Reset';
   SyncReset.TabStop := True;
   PlaceLocalized(SyncReset, MulDiv(20, CurrentPPI, 96), MulDiv(280, CurrentPPI, 96),
-    MulDiv(120, CurrentPPI, 96), MulDiv(32, CurrentPPI, 96));
+    MulDiv(176, CurrentPPI, 96), MulDiv(32, CurrentPPI, 96));
   if PlayerIsArabic then SyncReset.Anchors := [akTop, akRight];
   SyncReset.OnClick := ResetPage;
 end;
@@ -647,6 +638,80 @@ begin
   end;
 end;
 
+function TFrmEffects.RestoreSavedEQ(Enabled: Boolean): Boolean;
+var Store: TAppSettings; Preamp: Single; Bands: TArray<Single>;
+begin
+  // Restore only the global EQ vector. Loading the full effects form here
+  // would also mutate video/DSP settings while selecting an audio device.
+  Preamp := 0; SetLength(Bands, 10);
+  try
+    Store := TAppSettings.Create(ExtractFilePath(ParamStr(0)) + 'VLCModern.ini');
+    try
+      Preamp := EnsureRange(Store.ReadInteger('EffectsValues', tbPreamp.Name, 0), -20, 20);
+      for var I := 0 to 9 do
+        Bands[I] := EnsureRange(Store.ReadInteger('EffectsValues', FBands[I].Name, 0), -20, 20);
+    finally Store.Free; end;
+  except
+    // A missing/unreadable baseline is flat, never the previous device curve.
+    Preamp := 0;
+    for var I := 0 to 9 do Bands[I] := 0;
+  end;
+  Result := ApplyProfileEQ(Preamp, Bands, Enabled);
+  if not Result then
+  begin
+    // If even a new native EQ cannot be created, detach the stale curve.
+    chkEnableEQ.Checked := False;
+    chkEnableEQClick(nil);
+  end;
+end;
+
+function TFrmEffects.CaptureProfileEQ(out Preamp: Single; out Bands: TArray<Single>): Boolean;
+begin
+  Result := False; Preamp := 0; Bands := nil;
+  if not IsLibVLCLoaded or (FEqualizer = nil) then Exit;
+  if libvlc_audio_equalizer_get_band_count() <> 10 then Exit;
+  Preamp := libvlc_audio_equalizer_get_preamp(FEqualizer);
+  if IsNan(Preamp) or IsInfinite(Preamp) then Exit;
+  Preamp := EnsureRange(Preamp, -20.0, 20.0);
+  SetLength(Bands, 10);
+  for var I := 0 to 9 do
+  begin
+    Bands[I] := libvlc_audio_equalizer_get_amp_at_index(FEqualizer, I);
+    if IsNan(Bands[I]) or IsInfinite(Bands[I]) then
+    begin Bands := nil; Exit; end;
+    Bands[I] := EnsureRange(Bands[I], -20.0, 20.0);
+  end;
+  Result := True;
+end;
+
+function TFrmEffects.ApplyProfileEQ(Preamp: Single; const Bands: TArray<Single>; Enabled: Boolean): Boolean;
+var NewEqualizer, Previous: Plibvlc_equalizer_t;
+begin
+  Result := False;
+  if not IsLibVLCLoaded or (Length(Bands) <> 10) or
+    IsNan(Preamp) or IsInfinite(Preamp) then Exit;
+  if libvlc_audio_equalizer_get_band_count() <> 10 then Exit;
+  for var Gain in Bands do if IsNan(Gain) or IsInfinite(Gain) then Exit;
+  NewEqualizer := libvlc_audio_equalizer_new();
+  if NewEqualizer = nil then Exit;
+  try
+    if libvlc_audio_equalizer_set_preamp(NewEqualizer, EnsureRange(Preamp, -20.0, 20.0)) <> 0 then Exit;
+    for var I := 0 to 9 do
+      if libvlc_audio_equalizer_set_amp_at_index(NewEqualizer, EnsureRange(Bands[I], -20.0, 20.0), I) <> 0 then Exit;
+    // Keep the previous settings intact if validation or native setup fails.
+    Previous := FEqualizer;
+    FEqualizer := NewEqualizer; NewEqualizer := nil;
+    if Previous <> nil then libvlc_audio_equalizer_release(Previous);
+    FUpdatingUI := True;
+    try chkEnableEQ.Checked := Enabled; finally FUpdatingUI := False; end;
+    SyncUIFromEqualizer;
+    chkEnableEQClick(nil); // central gate detaches EQ under passthrough/safe mode
+    Result := True;
+  finally
+    if NewEqualizer <> nil then libvlc_audio_equalizer_release(NewEqualizer);
+  end;
+end;
+
 procedure TFrmEffects.InitializeWithPlayer;
 begin
   ApplyEqualizer;
@@ -671,7 +736,7 @@ begin
   if not Assigned(FrmMain) or (FrmMain.MediaPlayer = nil) or not Assigned(libvlc_media_player_set_equalizer) then
     Exit;
 
-  if chkEnableEQ.Checked and (FEqualizer <> nil) then
+  if FrmMain.AudioEffectsPermitted and chkEnableEQ.Checked and (FEqualizer <> nil) then
     libvlc_media_player_set_equalizer(FrmMain.MediaPlayer, FEqualizer)
   else
     libvlc_media_player_set_equalizer(FrmMain.MediaPlayer, nil);

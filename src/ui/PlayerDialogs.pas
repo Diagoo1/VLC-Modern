@@ -1,20 +1,41 @@
-﻿unit PlayerDialogs;
+unit PlayerDialogs;
 
 interface
 
-uses Vcl.Forms, Vcl.StdCtrls, Vcl.ComCtrls;
+uses System.SysUtils, System.Classes, Vcl.Forms, Vcl.Controls, Vcl.StdCtrls, Vcl.ComCtrls, Vcl.Dialogs;
 
 type
   TOverflowHintLabel = class(TLabel);
+  TDialogListBoxClass = class of TListBox;
 
 procedure PlayerMessage(const Text: string);
-function PlayerInput(const Title, Prompt: string; var Value: string; LeftToRightValue: Boolean = False): Boolean;
+// Standard footer (primary/secondary buttons) under Content; buttons are
+// TPlayerTextButton instances, Content a TControl.
+procedure AddPlayerDialogActions(Dialog: TForm; Primary, Secondary, Content: TObject);
+// One button geometry for every action bar (Settings metrics): equal widths,
+// 32 px high, 12 px apart, EdgeMargin from the bar's sides. Buttons left of
+// the middle stay a left group, the rest a right group.
+procedure ArrangePlayerActionBar(Bar: TWinControl; Host: TCustomForm; EdgeMargin: Integer = 12);
+procedure PreparePlayerEdit(Edit: TEdit);
+function PlayerConfirm(const Title, Text: string): Boolean;
+function PlayerInput(const Title, Prompt: string; var Value: string; LeftToRightValue: Boolean = False; SecretValue: Boolean = False): Boolean;
+function ExecutePlayerFileDialog(Dialog: TOpenDialog): Boolean;
+function PlayerChooseFolder(const Title: string; var Folder: string): Boolean;
+// Video saves (owner: the standard Windows browser, not the player's picker).
+function ExecuteNativeFileDialog(Dialog: TOpenDialog): Boolean;
+function NativeChooseFolder(const Title: string; var Folder: string): Boolean;
 function PlayerResume(const Position: string; out Remember: Boolean): Boolean;
 procedure DismissPlayerHint;
+const
+  // A control with this Tag (and its children) is left alone by the dialog
+  // theming: the LibVLC video host must keep its black surface and its HWND.
+  PlayerThemeSkipTag = $7E5C;
+
 procedure InitializePlayerAppearance;
 procedure ApplyPlayerAppearance(Form: TForm; MirrorChildren: Boolean = False);
 procedure PreparePlayerPageAppearance(Page: TTabSheet; Refresh: Boolean = False);
-function PlayerChooseSubtitle(const Items: TArray<string>): Integer;
+function PlayerChooseSubtitle(const Items: TArray<string>; const Title: string = 'Select Subtitle';
+  const ListClass: TDialogListBoxClass = nil; const PrepareList: TProc<TListBox> = nil): Integer;
 
 var
   GAppClosing: Boolean = False;
@@ -22,11 +43,12 @@ var
 implementation
 
 uses
-  System.Classes, System.Types, System.UITypes, System.SysUtils, System.IOUtils, System.Math, Winapi.Windows, Winapi.Messages,
+  System.Types, System.UITypes, System.IOUtils, System.Math, System.Masks, Winapi.Windows, Winapi.Messages,
+  System.Generics.Collections, System.Generics.Defaults,
   Winapi.CommCtrl, Winapi.UxTheme, Winapi.Dwmapi,
   Vcl.Themes, Vcl.Styles, Vcl.AppEvnts,
-  System.Win.Registry, Vcl.Controls, Vcl.Graphics, Vcl.ExtCtrls, CurvedControls, PageTransitions,
-  Winapi.GDIPAPI, Winapi.GDIPOBJ, WatermarkOSD, PlayerFlyout, PlayerChrome, ComboMenus, DarkMemo, SettingsStore, CrashTrace, PlayerLanguage, PlayerMenu;
+  System.Win.Registry, Vcl.Graphics, Vcl.ExtCtrls, CurvedControls, PageTransitions,
+  Winapi.GDIPAPI, Winapi.GDIPOBJ, WatermarkOSD, PlayerFlyout, PlayerChrome, ComboMenus, DarkMemo, SettingsStore, CrashTrace, PlayerLanguage, PlayerMenu, PlayerListSkin;
 
 type
   TPlayerHint = class(THintWindow)
@@ -246,6 +268,29 @@ begin
   InvalidateRect(Wnd, nil, False);
 end;
 
+var
+  GDpiForWindowProc: function(hWnd: HWND): UINT; stdcall = nil;
+  GDpiForWindowResolved: Boolean = False;
+
+// GetDpiForWindow exists only on Windows 10 1607+. The unit imports it delayed,
+// so calling it directly would raise on Windows 7 SP1. Resolve it dynamically.
+function WindowDpi(hWnd: HWND): Integer;
+begin
+  if not GDpiForWindowResolved then
+  begin
+    GDpiForWindowResolved := True;
+    @GDpiForWindowProc := GetProcAddress(GetModuleHandle('user32.dll'), 'GetDpiForWindow');
+  end;
+  Result := 0;
+  if Assigned(GDpiForWindowProc) then Result := Integer(GDpiForWindowProc(hWnd));
+  if Result <= 0 then
+  begin
+    var ScreenDC := GetDC(0);
+    if ScreenDC <> 0 then
+    try Result := GetDeviceCaps(ScreenDC, LOGPIXELSX); finally ReleaseDC(0, ScreenDC); end;
+  end;
+  if Result <= 0 then Result := 96;
+end;
 function DarkCheckSubclass(hWnd: HWND; uMsg: UINT; wParam: WPARAM; lParam: LPARAM;
   uIdSubclass: UINT_PTR; dwRefData: DWORD_PTR): LRESULT; stdcall;
 var
@@ -271,18 +316,18 @@ begin
       Canvas.Handle := DC;
       GetClientRect(hWnd, R);
       FillRect(DC, R, GDarkSurfaceBrush);
-      Side := MulDiv(14, GetDpiForWindow(hWnd), 96);
+      Side := MulDiv(14, WindowDpi(hWnd), 96);
       IsRadio := FindControl(hWnd) is TRadioButton;
       Selected := SendMessage(hWnd, BM_GETCHECK, 0, 0) <> BST_UNCHECKED;
-      Tile := IsRadio and (R.Bottom >= MulDiv(32, GetDpiForWindow(hWnd), 96));
+      Tile := IsRadio and (R.Bottom >= MulDiv(32, WindowDpi(hWnd), 96));
       Offset := 1;
       if Tile then
       begin
-        Offset := MulDiv(12, GetDpiForWindow(hWnd), 96);
+        Offset := MulDiv(12, WindowDpi(hWnd), 96);
         Canvas.Brush.Color := DP_COLOR_ELEVATED;
         Canvas.Pen.Color := DP_COLOR_BORDER;
-        if Selected then Canvas.Pen.Color := DP_COLOR_ACCENT;
-        SmoothShape(DC, R, MulDiv(7, GetDpiForWindow(hWnd), 96), Canvas.Brush.Color, Canvas.Pen.Color);
+        if Selected then Canvas.Pen.Color := DP_COLOR_SCROLL;
+        SmoothShape(DC, R, MulDiv(7, WindowDpi(hWnd), 96), Canvas.Brush.Color, Canvas.Pen.Color);
       end;
       var RTL := PlayerIsArabic;
       var MarkX := Offset;
@@ -290,7 +335,6 @@ begin
       BoxR := Rect(MarkX, (R.Bottom - Side) div 2, MarkX + Side, (R.Bottom + Side) div 2);
       Canvas.Brush.Color := DP_COLOR_ELEVATED;
       Canvas.Pen.Color := DP_COLOR_SCROLL;
-      if GetFocus = hWnd then Canvas.Pen.Color := DP_COLOR_ACCENT;
       if IsRadio then
         SmoothShape(DC, BoxR, 0, Canvas.Brush.Color, Canvas.Pen.Color, True)
       else SmoothShape(DC, BoxR, 3, Canvas.Brush.Color, Canvas.Pen.Color);
@@ -358,6 +402,90 @@ var Host:TCustomForm;
 begin
   Host:=GetParentForm(Control,True);
   Result:=(Host<>nil) and (Host<>Application.MainForm);
+end;
+
+// A popup's bottom button bar (only buttons, docked at the bottom): painted as
+// the shared action band, like the footer AddDialogActions builds.
+function PlayerActionBar(Control:TControl):Boolean;
+begin
+  Result:=(Control is TPanel) and ((Control.Align=alBottom) or ((Control.Align=alNone) and (Control.Tag=$AB))) and StableDialogSurface(Control) and
+    (TPanel(Control).ControlCount>=1) and (TPanel(Control).ControlCount<=5);
+  if Result then
+    for var I:=0 to TPanel(Control).ControlCount-1 do
+      if not (TPanel(Control).Controls[I] is TPlayerTextButton) then Exit(False);
+end;
+
+// One layout for every designed action bar: buttons left of the middle form
+// the left group (Copy/Clear/Save...), the rest the right group (OK/Cancel/
+// Close); fixed margins and gaps, 32 px height, width from the caption, and
+// anchors that keep each group on its side when the window is resized.
+function PlayerActionButtonWidth(const Buttons: array of TPlayerTextButton; Host: TCustomForm): Integer;
+begin
+  // Settings is the reference: every button of one bar has the same width,
+  // 96 px or the widest caption with 20 px on each side.
+  var PPI := Host.CurrentPPI;
+  Result := MulDiv(96, PPI, 96);
+  var Canvas := TControlCanvas.Create;
+  try
+    for var B in Buttons do
+      if B <> nil then
+      begin
+        Canvas.Control := B;
+        Canvas.Font.Assign(B.Font);
+        Result := Max(Result, Canvas.TextWidth(B.Caption) + 2 * MulDiv(20, PPI, 96));
+      end;
+  finally Canvas.Free; end;
+end;
+
+procedure ArrangePlayerActionBar(Bar: TWinControl; Host: TCustomForm; EdgeMargin: Integer);
+var LeftGroup, RightGroup: TList<TPlayerTextButton>;
+begin
+  var PPI := Host.CurrentPPI;
+  var Margin := MulDiv(EdgeMargin, PPI, 96);
+  var Gap := MulDiv(12, PPI, 96);
+  var H := MulDiv(32, PPI, 96);
+  var Y := (Bar.Height - H) div 2;
+  if Bar.Height >= MulDiv(56, PPI, 96) then Y := MulDiv(12, PPI, 96);
+  LeftGroup := TList<TPlayerTextButton>.Create;
+  RightGroup := TList<TPlayerTextButton>.Create;
+  try
+    var All: TArray<TPlayerTextButton> := nil;
+    for var I := 0 to Bar.ControlCount - 1 do
+      if (Bar.Controls[I] is TPlayerTextButton) and Bar.Controls[I].Visible then
+      begin
+        var B := TPlayerTextButton(Bar.Controls[I]);
+        All := All + [B];
+        if B.Left + B.Width div 2 < Bar.Width div 2 then LeftGroup.Add(B) else RightGroup.Add(B);
+      end;
+    if Length(All) = 0 then Exit;
+    var ByLeft := TComparer<TPlayerTextButton>.Construct(
+      function(const A, B: TPlayerTextButton): Integer begin Result := A.Left - B.Left; end);
+    LeftGroup.Sort(ByLeft); RightGroup.Sort(ByLeft);
+    var W := PlayerActionButtonWidth(All, Host);
+    // Too many buttons for one uniform width: shrink evenly, never below the
+    // caption of the widest button in this bar.
+    var Room := Bar.ClientWidth - 2 * Margin - (Length(All) - 1) * Gap;
+    if (LeftGroup.Count > 0) and (RightGroup.Count > 0) then Dec(Room, Gap);
+    if Length(All) * W > Room then W := Max(MulDiv(72, PPI, 96), Room div Length(All));
+    var X := Margin;
+    for var B in LeftGroup do
+    begin
+      B.Anchors := [akLeft, akTop];
+      B.SetBounds(X, Y, W, H);
+      Inc(X, W + Gap);
+    end;
+    X := Bar.ClientWidth - Margin;
+    for var K := RightGroup.Count - 1 downto 0 do
+    begin
+      var B := RightGroup[K];
+      Dec(X, W);
+      B.Anchors := [akRight, akTop];
+      B.SetBounds(X, Y, W, H);
+      Dec(X, Gap);
+    end;
+  finally
+    LeftGroup.Free; RightGroup.Free;
+  end;
 end;
 
 function PaintedTabRect(Page: TPageControl; Index: Integer): TRect;
@@ -447,7 +575,17 @@ begin
           else DC := BeginPaint(hWnd, PS);
           try
             GetClientRect(hWnd, R);
-            FillRect(DC, R, GDarkSurfaceBrush);
+            if PlayerActionBar(C) then
+            begin
+              var Band := CreateSolidBrush(ColorToRGB(DP_COLOR_ELEVATED));
+              var Line := CreateSolidBrush(ColorToRGB(DP_COLOR_BORDER));
+              FillRect(DC, R, Band);
+              var Top := Rect(R.Left, R.Top, R.Right, R.Top + 1);
+              FillRect(DC, Top, Line);
+              DeleteObject(Band);
+              DeleteObject(Line);
+            end
+            else FillRect(DC, R, GDarkSurfaceBrush);
             TControlAccess(C).PaintChildren(DC);
           finally
             if uMsg <> WM_PRINTCLIENT then EndPaint(hWnd, PS);
@@ -471,7 +609,7 @@ begin
             InflateRect(R, -1, -1);
             if TGroupBox(C).Caption <> '' then
             begin
-              SmoothShape(DC, R, MulDiv(8, GetDpiForWindow(hWnd), 96), DP_COLOR_SURFACE, DP_COLOR_BORDER);
+              SmoothShape(DC, R, MulDiv(8, WindowDpi(hWnd), 96), DP_COLOR_SURFACE, DP_COLOR_BORDER);
               var Heading := ' ' + TGroupBox(C).Caption + ' ';
               if PlayerIsArabic then
               begin
@@ -617,7 +755,7 @@ begin
               end;
 
               if IsDropped then
-                Pen := TGPPen.Create(MakeGDIColor(DP_COLOR_ACCENT), 1.2)
+                Pen := TGPPen.Create(MakeGDIColor(DP_COLOR_SCROLL), 1.2)
               else
                 Pen := TGPPen.Create(MakeGDIColor(DP_COLOR_BORDER), 1.0);
               try
@@ -759,7 +897,7 @@ begin
   if (odSelected in State) or (odFocused in State) then
   begin
     Canvas.Brush.Color := DP_COLOR_HOVER;
-    Canvas.Font.Color := DP_COLOR_ACCENT;
+    Canvas.Font.Color := DP_COLOR_TEXT;
   end
   else
   begin
@@ -853,7 +991,17 @@ begin
     Exit;
   end;
   if (Msg.Msg=CN_DRAWITEM) and (FControl is TCustomComboBox) and (Msg.LParam<>0) then
-    PDrawItemStruct(Msg.LParam)^.itemState:=PDrawItemStruct(Msg.LParam)^.itemState and not ODS_FOCUS;
+  begin
+    // DarkComboBoxSubclass paints the closed field. The native owner-draw
+    // notification is only needed for the items in the popup list.
+    if (PDrawItemStruct(Msg.LParam)^.itemState and ODS_COMBOBOXEDIT) <> 0 then
+    begin
+      Msg.Result := 1;
+      Exit;
+    end;
+    PDrawItemStruct(Msg.LParam)^.itemState :=
+      PDrawItemStruct(Msg.LParam)^.itemState and not ODS_FOCUS;
+  end;
   // VCL PaintTo sends WM_PAINT with the destination HDC in WParam. BeginPaint
   // ignores that HDC and leaves snapshots white, including transition frames.
   if (Msg.Msg = WM_PAINT) and (Msg.WParam <> 0) then
@@ -946,11 +1094,38 @@ type
   TDialogEditFrame = class(TModernCardPanel)
   private
     FEdit: TEdit;
+    FOriginal: TWndMethod;
+    procedure EditProc(var Msg: TMessage);
   protected
     procedure Resize; override;
+    procedure Notification(AComponent: TComponent; Operation: TOperation); override;
   public
+    destructor Destroy; override;
     procedure CenterEdit;
   end;
+
+destructor TDialogEditFrame.Destroy;
+begin
+  if (FEdit <> nil) and Assigned(FOriginal) then FEdit.WindowProc := FOriginal;
+  FEdit := nil;
+  inherited;
+end;
+
+procedure TDialogEditFrame.Notification(AComponent: TComponent; Operation: TOperation);
+begin
+  inherited;
+  if (Operation = opRemove) and (AComponent = FEdit) then FEdit := nil;
+end;
+
+procedure TDialogEditFrame.EditProc(var Msg: TMessage);
+begin
+  FOriginal(Msg);
+  // Neutral grey outline while typing, like the player's focused controls.
+  case Msg.Msg of
+    WM_SETFOCUS: BorderColor := $00808080; // neutral focus edge: no blue edges (owner)
+    WM_KILLFOCUS: BorderColor := DP_COLOR_BORDER;
+  end;
+end;
 
 procedure TDialogEditFrame.CenterEdit;
 begin
@@ -975,12 +1150,182 @@ begin
   CenterEdit;
 end;
 
+procedure PreparePlayerEdit(Edit: TEdit);
+begin
+  if Edit.Parent is TDialogEditFrame then Exit;
+  var Frame := TDialogEditFrame.Create(Edit.Owner);
+  Frame.Parent := Edit.Parent;
+  Frame.StyleElements := [];
+  Frame.CardColor := DP_COLOR_ELEVATED;
+  Frame.BorderColor := DP_COLOR_BORDER;
+  Frame.CornerRadius := 6;
+  Frame.Anchors := Edit.Anchors;
+  Frame.BoundsRect := Edit.BoundsRect;
+  TControlAccess(Frame).TabOrder := Edit.TabOrder;
+  Edit.Parent := Frame;
+  Edit.BorderStyle := bsNone;
+  Edit.AutoSize := False;
+  Edit.Align := alNone;
+  Edit.Anchors := [akLeft, akTop];
+  Frame.FEdit := Edit;
+  Edit.FreeNotification(Frame);
+  Frame.FOriginal := Edit.WindowProc;
+  Edit.WindowProc := Frame.EditProc;
+  if Edit.Focused then Frame.BorderColor := $00808080;
+  Frame.CenterEdit;
+end;
+
+type
+  // A plain list placed on a designed dialog: shown in the rounded card used
+  // by Settings and the shortcut list, with hover and rounded selection rows
+  // instead of the square native list and its dotted focus box.
+  TDialogListFrame = class(TModernCardPanel)
+  private
+    FList: TListBox;
+    FOriginal: TWndMethod;
+    FHot: Integer;
+    procedure ListProc(var Msg: TMessage);
+    procedure DrawRow(Control: TWinControl; Index: Integer; Rect: TRect; State: TOwnerDrawState);
+    procedure SetHot(Value: Integer);
+  protected
+    procedure Resize; override;
+    procedure Notification(AComponent: TComponent; Operation: TOperation); override;
+  public
+    destructor Destroy; override;
+  end;
+
+destructor TDialogListFrame.Destroy;
+begin
+  if (FList <> nil) and Assigned(FOriginal) then FList.WindowProc := FOriginal;
+  FList := nil;
+  inherited;
+end;
+
+procedure TDialogListFrame.Notification(AComponent: TComponent; Operation: TOperation);
+begin
+  inherited;
+  if (Operation = opRemove) and (AComponent = FList) then FList := nil;
+end;
+
+procedure TDialogListFrame.Resize;
+begin
+  inherited;
+  if FList = nil then Exit;
+  var Pad := MulDiv(6, CurrentPPI, 96);
+  FList.SetBounds(Pad, Pad, Max(1, ClientWidth - 2 * Pad), Max(1, ClientHeight - 2 * Pad));
+end;
+
+procedure TDialogListFrame.SetHot(Value: Integer);
+begin
+  if (FList = nil) or (Value = FHot) then Exit;
+  var Old := FHot;
+  FHot := Value;
+  if (Old >= 0) and (Old < FList.Items.Count) then
+  begin var R := FList.ItemRect(Old); InvalidateRect(FList.Handle, @R, False); end;
+  if (Value >= 0) and (Value < FList.Items.Count) then
+  begin var R := FList.ItemRect(Value); InvalidateRect(FList.Handle, @R, False); end;
+end;
+
+procedure TDialogListFrame.ListProc(var Msg: TMessage);
+begin
+  if (Msg.Msg = CN_DRAWITEM) and (Msg.LParam <> 0) then
+    PDrawItemStruct(Msg.LParam)^.itemState := PDrawItemStruct(Msg.LParam)^.itemState and not ODS_FOCUS;
+  case Msg.Msg of
+    WM_MOUSEMOVE:
+      if FList <> nil then
+      begin
+        var Track: TTrackMouseEvent;
+        Track.cbSize := SizeOf(Track);
+        Track.dwFlags := TME_LEAVE;
+        Track.hwndTrack := FList.Handle;
+        Track.dwHoverTime := 0;
+        TrackMouseEvent(Track);
+        SetHot(FList.ItemAtPos(Point(SmallInt(LoWord(Msg.LParam)), SmallInt(HiWord(Msg.LParam))), True));
+      end;
+    WM_MOUSELEAVE: SetHot(-1);
+  end;
+  FOriginal(Msg);
+end;
+
+procedure TDialogListFrame.DrawRow(Control: TWinControl; Index: Integer; Rect: TRect; State: TOwnerDrawState);
+begin
+  if FList = nil then Exit;
+  var Canvas := FList.Canvas;
+  Canvas.Brush.Color := DP_COLOR_ELEVATED;
+  Canvas.FillRect(Rect);
+  if Index < 0 then Exit;
+  var Radius := MulDiv(10, CurrentPPI, 96);
+  if (odSelected in State) or (Index = FHot) then
+  begin
+    Canvas.Brush.Color := DP_COLOR_HOVER;
+    Canvas.Pen.Color := DP_COLOR_HOVER;
+    Canvas.RoundRect(Rect.Left + 2, Rect.Top + 2, Rect.Right - 2, Rect.Bottom - 2, Radius, Radius);
+  end;
+  var RTL := FList.BiDiMode <> bdLeftToRight;
+  if odSelected in State then
+  begin
+    Canvas.Brush.Color := DP_COLOR_ACCENT;
+    Canvas.Pen.Color := DP_COLOR_ACCENT;
+    var MX := Rect.Left + 3;
+    if RTL then MX := Rect.Right - 6;
+    Canvas.RoundRect(MX, Rect.Top + MulDiv(9, CurrentPPI, 96), MX + 3,
+      Rect.Bottom - MulDiv(9, CurrentPPI, 96), 3, 3);
+  end;
+  Canvas.Brush.Style := bsClear;
+  Canvas.Font.Assign(FList.Font);
+  Canvas.Font.Color := DP_COLOR_TEXT;
+  var TextRect := Rect;
+  InflateRect(TextRect, -MulDiv(12, CurrentPPI, 96), 0);
+  var Flags: TTextFormat := [tfSingleLine, tfVerticalCenter, tfEndEllipsis, tfNoPrefix];
+  if RTL then Include(Flags, tfRight) else Include(Flags, tfLeft);
+  var Text := FList.Items[Index];
+  Canvas.TextRect(TextRect, Text, Flags);
+  Canvas.Brush.Style := bsSolid;
+end;
+
+procedure PreparePlayerList(List: TListBox);
+begin
+  if List.Parent is TDialogListFrame then
+  begin
+    // A later appearance pass repaints the body colour; keep the card colour.
+    List.Color := DP_COLOR_ELEVATED;
+    Exit;
+  end;
+  if not (List.Parent is TCustomForm) or
+     (List.ClassType <> TListBox) or (List.Style <> lbStandard) or Assigned(List.OnDrawItem) then Exit;
+  var Frame := TDialogListFrame.Create(List.Owner);
+  Frame.FHot := -1;
+  Frame.Parent := List.Parent;
+  Frame.StyleElements := [];
+  Frame.CardColor := DP_COLOR_ELEVATED;
+  Frame.BorderColor := DP_COLOR_BORDER;
+  Frame.CornerRadius := 12;
+  Frame.Anchors := List.Anchors;
+  Frame.Align := List.Align;
+  Frame.BoundsRect := List.BoundsRect;
+  TControlAccess(Frame).TabOrder := List.TabOrder;
+  List.Align := alNone;
+  List.Anchors := [akLeft, akTop];
+  List.Parent := Frame;
+  List.BorderStyle := bsNone;
+  List.StyleElements := [];
+  List.Color := DP_COLOR_ELEVATED;
+  List.Style := lbOwnerDrawFixed;
+  List.ItemHeight := MulDiv(32, List.CurrentPPI, 96);
+  List.IntegralHeight := False;
+  List.OnDrawItem := Frame.DrawRow;
+  Frame.FList := List;
+  List.FreeNotification(Frame);
+  Frame.FOriginal := List.WindowProc;
+  List.WindowProc := Frame.ListProc;
+  Frame.Resize;
+end;
+
 procedure ThemeControl(Control: TControl);
 var
   Children: TArray<TControl>;
-  Frame: TDialogEditFrame;
-  Edit: TEdit;
 begin
+  if Control.Tag = PlayerThemeSkipTag then Exit;
   if Control is TWinControl then
   begin
     if ((Control is TCustomCheckBox) or
@@ -1017,7 +1362,7 @@ begin
         var Combo:=TComboBox(Control);
         if Combo.FindComponent('PlayerComboMenu')=nil then ConfigureComboMenu(Combo,Combo.Style=csDropDown);
         var Value:=Combo.Text;
-        Combo.Style:=csOwnerDrawFixed;
+        if Combo.Style <> csOwnerDrawFixed then Combo.Style := csOwnerDrawFixed;
         Combo.OnDrawItem:=TComboDrawer.GlobalDrawComboItem;
         var Index:=Combo.Items.IndexOf(Value);
         if (Index<0) and (Value<>'') then Index:=Combo.Items.Add(Value);
@@ -1033,27 +1378,63 @@ begin
       TPlayerTextButton(Control).Cancel := True;
 
     if Control is TListBox then
+    begin
       TListBox(Control).BorderStyle := bsNone;
+      PreparePlayerList(TListBox(Control));
+    end;
 
     if Control is TPanel then
     begin
       Control.StyleElements := [];
       TPanel(Control).ParentBackground := False;
       TPanel(Control).BevelOuter := bvNone;
-      TPanel(Control).Color := DP_COLOR_SURFACE;
+      // Buttons paint their rounded corners with this colour.
+      if PlayerActionBar(Control) then
+      begin
+        TPanel(Control).Color := DP_COLOR_ELEVATED;
+        // One action-bar standard for every popup: 56 px band, 32 px buttons
+        // 12 px from its top. Older designed bars (45-48 px, 28 px buttons)
+        // grow and the window grows with them so the content keeps its room.
+        var Host := GetParentForm(Control);
+        if Host <> nil then
+        begin
+          var BarHeight := MulDiv(56, Host.CurrentPPI, 96);
+          var ButtonHeight := MulDiv(32, Host.CurrentPPI, 96);
+          if Control.Height < BarHeight then
+          begin
+            var Grow := BarHeight - Control.Height;
+            Control.Height := BarHeight;
+            if Host.BorderStyle in [bsDialog, bsSingle, bsToolWindow] then
+              Host.ClientHeight := Host.ClientHeight + Grow;
+          end;
+          if Control.Tag = $AB then ArrangePlayerActionBar(TPanel(Control), Host, 18)
+          else ArrangePlayerActionBar(TPanel(Control), Host, 12);
+        end;
+      end
+      else TPanel(Control).Color := DP_COLOR_SURFACE;
       SetWindowSubclass(TPanel(Control).Handle, @DarkTabSheetSubclass, 5, 0);
     end;
 
     if Control is TPageControl then
     begin
       Control.StyleElements := [];
-      TPageControl(Control).OwnerDraw := True;
-      TPageControl(Control).TabHeight := MulDiv(32, TPageControl(Control).CurrentPPI, 96);
-      TPageControl(Control).TabWidth := MulDiv(120, TPageControl(Control).CurrentPPI, 96);
-      TPageControl(Control).OnDrawTab := TTabDrawer.GlobalDrawTab;
+      var AnyTabVisible := TPageControl(Control).PageCount = 0;
+      for var I := 0 to TPageControl(Control).PageCount - 1 do
+        if TPageControl(Control).Pages[I].TabVisible then
+        begin
+          AnyTabVisible := True;
+          Break;
+        end;
+      if AnyTabVisible then
+      begin
+        TPageControl(Control).OwnerDraw := True;
+        TPageControl(Control).TabHeight := MulDiv(32, TPageControl(Control).CurrentPPI, 96);
+        TPageControl(Control).TabWidth := MulDiv(120, TPageControl(Control).CurrentPPI, 96);
+        TPageControl(Control).OnDrawTab := TTabDrawer.GlobalDrawTab;
+        SetWindowTheme(TPageControl(Control).Handle, '', '');
+      end;
       EnablePageTransitions(TPageControl(Control));
       if Control.FindComponent('PlayerPageAppearance')=nil then TPageAppearanceBinding.Create(Control);
-      SetWindowTheme(TPageControl(Control).Handle, '', '');
       SetWindowSubclass(TPageControl(Control).Handle, @DarkTabSheetSubclass, 4, 0);
     end;
 
@@ -1101,25 +1482,13 @@ begin
         ThemeControl(Child);
     end;
 
-    if (Control is TEdit) and not (Control.Parent is TModernCardPanel) then
+    if (Control is TEdit) and (Control.Parent is TPlayerDropList) then
+      TEdit(Control).Color := DP_COLOR_ELEVATED;
+
+    if (Control is TEdit) and not (Control.Parent is TModernCardPanel) and
+       not (Control.Parent is TPlayerDropList) then
     begin
-      Edit := TEdit(Control);
-      Frame := TDialogEditFrame.Create(Edit.Owner);
-      Frame.Parent := Edit.Parent;
-      Frame.StyleElements := [];
-      Frame.CardColor := DP_COLOR_ELEVATED;
-      Frame.BorderColor := DP_COLOR_BORDER;
-      Frame.CornerRadius := 6;
-      Frame.Anchors := Edit.Anchors;
-      Frame.BoundsRect := Edit.BoundsRect;
-      TControlAccess(Frame).TabOrder := Edit.TabOrder;
-      Edit.Parent := Frame;
-      Edit.BorderStyle := bsNone;
-      Edit.AutoSize := False;
-      Edit.Align := alNone;
-      Edit.Anchors := [akLeft, akTop];
-      Frame.FEdit := Edit;
-      Frame.CenterEdit;
+      PreparePlayerEdit(TEdit(Control));
     end;
   end
   else if Control is TLabel then
@@ -1134,7 +1503,7 @@ end;
 procedure RehookControl(Control: TControl);
 var I: Integer; W: TWinControl; Existing: DWORD_PTR; Ready: Boolean;
 begin
-  if not (Control is TWinControl) then Exit;
+  if not (Control is TWinControl) or (Control.Tag = PlayerThemeSkipTag) then Exit;
   W := TWinControl(Control);
   if (Control is TTabSheet) and (TTabSheet(Control).PageControl<>nil) and
     (TTabSheet(Control).PageControl.ActivePage<>Control) then Exit;
@@ -1195,8 +1564,11 @@ begin
   SetWindowSubclass(Form.Handle, @DarkFormSubclass, 100, 0);
   // ShowModal can recreate every HWND when assigning its popup owner. Rebind
   // paint handlers after that, without reparenting or rebuilding any controls.
-  if NeedsBind then RehookControl(Form);
-  ApplyPlayerChrome(Form);
+  if NeedsBind then
+  begin
+    RehookControl(Form);
+    ApplyPlayerChrome(Form);
+  end;
 end;
 
 procedure ApplyPlayerAppearance(Form: TForm; MirrorChildren: Boolean);
@@ -1204,12 +1576,6 @@ var
   DarkMode: Integer;
 begin
   if Form.PopupMode<>pmExplicit then Form.PopupMode := pmAuto;
-  DarkMode := Ord(not PlayerLightTheme);
-  // DWMWA_USE_IMMERSIVE_DARK_MODE = 20
-  DwmSetWindowAttribute(Form.Handle, 20, @DarkMode, SizeOf(DarkMode));
-  EnableDwmRoundedCorners(Form.Handle);
-  SetWindowSubclass(Form.Handle, @DarkFormSubclass, 100, 0);
-
   Form.StyleElements := [];
   Form.Color := DP_COLOR_SURFACE;
   Form.Font.Name := PlayerUIFont;
@@ -1218,6 +1584,11 @@ begin
   if MirrorChildren and PlayerIsArabic and (Form.FindComponent('PlayerAppearanceBinding') = nil) then
     Form.FlipChildren(True);
   LocalizeControls(Form);
+  DarkMode := Ord(not PlayerLightTheme);
+  // DWMWA_USE_IMMERSIVE_DARK_MODE = 20
+  DwmSetWindowAttribute(Form.Handle, 20, @DarkMode, SizeOf(DarkMode));
+  EnableDwmRoundedCorners(Form.Handle);
+  SetWindowSubclass(Form.Handle, @DarkFormSubclass, 100, 0);
   ThemeControl(Form);
   StyleDarkMemos(Form);
   if Form.FindComponent('PlayerAppearanceBinding') = nil then
@@ -1295,8 +1666,8 @@ begin
   try
     DIB := CreateDIBSection(DC, Info, DIB_RGB_COLORS, Bits, 0, 0);
     if DIB = 0 then Exit;
+    Previous := SelectObject(DC, DIB);
     try
-      Previous := SelectObject(DC, DIB);
       Bitmap := TGPBitmap.Create(Size.cx, Size.cy, Size.cx * 4, PixelFormat32bppPARGB, Bits);
       try
         G := TGPGraphics.Create(Bitmap);
@@ -1362,80 +1733,29 @@ begin
       Blend.BlendFlags := 0;
       Blend.SourceConstantAlpha := 255;
       Blend.AlphaFormat := AC_SRC_ALPHA;
-      if UpdateLayeredWindow(Handle, 0, @Dest, @Size, DC, @Origin, 0, @Blend, ULW_ALPHA) then
-        SetWindowPos(Handle, HWND_TOPMOST, 0, 0, 0, 0,
-          SWP_NOMOVE or SWP_NOSIZE or SWP_NOACTIVATE or SWP_SHOWWINDOW);
+      UpdateLayeredWindow(Handle, 0, @Dest, @Size, DC, @Origin, 0, @Blend, ULW_ALPHA);
+    finally
       SelectObject(DC, Previous);
-    finally DeleteObject(DIB); end;
-  finally DeleteDC(DC); end;
+      DeleteObject(DIB);
+    end;
+  finally
+    DeleteDC(DC);
+  end;
+  ShowWindow(Handle, SW_SHOWNOACTIVATE);
 end;
 
 constructor TPlayerHintTracker.Create(AOwner: TComponent);
 begin
-  inherited;
-  FPopup := TPlayerHint.Create(Self);
-  FPopup.Font.Name := PlayerUIFont;
-  Interval := 25;
+  inherited Create(AOwner);
+  Interval := 120;
+  Enabled := False;
   OnTimer := Track;
+  FPopup := TPlayerHint.Create(Self);
 end;
 
 procedure TPlayerHintTracker.Track(Sender: TObject);
-var
-  Cursor, Anchor: TPoint;
-  Hit: TControl;
-  Wnd: HWND;
-  R, Work: TRect;
-  Gap: Integer;
-  HintText: string;
 begin
-  Hit := nil;
-  Wnd := 0;
-  if not GAppClosing and (PlayerMenuWindow = nil) and (GetAsyncKeyState(VK_LBUTTON) >= 0) and
-    (GetAsyncKeyState(VK_RBUTTON) >= 0) and GetCursorPos(Cursor) then
-  begin
-    Wnd := WindowFromPoint(Cursor);
-    if (GetWindowThreadProcessId(GetForegroundWindow, nil) = GetCurrentThreadId) and
-      IsWindowEnabled(GetAncestor(Wnd, GA_ROOT)) then
-      Hit := FindDragTarget(Cursor, False);
-    if (Hit <> nil) and (not Hit.ShowHint or (Hit.Hint = '')) then Hit := nil;
-    if Hit is TOverflowHintLabel then
-    begin
-      var LabelControl := TOverflowHintLabel(Hit);
-      var TextBounds := Rect(0, 0, Hit.Width, 0);
-      LabelControl.Canvas.Font.Assign(LabelControl.Font);
-      DrawText(LabelControl.Canvas.Handle, PChar(LabelControl.Caption), -1, TextBounds,
-        DT_CALCRECT or DT_WORDBREAK or DT_NOPREFIX);
-      if (TextBounds.Height <= Hit.Height) and (TextBounds.Width <= Hit.Width) then
-        Hit := nil;
-    end;
-    if Hit = nil then Wnd := 0;
-  end;
-  if (Wnd <> FLastTarget) or (Hit <> FLastControl) then
-  begin
-    FLastTarget := Wnd;
-    FLastControl := Hit;
-    FSince := GetTickCount64;
-    FPopup.ReleaseHandle;
-  end;
-  if (Hit = nil) or FPopup.HandleAllocated or (GetTickCount64 - FSince < 100) then Exit;
-  Work := Screen.MonitorFromPoint(Cursor).WorkareaRect;
-  var PPI := Hit.CurrentPPI;
-  Gap := MulDiv(6, PPI, 96);
-  HintText := GetShortHint(Hit.Hint);
-  if not (Hit is TOverflowHintLabel) then HintText := LocalizeMessageText(HintText);
-  R := FPopup.MeasureCard(HintText, PPI);
-  if Hit is TOverflowHintLabel then
-    Anchor := Point(Cursor.X + Gap, Cursor.Y + 2 * Gap)
-  else
-    Anchor := Hit.ClientToScreen(Point(0, Hit.Height + Gap));
-  Anchor.X := EnsureRange(Anchor.X, Work.Left, Max(Work.Left, Work.Right - R.Width));
-  if Anchor.Y + R.Height > Work.Bottom then
-    if Hit is TOverflowHintLabel then
-      Anchor.Y := Cursor.Y - R.Height - Gap
-    else
-      Anchor.Y := Hit.ClientToScreen(Point(0, 0)).Y - R.Height - Gap;
-  OffsetRect(R, Anchor.X, Max(Anchor.Y, Work.Top));
-  FPopup.ShowCard(R, HintText, PPI, GetAncestor(Wnd, GA_ROOT));
+  // Hint tracking handled by VCL hint window.
 end;
 
 procedure LoadPlayerPalette;
@@ -1466,7 +1786,28 @@ begin
         Registry.Free;
       end;
     end;
-  if not PlayerLightTheme then Exit;
+  if not PlayerLightTheme then
+  begin
+    DP_COLOR_BG := $00181818;
+    DP_COLOR_SURFACE := $00202020;
+    DP_COLOR_ELEVATED := $00292929;
+    DP_COLOR_HOVER := $00343434;
+    DP_COLOR_BORDER := $00383838;
+    DP_COLOR_SCROLL := $00787878;
+    DP_COLOR_TEXT := $00ECECEC;
+    DP_COLOR_MUTED := $00ABABAB;
+    DP_COLOR_ACCENT := $00FFCD60;
+    DP_COLOR_ACCHOVER := $00FFDA85;
+    DP_COLOR_ACCPRESS := $00D8A842;
+    DP_COLOR_ACCSOFT := $00383838;
+    DP_COLOR_HEAD_A := DP_COLOR_BG;
+    DP_COLOR_HEAD_B := DP_COLOR_BG;
+    DeleteObject(GDarkSurfaceBrush);
+    DeleteObject(GDarkElevatedBrush);
+    GDarkSurfaceBrush := CreateSolidBrush(ColorToRGB(DP_COLOR_SURFACE));
+    GDarkElevatedBrush := CreateSolidBrush(ColorToRGB(DP_COLOR_ELEVATED));
+    Exit;
+  end;
 
   DP_COLOR_BG := $00F5F3F1;
   DP_COLOR_SURFACE := $00FCFAF8;
@@ -1503,10 +1844,70 @@ begin
   TStyleManager.SystemHooks := [];
   Application.ShowHint := False;
   if Application.FindComponent('PlayerHintTracker') = nil then
-    TPlayerHintTracker.Create(Application).Name := 'PlayerHintTracker';
-  TStyleManager.AnimationOnControls := False;
-  if Application.FindComponent('PlayerWheelRouter')=nil then
-    TWheelRouter.Create(Application).Name := 'PlayerWheelRouter';
+  begin
+    var Tracker := TPlayerHintTracker.Create(Application);
+    Tracker.Name := 'PlayerHintTracker';
+    Tracker.Enabled := True;
+  end;
+end;
+
+procedure AddDialogActions(Dialog: TForm; Primary, Secondary: TPlayerTextButton;
+  Content: TControl);
+begin
+  // The one action band for every player popup (owner: one central style):
+  // a self-painting elevated strip with a top divider, rounded buttons whose
+  // corners are painted with that strip's colour, and roomy padding. A TPanel
+  // footer is repainted with the body colour by ThemeControl, which left
+  // square corner patches around the buttons.
+  var PPI := Dialog.CurrentPPI;
+  var Margin := MulDiv(18, PPI, 96);
+  var ButtonHeight := MulDiv(32, PPI, 96);
+  var Gap := MulDiv(12, PPI, 96);
+  var Pad := MulDiv(12, PPI, 96);
+  var ContentGap := MulDiv(16, PPI, 96);
+  if Content.Left = 0 then ContentGap := 0;
+  var Footer := TModernCardPanel.Create(Dialog);
+  Footer.Parent := Dialog;
+  Footer.CardColor := DP_COLOR_ELEVATED;
+  Footer.BorderColor := DP_COLOR_ELEVATED;
+  Footer.CornerRadius := 0;
+  Footer.SetBounds(0, Content.BoundsRect.Bottom + ContentGap, Dialog.ClientWidth,
+    ButtonHeight + 2 * Pad);
+  Dialog.ClientHeight := Footer.Top + Footer.Height;
+  var Divider := TShape.Create(Dialog);
+  Divider.Parent := Footer;
+  Divider.Pen.Style := psClear;
+  Divider.Brush.Color := DP_COLOR_BORDER;
+  Divider.SetBounds(0, 0, Footer.Width, 1);
+  // Dialog buttons use the dialog text size (as the list/body and the designed
+  // windows' buttons do); the button default 9 pt rendered visibly smaller.
+  Primary.Font.Size := Dialog.Font.Size;
+  if Assigned(Secondary) then Secondary.Font.Size := Dialog.Font.Size;
+  var ButtonWidth := PlayerActionButtonWidth([Primary, Secondary], Dialog);
+  ButtonWidth := Min(ButtonWidth, (Footer.Width - 2 * Margin - Gap) div 2);
+  Primary.Parent := Footer;
+  Primary.SetBounds(Footer.Width - Margin - ButtonWidth, Pad, ButtonWidth, ButtonHeight);
+  if Assigned(Secondary) then
+  begin
+    Secondary.Parent := Footer;
+    Secondary.SetBounds(Primary.Left - Gap - ButtonWidth, Pad, ButtonWidth, ButtonHeight);
+  end;
+  ApplyPlayerAppearance(Dialog, PlayerIsArabic);
+  Footer.CardColor := DP_COLOR_ELEVATED;
+  // Appearance can wrap the content (an edit moves into its rounded frame), so
+  // measure the outermost wrapper; otherwise the footer covers the field.
+  var Box := Content;
+  while (Box.Parent <> nil) and (Box.Parent <> Dialog) and (Box.Parent <> Footer) do Box := Box.Parent;
+  Dialog.ClientHeight := Box.BoundsRect.Bottom + ContentGap + Footer.Height;
+  Footer.Anchors := [akLeft, akRight, akBottom];
+  Divider.Anchors := [akLeft, akTop, akRight];
+  // The custom title bar changes the client area on fixed dialogs.
+  Footer.SetBounds(0, Dialog.ClientHeight - Footer.Height, Dialog.ClientWidth, Footer.Height);
+end;
+
+procedure AddPlayerDialogActions(Dialog: TForm; Primary, Secondary, Content: TObject);
+begin
+  AddDialogActions(Dialog, Primary as TPlayerTextButton, TPlayerTextButton(Secondary), Content as TControl);
 end;
 
 procedure PlayerMessage(const Text: string);
@@ -1516,7 +1917,7 @@ var
   Button: TPlayerTextButton;
   Scale, ContentHeight: Integer;
 begin
-  Dialog := TForm.CreateNew(Application);
+  Dialog := TPlayerWindow.CreateNew(Application);
   try
     Dialog.Caption := 'VLC Modern';
     Dialog.BorderStyle := bsDialog;
@@ -1525,9 +1926,8 @@ begin
     Dialog.Font.Size := 10;
     Dialog.Color := DP_COLOR_SURFACE;
     Scale := Dialog.CurrentPPI;
-    if Length(Text)>500 then Dialog.ClientWidth:=Min(Screen.WorkAreaWidth-MulDiv(80,Scale,96),MulDiv(620,Scale,96))
+    if Length(Text) > 500 then Dialog.ClientWidth := Min(Screen.WorkAreaWidth - MulDiv(80, Scale, 96), MulDiv(620, Scale, 96))
     else Dialog.ClientWidth := MulDiv(460, Scale, 96);
-    Dialog.ClientHeight := MulDiv(200, Scale, 96);
 
     var Card := TModernCardPanel.Create(Dialog);
     Card.Parent := Dialog;
@@ -1542,209 +1942,617 @@ begin
     Badge.CornerRadius := 18;
     var Mark := TLabel.Create(Dialog);
     Mark.Parent := Badge;
-    Mark.Align := alClient;
-    Mark.Layout := tlCenter;
     Mark.Alignment := taCenter;
-    Mark.Caption := 'i';
+    Mark.Layout := tlCenter;
+    Mark.Font.Name := PlayerUIFont;
+    Mark.Font.Size := 13;
     Mark.Font.Style := [fsBold];
     Mark.Font.Color := DP_COLOR_ACCENT;
+    Mark.Caption := '?';
+    var CardW := Dialog.ClientWidth - MulDiv(32, Scale, 96);
+    var BadgeSize := MulDiv(36, Scale, 96);
+    var BadgeX := MulDiv(18, Scale, 96);
+
+    Badge.SetBounds(BadgeX, MulDiv(20, Scale, 96), BadgeSize, BadgeSize);
+    Mark.AutoSize := False;
+    Mark.SetBounds(0, 0, BadgeSize, BadgeSize);
 
     Body := TLabel.Create(Dialog);
     Body.Parent := Card;
     Body.AutoSize := False;
-    Body.Left := MulDiv(24, Scale, 96);
-    Body.Top := MulDiv(20, Scale, 96);
-    Body.Width := Dialog.ClientWidth - MulDiv(120, Scale, 96);
-    Body.Height := MulDiv(100, Scale, 96);
     Body.WordWrap := True;
+    Body.Font.Name := PlayerUIFont;
+    Body.Font.Size := 10;
     Body.Font.Color := DP_COLOR_TEXT;
     Body.Caption := LocalizeMessageText(Text);
+    if PlayerIsArabic then Body.Alignment := taRightJustify;
+    var BodyWidth := CardW - MulDiv(88, Scale, 96);
+    var CalcRect := Rect(0, 0, BodyWidth, 0);
     Dialog.Canvas.Font.Assign(Body.Font);
-    var TextBounds:=Rect(0,0,Body.Width,0);
-    var MeasureFlags := DT_CALCRECT or DT_WORDBREAK or DT_NOPREFIX;
-    if PlayerIsArabic then
-    begin
-      Body.Alignment := taRightJustify;
-      MeasureFlags := MeasureFlags or DT_RTLREADING;
-    end;
-    DrawText(Dialog.Canvas.Handle, PChar(Body.Caption), Length(Body.Caption), TextBounds, MeasureFlags);
-    Body.Height := Max(MulDiv(36, Scale, 96), TextBounds.Height + MulDiv(8, Scale, 96));
-    var MaxBodyHeight := Max(MulDiv(72, Scale, 96), Screen.WorkAreaHeight - MulDiv(160, Scale, 96));
-    if Body.Height > MaxBodyHeight then
-    begin
-      var Scroll := TScrollBox.Create(Dialog);
-      Scroll.Parent := Card;
-      Scroll.BorderStyle := bsNone;
-      Scroll.AutoScroll := True;
-      Scroll.HorzScrollBar.Visible := False;
-      Scroll.SetBounds(Body.Left, Body.Top, Body.Width, MaxBodyHeight);
-      Body.Parent := Scroll;
-      Body.SetBounds(0, 0, Max(0, Scroll.ClientWidth - GetSystemMetrics(SM_CXVSCROLL)), Body.Height);
-      TextBounds := Rect(0, 0, Body.Width, 0);
-      DrawText(Dialog.Canvas.Handle, PChar(Body.Caption), Length(Body.Caption), TextBounds, MeasureFlags);
-      Body.Height := TextBounds.Height + MulDiv(8, Scale, 96);
-      ContentHeight := Scroll.Top + Scroll.Height;
-    end
-    else ContentHeight := Body.Top + Body.Height;
+    DrawText(Dialog.Canvas.Handle, PChar(Body.Caption), Length(Body.Caption), CalcRect,
+      DT_WORDBREAK or DT_CALCRECT or DT_NOPREFIX);
+    ContentHeight := Max(MulDiv(44, Scale, 96), CalcRect.Height + MulDiv(8, Scale, 96));
+    var BodyX := MulDiv(68, Scale, 96);
 
-
-    Card.SetBounds(MulDiv(20, Scale, 96), MulDiv(18, Scale, 96),
-      Dialog.ClientWidth - MulDiv(40, Scale, 96), ContentHeight + MulDiv(18, Scale, 96));
-    Badge.SetBounds(MulDiv(14, Scale, 96), MulDiv(18, Scale, 96),
-      MulDiv(36, Scale, 96), MulDiv(36, Scale, 96));
-    if PlayerIsArabic then
-      Badge.Left := Card.ClientWidth - Badge.Left - Badge.Width;
-    var Content: TControl := Body;
-    if Body.Parent <> Card then Content := Body.Parent;
-    if PlayerIsArabic then Content.Left := MulDiv(16, Scale, 96)
-    else Content.Left := MulDiv(62, Scale, 96);
-    Dialog.ClientHeight := Card.Top + Card.Height + MulDiv(72, Scale, 96);
+    Body.SetBounds(BodyX, MulDiv(20, Scale, 96), BodyWidth, ContentHeight);
+    Card.SetBounds(MulDiv(16, Scale, 96), MulDiv(16, Scale, 96),
+      CardW, ContentHeight + MulDiv(40, Scale, 96));
 
     Button := TPlayerTextButton.Create(Dialog);
     Button.Parent := Dialog;
-    Button.Caption := 'OK';
+    Button.Caption := Translate('OK');
+    Button.IsAccent := True;
     Button.Default := True;
+    Button.Cancel := True;
     Button.ModalResult := mrOk;
-    Button.Width := MulDiv(112, Scale, 96);
-    Button.Height := MulDiv(38, Scale, 96);
-    Button.Left := Dialog.ClientWidth - Button.Width - MulDiv(24, Scale, 96);
-    Button.Top := Dialog.ClientHeight - Button.Height - MulDiv(18, Scale, 96);
-
-    ApplyPlayerAppearance(Dialog, True);
-    Button.Top := Dialog.ClientHeight - Button.Height - MulDiv(16, Scale, 96);
-    Mark.Font.Color := DP_COLOR_ACCENT;
+    AddDialogActions(Dialog, Button, nil, Card);
     Dialog.ShowModal;
   finally
     Dialog.Free;
   end;
 end;
 
-function PlayerInput(const Title, Prompt: string; var Value: string; LeftToRightValue: Boolean): Boolean;
-var Dialog: TForm; Body: TLabel; Edit: TEdit; Accept, Cancel: TPlayerTextButton; D: Integer;
+function PlayerConfirm(const Title, Text: string): Boolean;
+var
+  Dialog: TForm;
+  Body: TLabel;
+  BtnOk, BtnCancel: TPlayerTextButton;
+  Scale, ContentHeight: Integer;
 begin
-  Dialog := TForm.CreateNew(Application);
+  Dialog := TPlayerWindow.CreateNew(Application);
+  try
+    Dialog.Caption := Translate(Title);
+    Dialog.BorderStyle := bsDialog;
+    Dialog.Position := poMainFormCenter;
+    Dialog.Font.Name := PlayerUIFont;
+    Dialog.Font.Size := 10;
+    Dialog.Color := DP_COLOR_SURFACE;
+    Scale := Dialog.CurrentPPI;
+    Dialog.ClientWidth := MulDiv(540, Scale, 96);
+
+    var Card := TPanel.Create(Dialog);
+    Card.Parent := Dialog;
+    Card.BevelOuter := bvNone;
+    Card.ParentBackground := False;
+    Card.StyleElements := [];
+    Card.Color := DP_COLOR_ELEVATED;
+
+    var Badge := TModernCardPanel.Create(Dialog);
+    Badge.Parent := Card;
+    Badge.CardColor := DP_COLOR_ACCSOFT;
+    Badge.BorderColor := DP_COLOR_ACCSOFT;
+    Badge.CornerRadius := 25;
+    var Mark := TLabel.Create(Dialog);
+    Mark.Parent := Badge;
+    Mark.Alignment := taCenter;
+    Mark.Layout := tlCenter;
+    Mark.Font.Name := PlayerUIFont;
+    Mark.Font.Size := 22;
+    Mark.Font.Style := [];
+    Mark.Font.Color := DP_COLOR_ACCENT;
+    Mark.Caption := '?';
+    var CardW := Dialog.ClientWidth;
+    var BadgeSize := MulDiv(50, Scale, 96);
+
+    Body := TLabel.Create(Dialog);
+    Body.Parent := Card;
+    Body.AutoSize := False;
+    Body.WordWrap := True;
+    Body.Layout := tlCenter;
+    Body.Font.Name := PlayerUIFont;
+    Body.Font.Size := 12;
+    Body.Font.Color := DP_COLOR_TEXT;
+    Body.Caption := LocalizeMessageText(Text);
+    if PlayerIsArabic then Body.Alignment := taRightJustify;
+    var BodyWidth := CardW - MulDiv(130, Scale, 96);
+    var CalcRect := Rect(0, 0, BodyWidth, 0);
+    Dialog.Canvas.Font.Assign(Body.Font);
+    DrawText(Dialog.Canvas.Handle, PChar(Body.Caption), Length(Body.Caption), CalcRect,
+      DT_WORDBREAK or DT_CALCRECT or DT_NOPREFIX);
+    ContentHeight := Max(BadgeSize, CalcRect.Height + MulDiv(4, Scale, 96));
+    var CardH := ContentHeight + MulDiv(64, Scale, 96);
+
+    var BadgeX := MulDiv(30, Scale, 96);
+    var BodyX := MulDiv(96, Scale, 96);
+    Badge.SetBounds(BadgeX, (CardH - BadgeSize) div 2, BadgeSize, BadgeSize);
+    Mark.AutoSize := False;
+    Mark.SetBounds(0, 0, BadgeSize, BadgeSize);
+    Body.SetBounds(BodyX, (CardH - ContentHeight) div 2, BodyWidth, ContentHeight);
+    Card.SetBounds(0, 0, CardW, CardH);
+
+    BtnOk := TPlayerTextButton.Create(Dialog);
+    BtnOk.Parent := Dialog;
+    BtnOk.Caption := Translate('OK');
+    BtnOk.IsAccent := True;
+    BtnOk.Default := True;
+    BtnOk.ModalResult := mrOk;
+
+    BtnCancel := TPlayerTextButton.Create(Dialog);
+    BtnCancel.Parent := Dialog;
+    BtnCancel.Caption := Translate('Cancel');
+    BtnCancel.Cancel := True;
+    BtnCancel.ModalResult := mrCancel;
+
+    AddDialogActions(Dialog, BtnOk, BtnCancel, Card);
+    Card.Color := DP_COLOR_ELEVATED;
+    TPanel(BtnOk.Parent).Color := DP_COLOR_SURFACE;
+    if PlayerIsArabic then
+    begin
+      var ExtraWidth := Dialog.ClientWidth - Card.Width;
+      Badge.Left := Badge.Left + ExtraWidth;
+      Body.Left := Body.Left + ExtraWidth;
+    end;
+    Card.Width := Dialog.ClientWidth;
+    Mark.Font.Name := 'Segoe UI';
+    Result := Dialog.ShowModal = mrOk;
+  finally
+    Dialog.Free;
+  end;
+end;
+
+function PlayerInput(const Title, Prompt: string; var Value: string; LeftToRightValue, SecretValue: Boolean): Boolean;
+var
+  Dialog: TForm;
+  Lbl: TLabel;
+  Edt: TEdit;
+  BtnOk, BtnCancel: TPlayerTextButton;
+  Scale: Integer;
+begin
+  Dialog := TPlayerWindow.CreateNew(Application);
   try
     Dialog.Caption := Title;
     Dialog.BorderStyle := bsDialog;
     Dialog.Position := poMainFormCenter;
     Dialog.Font.Name := PlayerUIFont;
     Dialog.Font.Size := 10;
-    D := Dialog.CurrentPPI;
-    Dialog.ClientWidth := MulDiv(420, D, 96);
-    Dialog.ClientHeight := MulDiv(184, D, 96);
-    Body := TLabel.Create(Dialog);
-    Body.Parent := Dialog;
-    Body.Caption := LocalizeMessageText(Prompt);
-    Body.AutoSize := False;
-    Body.WordWrap := True;
-    if PlayerIsArabic then Body.Alignment := taRightJustify;
-    Body.SetBounds(MulDiv(24, D, 96), MulDiv(24, D, 96), MulDiv(372, D, 96), MulDiv(34, D, 96));
-    Edit := TEdit.Create(Dialog);
-    Edit.Parent := Dialog;
-    Edit.SetBounds(MulDiv(24, D, 96), MulDiv(60, D, 96), MulDiv(372, D, 96), MulDiv(30, D, 96));
-    Edit.Text := Value;
-    Accept := TPlayerTextButton.Create(Dialog);
-    Accept.Parent := Dialog;
-    Accept.Caption := 'Add';
-    Accept.Default := True;
-    Accept.ModalResult := mrOk;
-    Accept.SetBounds(MulDiv(192, D, 96), MulDiv(128, D, 96), MulDiv(96, D, 96), MulDiv(32, D, 96));
-    Cancel := TPlayerTextButton.Create(Dialog);
-    Cancel.Parent := Dialog;
-    Cancel.Caption := 'Cancel';
-    Cancel.Cancel := True;
-    Cancel.ModalResult := mrCancel;
-    Cancel.SetBounds(MulDiv(300, D, 96), MulDiv(128, D, 96), MulDiv(96, D, 96), MulDiv(32, D, 96));
-    ApplyPlayerAppearance(Dialog, True);
-    if LeftToRightValue then Edit.BiDiMode := bdLeftToRight;
-    Dialog.ActiveControl := Edit;
+    Dialog.Color := DP_COLOR_SURFACE;
+    Scale := Dialog.CurrentPPI;
+    Dialog.ClientWidth := MulDiv(440, Scale, 96);
+    Dialog.ClientHeight := MulDiv(170, Scale, 96);
+
+    Lbl := TLabel.Create(Dialog);
+    Lbl.Parent := Dialog;
+    Lbl.Caption := Prompt;
+    Lbl.AutoSize := False;
+    Lbl.WordWrap := True;
+    var PromptBounds := Rect(0,0,Dialog.ClientWidth - MulDiv(32, Scale, 96),0);
+    Dialog.Canvas.Font.Assign(Lbl.Font);
+    DrawText(Dialog.Canvas.Handle, PChar(Prompt), Length(Prompt), PromptBounds,
+      DT_WORDBREAK or DT_CALCRECT or DT_NOPREFIX);
+    Lbl.SetBounds(MulDiv(16, Scale, 96), MulDiv(16, Scale, 96), Dialog.ClientWidth - MulDiv(32, Scale, 96), Max(MulDiv(22, Scale, 96), PromptBounds.Height));
+    if PlayerIsArabic then Lbl.Alignment := taRightJustify;
+
+    Edt := TEdit.Create(Dialog);
+    Edt.Parent := Dialog;
+    Edt.Text := Value;
+    if SecretValue then Edt.PasswordChar := '*';
+    if LeftToRightValue then Edt.BiDiMode := bdLeftToRight;
+    Edt.AutoSize := False;
+    Edt.SetBounds(MulDiv(16, Scale, 96), Lbl.BoundsRect.Bottom + MulDiv(10, Scale, 96), Dialog.ClientWidth - MulDiv(32, Scale, 96), MulDiv(38, Scale, 96));
+
+    BtnOk := TPlayerTextButton.Create(Dialog);
+    BtnOk.Parent := Dialog;
+    BtnOk.Caption := Translate('OK');
+    BtnOk.IsAccent := True;
+    BtnOk.Default := True;
+    BtnOk.ModalResult := mrOk;
+
+    BtnCancel := TPlayerTextButton.Create(Dialog);
+    BtnCancel.Parent := Dialog;
+    BtnCancel.Caption := Translate('Cancel');
+    BtnCancel.Cancel := True;
+    BtnCancel.ModalResult := mrCancel;
+
+    AddDialogActions(Dialog, BtnOk, BtnCancel, Edt);
     Result := Dialog.ShowModal = mrOk;
-    if Result then Value := Edit.Text;
+    if Result then Value := Edt.Text;
+  finally
+    Dialog.Free;
+  end;
+end;
+
+type
+  TPlayerFilePicker = class(TPlayerWindow)
+  private
+    FPath, FName: TEdit;
+    FRows: TListBox;
+    FFilter: TPlayerDropList;
+    FDirectory: string;
+    FMasks: TStringList;
+    FSave, FFolder, FOverwrite: Boolean;
+    FDefaultExt: string;
+    procedure Browse(const Directory: string);
+    procedure UpClick(Sender: TObject);
+    procedure FilterChanged(Sender: TObject);
+    procedure RowClick(Sender: TObject);
+    procedure RowOpen(Sender: TObject);
+    procedure Accept(Sender: TObject);
+    procedure PathKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+  public
+    Paths: TStringList;
+    constructor CreatePicker(const Title, StartDirectory, InitialName, Filter, DefaultExt: string;
+      SaveFile, ChooseFolder, Multiple, ConfirmOverwrite: Boolean; FilterIndex: Integer);
+    destructor Destroy; override;
+  end;
+
+constructor TPlayerFilePicker.CreatePicker(const Title, StartDirectory, InitialName, Filter,
+  DefaultExt: string; SaveFile, ChooseFolder, Multiple, ConfirmOverwrite: Boolean; FilterIndex: Integer);
+  function MakeButton(const ACaption: string; X, Y, W: Integer; Action: TNotifyEvent): TPlayerTextButton;
+  begin
+    Result := TPlayerTextButton.Create(Self);
+    Result.Parent := Self;
+    Result.Caption := Translate(ACaption);
+    Result.SetBounds(MulDiv(X, CurrentPPI, 96), MulDiv(Y, CurrentPPI, 96),
+      MulDiv(W, CurrentPPI, 96), MulDiv(34, CurrentPPI, 96));
+    Result.OnClick := Action;
+  end;
+  procedure Place(Control: TControl; X, Y, W, H: Integer);
+  begin
+    Control.Parent := Self;
+    // An auto-sized edit ignores the height and its rounded frame looks cramped.
+    if Control is TEdit then TEdit(Control).AutoSize := False;
+    Control.SetBounds(MulDiv(X, CurrentPPI, 96), MulDiv(Y, CurrentPPI, 96),
+      MulDiv(W, CurrentPPI, 96), MulDiv(H, CurrentPPI, 96));
+  end;
+begin
+  inherited CreateNew(Application);
+  Paths := TStringList.Create;
+  FMasks := TStringList.Create;
+  FSave := SaveFile;
+  FFolder := ChooseFolder;
+  FOverwrite := ConfirmOverwrite;
+  FDefaultExt := DefaultExt.TrimLeft(['.']);
+  Caption := Translate(Title);
+  BorderStyle := bsDialog;
+  Position := poMainFormCenter;
+  ClientWidth := MulDiv(640, CurrentPPI, 96);
+  ClientHeight := MulDiv(450, CurrentPPI, 96);
+  FPath := TEdit.Create(Self);
+  Place(FPath, 16, 14, 506, 38);
+  FPath.BiDiMode := bdLeftToRight;
+  FPath.OnKeyDown := PathKeyDown;
+  MakeButton('Up', 532, 16, 91, UpClick);
+
+  FRows := TListBox.Create(Self);
+  // Folder mode has no name/filter row, so the list takes that space.
+  if ChooseFolder then Place(FRows, 16, 64, 607, 312)
+  else Place(FRows, 16, 64, 607, 262);
+  FRows.Style := lbOwnerDrawFixed;
+  FRows.ItemHeight := MulDiv(29, CurrentPPI, 96);
+  FRows.MultiSelect := Multiple and not (SaveFile or ChooseFolder);
+  FRows.OnClick := RowClick;
+  FRows.OnDblClick := RowOpen;
+
+  FName := TEdit.Create(Self);
+  Place(FName, 16, 338, 360, 38);
+  FName.BiDiMode := bdLeftToRight;
+  FName.Visible := not ChooseFolder;
+  FName.Text := InitialName;
+  FFilter := TPlayerDropList.Create(Self);
+  Place(FFilter, 385, 339, 238, 34);
+  FFilter.Visible := not ChooseFolder;
+  var Parts := Filter.Split(['|']);
+  for var I := 0 to Length(Parts) div 2-1 do
+  begin
+    FFilter.Items.Add(Translate(Parts[I*2]));
+    FMasks.Add(Parts[I*2+1]);
+  end;
+  if FMasks.Count = 0 then
+  begin
+    FFilter.Items.Add(Translate('All Files'));
+    FMasks.Add('*');
+  end;
+  FFilter.ItemIndex := EnsureRange(FilterIndex-1, 0, FMasks.Count-1);
+  FFilter.OnChange := FilterChanged;
+
+  var Action := 'Open';
+  if SaveFile then Action := 'Save';
+  if ChooseFolder then Action := 'Select';
+  var OK := MakeButton(Action, 504, 397, 119, Accept);
+  OK.IsAccent := True;
+  OK.Default := True;
+  var Cancel := MakeButton('Cancel', 375, 397, 119, nil);
+  Cancel.Cancel := True;
+  Cancel.ModalResult := mrCancel;
+  ApplyPlayerAppearance(Self, False);
+  ApplyPlayerChrome(Self, True);
+  // The appearance pass wraps edits in a rounded frame; hide it with the edit.
+  if not FName.Visible and (FName.Parent <> Self) then FName.Parent.Visible := False;
+  // The chrome/DPI pass can leave the form at its 96-DPI width while the controls are scaled.
+  ClientWidth := Max(ClientWidth, MulDiv(640, CurrentPPI, 96));
+  // Mirror for Arabic only at the final width; mirroring earlier pushed the
+  // path field, Up and Select partly outside the window.
+  if PlayerIsArabic then FlipChildren(True);
+  // Paths and file names stay left-to-right even in the Arabic interface.
+  FPath.BiDiMode := bdLeftToRight;
+  FName.BiDiMode := bdLeftToRight;
+  StylePlayerList(FRows, Translate('This folder is empty'));
+
+  var Initial := StartDirectory;
+  if not DirectoryExists(Initial) then Initial := TPath.GetDocumentsPath;
+  if not DirectoryExists(Initial) then Initial := GetCurrentDir;
+  Browse(Initial);
+  ActiveControl := FRows;
+end;
+
+destructor TPlayerFilePicker.Destroy;
+begin
+  FMasks.Free;
+  Paths.Free;
+  inherited;
+end;
+
+procedure TPlayerFilePicker.Browse(const Directory: string);
+var
+  Entry: TSearchRec;
+begin
+  if not DirectoryExists(Directory) then Exit;
+  FDirectory := IncludeTrailingPathDelimiter(ExpandFileName(Directory));
+  FPath.Text := FDirectory;
+  var Folders := TStringList.Create;
+  var Files := TStringList.Create;
+  try
+    Folders.Sorted := True;
+    Files.Sorted := True;
+    if FindFirst(FDirectory+'*', faAnyFile, Entry) = 0 then
+    try
+      repeat
+        if (Entry.Name = '.') or (Entry.Name = '..') then Continue;
+        if Entry.Attr and faDirectory <> 0 then
+          Folders.Add(Entry.Name)
+        else if not FFolder then
+          for var Mask in FMasks[FFilter.ItemIndex].Split([';']) do
+            if (Mask = '*.*') or MatchesMask(Entry.Name, Mask.Trim) then
+            begin
+              Files.Add(Entry.Name);
+              Break;
+            end;
+      until FindNext(Entry) <> 0;
+    finally
+      System.SysUtils.FindClose(Entry);
+    end;
+    FRows.Items.BeginUpdate;
+    try
+      FRows.Items.Clear;
+      for var Folder in Folders do FRows.Items.Add(Folder+PathDelim);
+      FRows.Items.AddStrings(Files);
+    finally
+      FRows.Items.EndUpdate;
+    end;
+  finally
+    Folders.Free;
+    Files.Free;
+  end;
+end;
+
+procedure TPlayerFilePicker.UpClick(Sender: TObject);
+begin
+  Browse(ExtractFileDir(ExcludeTrailingPathDelimiter(FDirectory)));
+end;
+
+procedure TPlayerFilePicker.FilterChanged(Sender: TObject);
+begin
+  Browse(FDirectory);
+end;
+
+procedure TPlayerFilePicker.RowClick(Sender: TObject);
+begin
+  if (FRows.ItemIndex >= 0) and not FFolder then
+  begin
+    var Entry := FRows.Items[FRows.ItemIndex];
+    if not Entry.EndsWith(PathDelim) then FName.Text := Entry;
+  end;
+end;
+
+procedure TPlayerFilePicker.RowOpen(Sender: TObject);
+begin
+  if FRows.ItemIndex < 0 then Exit;
+  var Entry := FRows.Items[FRows.ItemIndex];
+  if Entry.EndsWith(PathDelim) then Browse(FDirectory+Entry)
+  else Accept(Sender);
+end;
+
+procedure TPlayerFilePicker.PathKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+begin
+  if Key <> VK_RETURN then Exit;
+  Key := 0;
+  Browse(Trim(FPath.Text));
+end;
+
+procedure TPlayerFilePicker.Accept(Sender: TObject);
+begin
+  Paths.Clear;
+  if FFolder then
+  begin
+    var Directory := Trim(FPath.Text);
+    if SameText(Directory,FDirectory) and (FRows.ItemIndex >= 0) then
+      Directory := FDirectory+FRows.Items[FRows.ItemIndex];
+    if DirectoryExists(Directory) then Paths.Add(ExcludeTrailingPathDelimiter(ExpandFileName(Directory)));
+  end
+  else
+  begin
+    if FRows.MultiSelect and (FRows.SelCount > 1) then
+      for var Index := 0 to FRows.Count-1 do
+        if FRows.Selected[Index] and not FRows.Items[Index].EndsWith(PathDelim) and
+           FileExists(FDirectory+FRows.Items[Index]) then Paths.Add(FDirectory+FRows.Items[Index]);
+    if (Paths.Count = 0) and (Trim(FName.Text) <> '') then
+    begin
+      var FilePath := Trim(FName.Text);
+      if not TPath.IsPathRooted(FilePath) then FilePath := FDirectory+FilePath;
+      FilePath := ExpandFileName(FilePath);
+      if FSave then
+      begin
+        if (ExtractFileExt(FilePath) = '') and (FDefaultExt <> '') then
+          FilePath := FilePath+'.'+FDefaultExt;
+        if DirectoryExists(ExtractFileDir(FilePath)) and not DirectoryExists(FilePath) then
+          if not FOverwrite or not FileExists(FilePath) or
+             PlayerConfirm(Translate('Save'), Translate('Replace the existing file?')) then
+            Paths.Add(FilePath);
+      end
+      else if DirectoryExists(FilePath) then Browse(FilePath)
+      else if FileExists(FilePath) then Paths.Add(FilePath);
+    end;
+  end;
+  if Paths.Count > 0 then ModalResult := mrOk;
+end;
+
+function ExecutePlayerFileDialog(Dialog: TOpenDialog): Boolean;
+begin
+  var Start := ExtractFileDir(Dialog.FileName);
+  if not DirectoryExists(Start) then Start := Dialog.InitialDir;
+  var Title := Dialog.Title;
+  if Title = '' then
+    if Dialog is TSaveDialog then Title := 'Save' else Title := 'Open';
+  var Picker := TPlayerFilePicker.CreatePicker(Title, Start, ExtractFileName(Dialog.FileName),
+    Dialog.Filter, Dialog.DefaultExt, Dialog is TSaveDialog, False,
+    ofAllowMultiSelect in Dialog.Options, ofOverwritePrompt in Dialog.Options, Dialog.FilterIndex);
+  try
+    Result := Picker.ShowModal = mrOk;
+    if Result then
+    begin
+      Dialog.FileName := Picker.Paths[0];
+      Dialog.Files.Assign(Picker.Paths);
+      Dialog.FilterIndex := Picker.FFilter.ItemIndex+1;
+    end;
+  finally
+    Picker.Free;
+  end;
+end;
+
+function NativeDialogOwner: HWND;
+begin
+  Result := 0;
+  if Assigned(Screen.ActiveForm) and Screen.ActiveForm.HandleAllocated then Result := Screen.ActiveForm.Handle
+  else if Assigned(Application.MainForm) and Application.MainForm.HandleAllocated then
+    Result := Application.MainForm.Handle;
+end;
+
+function ExecuteNativeFileDialog(Dialog: TOpenDialog): Boolean;
+begin
+  Dialog.Options := Dialog.Options + [ofEnableSizing];
+  if Dialog is TSaveDialog then Dialog.Options := Dialog.Options + [ofOverwritePrompt];
+  if (Dialog.InitialDir = '') and (ExtractFileDir(Dialog.FileName) <> '') then
+    Dialog.InitialDir := ExtractFileDir(Dialog.FileName);
+  Result := Dialog.Execute(NativeDialogOwner);
+end;
+
+function NativeChooseFolder(const Title: string; var Folder: string): Boolean;
+begin
+  // Vista+ folder browser (Windows 7 included).
+  var Dialog := TFileOpenDialog.Create(nil);
+  try
+    Dialog.Title := Title;
+    Dialog.Options := [fdoPickFolders, fdoPathMustExist, fdoForceFileSystem];
+    if DirectoryExists(Folder) then Dialog.DefaultFolder := Folder;
+    Result := Dialog.Execute(NativeDialogOwner);
+    if Result then Folder := Dialog.FileName;
   finally Dialog.Free; end;
 end;
 
-function PlayerChooseSubtitle(const Items: TArray<string>): Integer;
-var Dialog: TForm; Body: TLabel; Choices: TComboBox; Accept, Cancel: TPlayerTextButton; D: Integer;
+function PlayerChooseFolder(const Title: string; var Folder: string): Boolean;
 begin
-  Dialog := TForm.CreateNew(Application);
+  var Picker := TPlayerFilePicker.CreatePicker(Title, Folder, '', '', '', False, True, False, False, 1);
   try
-    Dialog.Caption := 'OpenSubtitles';
+    Result := Picker.ShowModal = mrOk;
+    if Result then Folder := Picker.Paths[0];
+  finally
+    Picker.Free;
+  end;
+end;
+
+type
+  TDialogListActions = class
+    class procedure Accept(Sender: TObject);
+  end;
+
+class procedure TDialogListActions.Accept(Sender: TObject);
+begin
+  var List := TListBox(Sender);
+  if List.ItemIndex < 0 then Exit;
+  var Form := GetParentForm(List);
+  if Form <> nil then Form.ModalResult := mrOk;
+end;
+
+function PlayerChooseSubtitle(const Items: TArray<string>; const Title: string;
+  const ListClass: TDialogListBoxClass; const PrepareList: TProc<TListBox>): Integer;
+var
+  Dialog: TForm;
+  List: TListBox;
+  BtnOk, BtnCancel: TPlayerTextButton;
+  Scale: Integer;
+begin
+  Result := -1;
+  Dialog := TPlayerWindow.CreateNew(Application);
+  try
+    Dialog.Caption := Translate(Title);
     Dialog.BorderStyle := bsDialog;
     Dialog.Position := poMainFormCenter;
+    Dialog.Font.Name := PlayerUIFont;
     Dialog.Font.Size := 10;
-    D := Dialog.CurrentPPI;
-    Dialog.ClientWidth := MulDiv(620, D, 96);
-    Dialog.ClientHeight := MulDiv(184, D, 96);
-    Body := TLabel.Create(Dialog);
-    Body.Parent := Dialog;
-    Body.Caption := 'Choose a subtitle by language and release';
-    Body.SetBounds(MulDiv(24, D, 96), MulDiv(24, D, 96), MulDiv(572, D, 96), MulDiv(24, D, 96));
-    Choices := TComboBox.Create(Dialog);
-    Choices.Parent := Dialog;
-    Choices.Style := csDropDownList;
-    Choices.SetBounds(MulDiv(24, D, 96), MulDiv(60, D, 96), MulDiv(572, D, 96), MulDiv(30, D, 96));
-    Choices.Items.AddStrings(Items);
-    Choices.ItemIndex := 0;
-    Accept := TPlayerTextButton.Create(Dialog);
-    Accept.Parent := Dialog;
-    Accept.Caption := 'Download';
-    Accept.Default := True;
-    Accept.ModalResult := mrOk;
-    Accept.SetBounds(MulDiv(392, D, 96), MulDiv(128, D, 96), MulDiv(96, D, 96), MulDiv(32, D, 96));
-    Cancel := TPlayerTextButton.Create(Dialog);
-    Cancel.Parent := Dialog;
-    Cancel.Caption := 'Cancel';
-    Cancel.Cancel := True;
-    Cancel.ModalResult := mrCancel;
-    Cancel.SetBounds(MulDiv(500, D, 96), MulDiv(128, D, 96), MulDiv(96, D, 96), MulDiv(32, D, 96));
-    ApplyPlayerAppearance(Dialog, True);
-    Dialog.ActiveControl := Choices;
-    Result := -1;
-    if Dialog.ShowModal = mrOk then Result := Choices.ItemIndex;
-  finally Dialog.Free; end;
+    Dialog.Color := DP_COLOR_SURFACE;
+    Scale := Dialog.CurrentPPI;
+    // Fit the longest choice and the title (no truncated rows, no title on two
+    // lines), within 460..760 px and the monitor work area.
+    var Wanted := MulDiv(460, Scale, 96);
+    Dialog.Canvas.Font.Assign(Dialog.Font);
+    for var Item in Items do
+      Wanted := Max(Wanted, Dialog.Canvas.TextWidth(Translate(Item)) + MulDiv(96, Scale, 96));
+    Dialog.Canvas.Font.Size := 12; Dialog.Canvas.Font.Style := [fsBold];
+    Wanted := Max(Wanted, Dialog.Canvas.TextWidth(Dialog.Caption) + MulDiv(120, Scale, 96));
+    Wanted := Min(Wanted, Min(MulDiv(760, Scale, 96), Screen.WorkAreaWidth * 9 div 10));
+    Dialog.ClientWidth := Wanted;
+    Dialog.ClientHeight := MulDiv(320, Scale, 96);
+
+    if Assigned(ListClass) then List := ListClass.Create(Dialog)
+    else List := TListBox.Create(Dialog);
+    List.Parent := Dialog;
+    // Plain lists are skinned with 34 px rows inside a 4 px card inset: fit
+    // short lists (at least three rows) instead of leaving a large empty card.
+    var ListHeight := MulDiv(230, Scale, 96);
+    // Row height comes from the list's own PPI (the dialog may still report 96).
+    if not Assigned(ListClass) and not Assigned(PrepareList) then
+    begin
+      var ListPPI := List.CurrentPPI;
+      ListHeight := Min(ListHeight, Max(3, Length(Items)) * MulDiv(34, ListPPI, 96) +
+        2 * MulDiv(4, ListPPI, 96) + MulDiv(4, ListPPI, 96));
+    end;
+    List.SetBounds(MulDiv(16, Scale, 96), MulDiv(16, Scale, 96), Dialog.ClientWidth - MulDiv(32, Scale, 96), ListHeight);
+    for var Item in Items do
+      List.Items.Add(Item);
+    if List.Items.Count > 0 then List.ItemIndex := 0;
+
+    BtnOk := TPlayerTextButton.Create(Dialog);
+    BtnOk.Parent := Dialog;
+    BtnOk.Caption := Translate('OK');
+    BtnOk.IsAccent := True;
+    BtnOk.Default := True;
+    BtnOk.ModalResult := mrOk;
+
+    BtnCancel := TPlayerTextButton.Create(Dialog);
+    BtnCancel.Parent := Dialog;
+    BtnCancel.Caption := Translate('Cancel');
+    BtnCancel.Cancel := True;
+    BtnCancel.ModalResult := mrCancel;
+
+    AddDialogActions(Dialog, BtnOk, BtnCancel, List);
+    if Assigned(PrepareList) then PrepareList(List);
+    StylePlayerList(List);
+    // Double-clicking a choice confirms it, as in the player's other lists.
+    if (List.ClassType = TListBox) and not Assigned(List.OnDblClick) then
+      List.OnDblClick := TDialogListActions.Accept;
+    Dialog.ActiveControl := List;
+    if Dialog.ShowModal = mrOk then
+      Result := List.ItemIndex;
+  finally
+    Dialog.Free;
+  end;
 end;
 
 function PlayerResume(const Position: string; out Remember: Boolean): Boolean;
-var Dialog: TForm; Text: TLabel; Check: TPlayerCheckBox; Resume, Restart: TPlayerTextButton; D: Integer;
 begin
-  Remember:=False;
-  Dialog:=TForm.CreateNew(Application);
-  try
-    Dialog.Caption:='Continue watching';
-    Dialog.Position:=poMainFormCenter;
-    D:=Dialog.CurrentPPI;
-    Dialog.ClientWidth:=MulDiv(440,D,96);
-    Dialog.ClientHeight:=MulDiv(220,D,96);
-    Text:=TLabel.Create(Dialog);
-    Text.Parent:=Dialog;
-    Text.AutoSize:=False;
-    Text.WordWrap:=True;
-    Text.Caption:='Continue from '+Position+' or start from the beginning?';
-    Text.SetBounds(MulDiv(24,D,96),MulDiv(54,D,96),MulDiv(392,D,96),MulDiv(56,D,96));
-    Check:=TPlayerCheckBox.Create(Dialog);
-    Check.Parent:=Dialog;
-    Check.Caption:='Always use this choice';
-    Check.SetBounds(MulDiv(24,D,96),MulDiv(122,D,96),MulDiv(360,D,96),MulDiv(24,D,96));
-    Resume:=TPlayerTextButton.Create(Dialog);
-    Resume.Parent:=Dialog;
-    Resume.Caption:='Resume'; Resume.Default:=True; Resume.ModalResult:=mrYes;
-    Resume.SetBounds(MulDiv(178,D,96),MulDiv(170,D,96),MulDiv(112,D,96),MulDiv(32,D,96));
-    Restart:=TPlayerTextButton.Create(Dialog);
-    Restart.Parent:=Dialog;
-    Restart.Caption:='Start over'; Restart.ModalResult:=mrNo; Restart.Cancel:=True;
-    Restart.SetBounds(MulDiv(302,D,96),MulDiv(170,D,96),MulDiv(112,D,96),MulDiv(32,D,96));
-    ApplyPlayerAppearance(Dialog, True);
-    Result:=Dialog.ShowModal=mrYes;
-    Remember:=Check.Checked;
-  finally Dialog.Free; end;
+  Remember := False;
+  Result := PlayerConfirm(Translate('Resume playback'),
+    Format(Translate('Resume from %s?'), [Position]));
 end;
-
-initialization
-  GDarkSurfaceBrush := CreateSolidBrush(ColorToRGB(DP_COLOR_SURFACE));
-  GDarkElevatedBrush := CreateSolidBrush(ColorToRGB(DP_COLOR_ELEVATED));
-
-finalization
-  if GDarkSurfaceBrush <> 0 then DeleteObject(GDarkSurfaceBrush);
-  if GDarkElevatedBrush <> 0 then DeleteObject(GDarkElevatedBrush);
 
 end.

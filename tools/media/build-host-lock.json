@@ -1,0 +1,165 @@
+{
+  "schema": 1,
+  "source": "https://deb.debian.org/debian/",
+  "host": "Linux x86_64; verified Debian trixie packages; classic MinGW MSVCRT",
+  "groups": {
+    "mingw": [
+      {
+        "Package": "binutils-mingw-w64-i686",
+        "Version": "2.44-3+12+b1",
+        "Filename": "pool/main/b/binutils-mingw-w64/binutils-mingw-w64-i686_2.44-3+12+b1_amd64.deb",
+        "Size": "2859432",
+        "SHA256": "a8b90b43c53371e436e804a2335bfef77824dbd3d40c74e01acbed04ad333310"
+      },
+      {
+        "Package": "binutils-mingw-w64-x86-64",
+        "Version": "2.44-3+12+b1",
+        "Filename": "pool/main/b/binutils-mingw-w64/binutils-mingw-w64-x86-64_2.44-3+12+b1_amd64.deb",
+        "Size": "3473344",
+        "SHA256": "b53f4a091b16a0d0952b8e3bd6027931641386258f96b37db1f0c62c787221d3"
+      },
+      {
+        "Package": "gcc-mingw-w64-i686-posix",
+        "Version": "14.2.0-19+27+b1",
+        "Filename": "pool/main/g/gcc-mingw-w64/gcc-mingw-w64-i686-posix_14.2.0-19+27+b1_amd64.deb",
+        "Size": "37155800",
+        "SHA256": "31bbc7a215925deb972df1f5a8923e4b9ce3633903e0b30a908eb11dc82cdba6"
+      },
+      {
+        "Package": "gcc-mingw-w64-i686-posix-runtime",
+        "Version": "14.2.0-19+27+b1",
+        "Filename": "pool/main/g/gcc-mingw-w64/gcc-mingw-w64-i686-posix-runtime_14.2.0-19+27+b1_amd64.deb",
+        "Size": "12267596",
+        "SHA256": "17a77024da685e0a56aac485afc518f9fba4d9ad557bce5d09ba2bf70c56bbb7"
+      },
+      {
+        "Package": "gcc-mingw-w64-x86-64-posix",
+        "Version": "14.2.0-19+27+b1",
+        "Filename": "pool/main/g/gcc-mingw-w64/gcc-mingw-w64-x86-64-posix_14.2.0-19+27+b1_amd64.deb",
+        "Size": "37567656",
+        "SHA256": "e32d24cfd1482394f16d9a84c1d0a9f5aa08ee826a79acc383c70cc8c23c4fe5"
+      },
+      {
+        "Package": "gcc-mingw-w64-x86-64-posix-runtime",
+        "Version": "14.2.0-19+27+b1",
+        "Filename": "pool/main/g/gcc-mingw-w64/gcc-mingw-w64-x86-64-posix-runtime_14.2.0-19+27+b1_amd64.deb",
+        "Size": "13037152",
+        "SHA256": "c898d96177574a8a7238564a1e799d8ddfed5a3d2ea005510305f9ad466a6f59"
+      },
+      {
+        "Package": "mingw-w64-common",
+        "Version": "12.0.0-5",
+        "Filename": "pool/main/m/mingw-w64/mingw-w64-common_12.0.0-5_all.deb",
+        "Size": "5792084",
+        "SHA256": "97dce5d0d8aff1cade4786ad4ef5078345477a598829afcac2e7f2fbc5399990"
+      },
+      {
+        "Package": "mingw-w64-i686-dev",
+        "Version": "12.0.0-5",
+        "Filename": "pool/main/m/mingw-w64/mingw-w64-i686-dev_12.0.0-5_all.deb",
+        "Size": "4180268",
+        "SHA256": "ddd5f65c29014ae67b89df146a8016f38056a9d8eadbccd17cae4c00ccd01528"
+      },
+      {
+        "Package": "mingw-w64-x86-64-dev",
+        "Version": "12.0.0-5",
+        "Filename": "pool/main/m/mingw-w64/mingw-w64-x86-64-dev_12.0.0-5_all.deb",
+        "Size": "4871860",
+        "SHA256": "0bf89cf7454cccb49cd2a46a6f7b33896f6ae3a1a2fe33e02c40be6155bbb385"
+      },
+      {
+        "Package": "g++-mingw-w64-i686-posix",
+        "Version": "14.2.0-19+27+b1",
+        "Filename": "pool/main/g/gcc-mingw-w64/g++-mingw-w64-i686-posix_14.2.0-19+27+b1_amd64.deb",
+        "Size": "15019576",
+        "SHA256": "78eafbd36246d70233e9febb048e8bc43d3dd959a5d6a71b201fbe9638d0d497"
+      },
+      {
+        "Package": "g++-mingw-w64-x86-64-posix",
+        "Version": "14.2.0-19+27+b1",
+        "Filename": "pool/main/g/gcc-mingw-w64/g++-mingw-w64-x86-64-posix_14.2.0-19+27+b1_amd64.deb",
+        "Size": "15261820",
+        "SHA256": "cfa1773c2d0184819050138e587a81606d04a5f92e278b521b72b776d2c256c1"
+      },
+      {
+        "Package": "gcc-mingw-w64-base",
+        "Version": "14.2.0-19+27+b1",
+        "Filename": "pool/main/g/gcc-mingw-w64/gcc-mingw-w64-base_14.2.0-19+27+b1_amd64.deb",
+        "Size": "194268",
+        "SHA256": "8d2c64b886ab4a435a78ddc4cd3b510f149b65fbd6be8472e8f460627562718a"
+      }
+    ],
+    "host": [
+      {
+        "Package": "autoconf",
+        "Version": "2.72-3.1",
+        "Filename": "pool/main/a/autoconf/autoconf_2.72-3.1_all.deb",
+        "Size": "494288",
+        "SHA256": "0de76b647b0afb6c7934999aaefeb463656c147672464a367df1019969e77af3"
+      },
+      {
+        "Package": "automake",
+        "Version": "1:1.17-4",
+        "Filename": "pool/main/a/automake-1.17/automake_1.17-4_all.deb",
+        "Size": "861576",
+        "SHA256": "8d4b172d4ff8070789c54b48a95585b53e4c65faeb07a2ae52da16cb364df635"
+      },
+      {
+        "Package": "libsigsegv2",
+        "Version": "2.14-1+b2",
+        "Filename": "pool/main/libs/libsigsegv/libsigsegv2_2.14-1+b2_amd64.deb",
+        "Size": "34368",
+        "SHA256": "bac603b965f303ea88dc39cd723b3d88cd86e3be9c948783f0d5e0d00e971302"
+      },
+      {
+        "Package": "libtool",
+        "Version": "2.5.4-4",
+        "Filename": "pool/main/libt/libtool/libtool_2.5.4-4_all.deb",
+        "Size": "539404",
+        "SHA256": "be5361a8c1fce2758c3e19608bf97393d5f3afdb7e926aeb83e2818355bd885f"
+      },
+      {
+        "Package": "libtool-bin",
+        "Version": "2.5.4-4",
+        "Filename": "pool/main/libt/libtool/libtool-bin_2.5.4-4_amd64.deb",
+        "Size": "457524",
+        "SHA256": "ecf3cc906c968ca3bf4159619aa93edd3736d34946c80beeb1b60ac1636745c3"
+      },
+      {
+        "Package": "m4",
+        "Version": "1.4.19-8",
+        "Filename": "pool/main/m/m4/m4_1.4.19-8_amd64.deb",
+        "Size": "293956",
+        "SHA256": "221b3e224708c1da2a1a88b6824380593579b2254ae7d914afa14cbd5d343334"
+      },
+      {
+        "Package": "nasm",
+        "Version": "2.16.03-1",
+        "Filename": "pool/main/n/nasm/nasm_2.16.03-1_amd64.deb",
+        "Size": "418028",
+        "SHA256": "e5096e91356d643f54d46f3ede1d8d44e45c81a3995fb057c28ec51e3791818f"
+      },
+      {
+        "Package": "meson",
+        "Version": "1.7.0-1",
+        "Filename": "pool/main/m/meson/meson_1.7.0-1_all.deb",
+        "Size": "639072",
+        "SHA256": "e92d04e60e784336883d537755d09b7dcb856809fa318a0931df3898e84ded95"
+      },
+      {
+        "Package": "ninja-build",
+        "Version": "1.12.1-1",
+        "Filename": "pool/main/n/ninja-build/ninja-build_1.12.1-1_amd64.deb",
+        "Size": "142132",
+        "SHA256": "bc172ce9270bd6fcd6d5335a83ff9d3c7ba0d13ec624cfdfa1b5aa06901dc453"
+      },
+      {
+        "Package": "autotools-dev",
+        "Version": "20240727.1",
+        "Filename": "pool/main/a/autotools-dev/autotools-dev_20240727.1_all.deb",
+        "Size": "60168",
+        "SHA256": "d07d476c1fcd713ed04695f25ac290c3ae2317e6fd974ad6b2168e3be1c795c3"
+      }
+    ]
+  }
+}

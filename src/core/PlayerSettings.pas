@@ -25,6 +25,7 @@ type
     Transform, ReplayGain, ReplayPreamp, ReplayDefault: Integer;
     Sharpen, Deband, VideoProfile, BufferPreset, ScalingMode: Integer;
     Lut3DPath: string;
+    NativeHDRMode: Integer; // 0 native auto, 1 native Direct3D11 SDR output request
     ShaderInvert, ShaderSharpen, ShaderEdgeDetect, ShaderFilmGrain: Boolean;
     ShaderDenoise, ShaderSepia, ShaderPosterize, ShaderAnaglyph: Boolean;
     ReplayPeakProtection: Boolean;
@@ -33,13 +34,15 @@ type
     SpatializerValues: array[0..4] of Integer;
     WidenerValues: array[0..3] of Integer;
     class function Load(const Path: string): TPlayerSettings; static;
-    procedure ApplyMedia(Media: Plibvlc_media_t; Network: Boolean; const StreamAgent: string = '');
+    procedure ApplyMedia(Media: Plibvlc_media_t; Network: Boolean; const StreamAgent: string = '';
+      const MediaLocation: string = '');
     function EngineOptions: TArray<UTF8String>;
+    function AudioOptions: TArray<string>;
   end;
 
 implementation
 
-uses System.IniFiles, System.Math, System.Classes;
+uses System.IniFiles, System.Math, System.Classes, VideoPlaybackPolicy;
 
 class function TPlayerSettings.Load(const Path: string): TPlayerSettings;
 const ShortSteps: array[0..2] of Integer = (3, 5, 10);
@@ -74,7 +77,7 @@ begin
     Result.AutoPlayNext := Ini.ReadBool('Playback', 'AutoPlayNext', False);
     Result.ResumeMode := EnsureRange(Ini.ReadInteger('Playback', 'Resume', 0), 0, 2);
     Result.AfterPlayback := EnsureRange(Ini.ReadInteger('Playback', 'AfterPlayback', 0), 0, 4);
-    Result.JumpShort := ShortSteps[EnsureRange(Ini.ReadInteger('Playback', 'JumpShort', 2), 0, 2)];
+    Result.JumpShort := ShortSteps[EnsureRange(Ini.ReadInteger('Playback', 'JumpShort', 1), 0, 2)];
     Result.JumpMedium := MediumSteps[EnsureRange(Ini.ReadInteger('Playback', 'JumpMedium', 1), 0, 2)];
     Result.JumpLong := LongSteps[EnsureRange(Ini.ReadInteger('Playback', 'JumpLong', 1), 0, 2)];
     Result.PreservePitch := Ini.ReadBool('Playback', 'Scaletempo', True);
@@ -114,6 +117,7 @@ begin
     Result.VideoProfile := EnsureRange(Ini.ReadInteger('Video', 'VideoProfile', 0), 0, 5);
     Result.ScalingMode := EnsureRange(Ini.ReadInteger('Video', 'ScalingMode', 0), 0, 3);
     Result.Lut3DPath := Ini.ReadString('Video', 'Lut3DPath', '');
+    Result.NativeHDRMode := EnsureRange(Ini.ReadInteger('Video', 'NativeHDRMode', 0), 0, 1);
     Result.BufferPreset := EnsureRange(Ini.ReadInteger('Network', 'BufferPreset', 1), 0, 3);
     Result.Sharpen := EnsureRange(Ini.ReadInteger('Video', 'Sharpen', 0), 0, 3);
     Result.Deband := EnsureRange(Ini.ReadInteger('Video', 'Deband', 0), 0, 3);
@@ -151,6 +155,92 @@ begin
   finally Ini.Free; end;
 end;
 
+function TPlayerSettings.AudioOptions: TArray<string>;
+const GainModes: array[0..2] of string = ('none', 'track', 'album');
+      CompNames: array[0..6] of string = ('rms-peak', 'attack', 'release', 'threshold', 'ratio', 'knee', 'makeup-gain');
+      CompLow: array[0..6] of Integer = (0, 2, 2, -30, 1, 1, 0);
+      CompHigh: array[0..6] of Integer = (100, 400, 800, 0, 20, 10, 24);
+      SpaceNames: array[0..4] of string = ('roomsize', 'width', 'wet', 'dry', 'damp');
+var Values, Filters: TStringList;
+  procedure AddFilter(const Name: string);
+  begin
+    if Filters.IndexOf(Name) < 0 then Filters.Add(Name);
+  end;
+  function Decimal(Value: Double): string;
+  begin Result := FloatToStr(Value, TFormatSettings.Invariant); end;
+begin
+  // This is a pure option builder: no registry, device enumeration or native API.
+  // A requested bitstream path must not run PCM DSP or replay gain. The receiver
+  // and active output still decide whether passthrough is actually possible.
+  if AudioPassthrough then
+    Exit(TArray<string>.Create('spdif', 'audio-replay-gain-mode=none', 'audio-replay-gain-preamp=0',
+      'audio-replay-gain-default=0', 'no-audio-replay-gain-peak-protection',
+      'no-equalizer-2pass', 'audio-filter='));
+  Values := TStringList.Create;
+  Filters := TStringList.Create;
+  try
+    Values.Add('no-spdif');
+    Values.Add('audio-replay-gain-mode=' + GainModes[EnsureRange(ReplayGain, 0, 2)]);
+    Values.Add('audio-replay-gain-preamp=' + IntToStr(EnsureRange(ReplayPreamp, -12, 12)));
+    Values.Add('audio-replay-gain-default=' + IntToStr(EnsureRange(ReplayDefault, -12, 12)));
+    if ReplayPeakProtection then Values.Add('audio-replay-gain-peak-protection')
+    else Values.Add('no-audio-replay-gain-peak-protection');
+    if PreservePitch then AddFilter('scaletempo');
+    if Normalize or NightMode then AddFilter('normvol');
+    if Compressor or NightMode then
+    begin
+      AddFilter('compressor');
+      // Night mode is an explicit compressor preset, never a second instance.
+      if NightMode then
+      begin
+        Values.Add('compressor-rms-peak=0.2'); Values.Add('compressor-attack=15');
+        Values.Add('compressor-release=300'); Values.Add('compressor-threshold=-24');
+        Values.Add('compressor-ratio=5'); Values.Add('compressor-knee=3');
+        Values.Add('compressor-makeup-gain=6');
+      end
+      else
+        for var I := 0 to High(CompNames) do
+          if I = 0 then Values.Add('compressor-' + CompNames[I] + '=' +
+            Decimal(EnsureRange(CompressorValues[I], CompLow[I], CompHigh[I]) / 100))
+          else Values.Add('compressor-' + CompNames[I] + '=' +
+            IntToStr(EnsureRange(CompressorValues[I], CompLow[I], CompHigh[I])));
+    end;
+    if Spatializer then
+    begin
+      AddFilter('spatializer');
+      for var I := 0 to High(SpaceNames) do
+        Values.Add('spatializer-' + SpaceNames[I] + '=' + Decimal(EnsureRange(SpatializerValues[I], 0, 100) / 100));
+    end;
+    if Widener then
+    begin
+      AddFilter('stereowiden');
+      Values.Add('stereowiden-delay=' + IntToStr(EnsureRange(WidenerValues[0], 1, 100)));
+      Values.Add('stereowiden-feedback=' + Decimal(EnsureRange(WidenerValues[1], 0, 90) / 100));
+      Values.Add('stereowiden-crossfeed=' + Decimal(EnsureRange(WidenerValues[2], 0, 80) / 100));
+      Values.Add('stereowiden-dry-mix=' + Decimal(EnsureRange(WidenerValues[3], 0, 100) / 100));
+    end;
+    if EqualizerTwoPass then Values.Add('equalizer-2pass') else Values.Add('no-equalizer-2pass');
+    if KaraokeMode then AddFilter('karaoke');
+    if HeadphoneSurround then
+    begin
+      AddFilter('headphone'); Values.Add('headphone-dim=2'); Values.Add('headphone-compensate');
+    end;
+    if VoiceClarifier then
+    begin
+      AddFilter('param_eq'); Values.Add('param-eq-f1=2000');
+      Values.Add('param-eq-gain1=6.0'); Values.Add('param-eq-q1=1.2');
+    end;
+    var Chain := '';
+    for var Filter in Filters do
+    begin
+      if Chain <> '' then Chain := Chain + ':';
+      Chain := Chain + Filter;
+    end;
+    Values.Add('audio-filter=' + Chain); // explicitly clear a previously active chain
+    Result := Values.ToStringArray;
+  finally Filters.Free; Values.Free; end;
+end;
+
 function TPlayerSettings.EngineOptions: TArray<UTF8String>;
 const Transforms: array[0..7] of string = ('', '90', '180', '270', 'hflip', 'vflip', 'transpose', 'antitranspose');
       GainModes: array[0..2] of string = ('none', 'track', 'album');
@@ -165,6 +255,14 @@ begin
   var Options := TStringList.Create;
   try
     Options.Add('--swscale-mode=' + IntToStr(SwScaleModes[EnsureRange(ScalingMode, 0, 3)]));
+    var NativeReason := '';
+    var NativeSDR := (NativeHDRMode = 1) and
+      NativeSDROutputAvailable(LibVLCLoadedVersion, ReadPlaybackDeviceProfile, NativeReason);
+    if NativeSDR then
+    begin
+      Options.Add('--vout=direct3d11');
+      Options.Add('--d3d11-hdr-mode=never');
+    end;
     var Filters := '';
     if Transform > 0 then
     begin
@@ -226,13 +324,15 @@ begin
       if Filters <> '' then Filters := Filters + ':';
       Filters := Filters + 'anaglyph';
     end;
+    if NativeSDR then Filters := ''; // leave color handling to the native output
     if Filters <> '' then Options.Add('--video-filter=' + Filters);
-    Options.Add('--audio-replay-gain-mode=' + GainModes[ReplayGain]);
-    Options.Add('--audio-replay-gain-preamp=' + IntToStr(ReplayPreamp));
-    Options.Add('--audio-replay-gain-default=' + IntToStr(ReplayDefault));
-    if ReplayPeakProtection then Options.Add('--audio-replay-gain-peak-protection')
-    else Options.Add('--no-audio-replay-gain-peak-protection');
-    if AudioPassthrough then Options.Add('--spdif');
+    for var AudioOption in AudioOptions do Options.Add('--' + AudioOption);
+    // Text renderer options are read by the vout at engine start; per-media ':' options are ignored by it.
+    if SubtitleFont <> '' then Options.Add('--freetype-font=' + SubtitleFont);
+    Options.Add('--sub-margin=' + IntToStr(SubtitleMargin));
+    if SubtitleBold then Options.Add('--freetype-bold') else Options.Add('--no-freetype-bold');
+    // Absolute pixel sizes are tiny on 4K video; use the relative size (video height / N). Normal (22) keeps libvlc's default 16.
+    Options.Add('--freetype-rel-fontsize=' + IntToStr(Max(6, Round(16.0 * 22 / Max(1, SubtitleSize)))));
     Options.Add('--freetype-color=' + IntToStr(Colors[SubtitleColor]));
     Options.Add('--freetype-outline-thickness=' + IntToStr(SubtitleOutline));
     Options.Add('--freetype-shadow-opacity=' + IntToStr(Shadows[SubtitleShadow]));
@@ -241,7 +341,8 @@ begin
   finally Options.Free; end;
 end;
 
-procedure TPlayerSettings.ApplyMedia(Media: Plibvlc_media_t; Network: Boolean; const StreamAgent: string);
+procedure TPlayerSettings.ApplyMedia(Media: Plibvlc_media_t; Network: Boolean; const StreamAgent: string;
+  const MediaLocation: string);
 const HW: array[0..3] of string = ('any', 'd3d11va', 'dxva2', 'none');
       VOut: array[0..4] of string = ('', 'direct3d11', 'direct3d9', 'wingdi', 'glwin32');
       Deinterlacers: array[0..4] of string = ('', 'yadif', 'yadif2x', 'bob', 'linear');
@@ -255,29 +356,36 @@ const HW: array[0..3] of string = ('any', 'd3d11va', 'dxva2', 'none');
       BackgroundOpacity: array[0..4] of Integer = (0, 64, 128, 192, 255);
       BufferValues: array[0..3] of Integer = (300, 1200, 3500, 10000);
       SwScaleModes: array[0..3] of Integer = (10, 9, 2, 1);
-var Filters: string;
   procedure Add(const Option: string);
   var Bytes: UTF8String;
   begin
     Bytes := UTF8Encode(':' + Option);
     libvlc_media_add_option(Media, PAnsiChar(Bytes));
   end;
-  procedure AddFilter(const Name: string);
-  begin
-    if Filters <> '' then Filters := Filters + ':';
-    Filters := Filters + Name;
-  end;
-  function Decimal(Value: Double): string;
-  begin
-    Result := FloatToStr(Value, TFormatSettings.Invariant);
-  end;
 begin
   if Media = nil then Exit;
-  if Network and not HLSHardware then Add('avcodec-hw=none')
-  else Add('avcodec-hw=' + HW[Hardware]);
+  // 'HLS hardware' is a preference for identified HLS inputs, not a global
+  // software-decode switch for every HTTP/RTSP/IPTV source.
+  var Location := MediaLocation;
+  if (Location = '') and Assigned(libvlc_media_get_mrl) and Assigned(libvlc_free) then
+  begin
+    var MRL := libvlc_media_get_mrl(Media);
+    if MRL <> nil then
+      try Location := UTF8ToString(MRL); finally libvlc_free(MRL); end;
+  end;
+  if Network and not HLSHardware and IsHLSReference(Location) then Add('avcodec-hw=none')
+  else Add('avcodec-hw=' + PreferredDecoderOption(Hardware, ReadPlaybackDeviceProfile));
   if DirectRendering then Add('avcodec-dr') else Add('no-avcodec-dr');
   Add('swscale-mode=' + IntToStr(SwScaleModes[EnsureRange(ScalingMode, 0, 3)]));
-  if VideoOutput <> 0 then Add('vout=' + VOut[VideoOutput]);
+  var NativeReason := '';
+  var NativeSDR := (NativeHDRMode = 1) and
+    NativeSDROutputAvailable(LibVLCLoadedVersion, ReadPlaybackDeviceProfile, NativeReason);
+  if NativeSDR then
+  begin
+    Add('vout=direct3d11');
+    Add('d3d11-hdr-mode=never');
+  end
+  else if VideoOutput <> 0 then Add('vout=' + VOut[VideoOutput]);
   if Deinterlace = 0 then Add('deinterlace=0')
   else if Deinterlace = 1 then Add('deinterlace=-1')
   else Add('deinterlace=1');
@@ -330,6 +438,7 @@ begin
     if VidFilters <> '' then VidFilters := VidFilters + ':';
     VidFilters := VidFilters + 'anaglyph';
   end;
+  if NativeSDR then VidFilters := '';
   if VidFilters <> '' then Add('video-filter=' + VidFilters);
   Add('freetype-font=' + SubtitleFont);
   Add('freetype-fontsize=' + IntToStr(SubtitleSize));
@@ -342,78 +451,24 @@ begin
   Add('freetype-shadow-color=0');
   Add('freetype-background-opacity=' + IntToStr(BackgroundOpacity[SubtitleBackground]));
   Add('freetype-background-color=0');
-  Add('audio-replay-gain-mode=' + GainModes[ReplayGain]);
-  Add('audio-replay-gain-preamp=' + IntToStr(ReplayPreamp));
-  Add('audio-replay-gain-default=' + IntToStr(ReplayDefault));
-  if ReplayPeakProtection then Add('audio-replay-gain-peak-protection') else Add('no-audio-replay-gain-peak-protection');
+  for var AudioOption in AudioOptions do Add(AudioOption);
   if AudioLanguage <> '' then Add('audio-language=' + AudioLanguage);
   if SubtitleLanguage <> '' then Add('sub-language=' + SubtitleLanguage);
   if SubtitleBold then Add('freetype-bold') else Add('no-freetype-bold');
   if SubtitleAutoLoad then Add('sub-autodetect-file') else Add('no-sub-autodetect-file');
-  Filters := '';
-  if PreservePitch then Filters := 'scaletempo';
-  if Normalize then
-  begin
-    if Filters <> '' then Filters := Filters + ':';
-    Filters := Filters + 'normvol';
-  end;
-  if Compressor then
-  begin
-    AddFilter('compressor');
-    for var I := 0 to High(CompNames) do
-      if I = 0 then Add('compressor-' + CompNames[I] + '=' + Decimal(EnsureRange(CompressorValues[I], 0, 100) / 100))
-      else Add('compressor-' + CompNames[I] + '=' + IntToStr(CompressorValues[I]));
-  end;
-  if Spatializer then
-  begin
-    AddFilter('spatializer');
-    for var I := 0 to High(SpaceNames) do
-      Add('spatializer-' + SpaceNames[I] + '=' + Decimal(SpatializerValues[I] / 100));
-  end;
-  if Widener then
-  begin
-    AddFilter('stereowiden');
-    Add('stereowiden-delay=' + IntToStr(Max(1, WidenerValues[0])));
-    Add('stereowiden-feedback=' + Decimal(Min(90, WidenerValues[1]) / 100));
-    Add('stereowiden-crossfeed=' + Decimal(Min(80, WidenerValues[2]) / 100));
-    Add('stereowiden-dry-mix=' + Decimal(WidenerValues[3] / 100));
-  end;
-  if EqualizerTwoPass then Add('equalizer-2pass') else Add('no-equalizer-2pass');
-  if AudioPassthrough then Add('spdif');
-  if KaraokeMode then AddFilter('karaoke');
-  if HeadphoneSurround then
-  begin
-    AddFilter('headphone');
-    Add('headphone-dim=2');
-    Add('headphone-compensate');
-  end;
-  if VoiceClarifier then
-  begin
-    AddFilter('param_eq');
-    Add('param-eq-f1=2000');
-    Add('param-eq-gain1=6.0');
-    Add('param-eq-q1=1.2');
-  end;
-  if NightMode then
-  begin
-    AddFilter('compressor');
-    Add('compressor-rms-peak=0.2');
-    Add('compressor-attack=15');
-    Add('compressor-release=300');
-    Add('compressor-threshold=-24');
-    Add('compressor-ratio=5');
-    Add('compressor-knee=3');
-    Add('compressor-makeup-gain=6');
-    AddFilter('normvol');
-  end;
-  if Filters <> '' then Add('audio-filter=' + Filters);
   var BufMs := BufferValues[EnsureRange(BufferPreset, 0, 3)];
   Add('network-caching=' + IntToStr(BufMs));
   Add('file-caching=' + IntToStr(BufMs));
   Add('live-caching=' + IntToStr(BufMs));
   Add('disc-caching=' + IntToStr(BufMs));
   if Network then
-    Add('http-user-agent=' + UserAgent);
+  begin
+    var EffectiveAgent := StreamAgent;
+    if EffectiveAgent = '' then EffectiveAgent := UserAgent;
+    if (Length(EffectiveAgent) <= 2048) and not EffectiveAgent.Contains(#13) and
+       not EffectiveAgent.Contains(#10) and not EffectiveAgent.Contains(#0) then
+      Add('http-user-agent=' + EffectiveAgent);
+  end;
 end;
 
 end.

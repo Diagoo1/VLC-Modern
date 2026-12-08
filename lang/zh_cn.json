@@ -226,6 +226,7 @@
   "Disc": "光盘",
   "Capture Device": "采集设备",
   "Live TV & IPTV": "实况电视和IPTV",
+  "Streaming Services": "流媒体服务",
   "Convert": "转换",
   "Stream": "流线",
   "Save": "保存",
@@ -926,5 +927,15 @@
   "Transparent": "透明",
   "Video Formats (.mp4, .mkv, .avi, .mov, .wmv, .webm, .flv, .ts)": "视频格式 (.mp4, .mkv, .avi, .mov, .wmv, .webm, .flv, .ts)",
   "Audio Formats (.mp3, .flac, .wav, .aac, .m4a, .ogg, .wma)": "音频格式 (.mp3, .flac, .wav, .aac, .m4a, .ogg, .wma)",
-  "Playlist Files (.m3u, .m3u8, .pls, .xspf)": "播放列表 (.m3u, .m3u8, .pls, .xspf)"
+  "Playlist Files (.m3u, .m3u8, .pls, .xspf)": "播放列表 (.m3u, .m3u8, .pls, .xspf)",
+  "Playback controls": "播放控制",
+  "Quick search": "快速搜索",
+  "Search player commands": "搜索播放器命令",
+  "No matching commands": "没有匹配的命令",
+  "This folder is empty": "此文件夹为空",
+  "IPTV library tools...": "IPTV 媒体库工具...",
+  "Up": "向上",
+  "Select": "选择",
+  "Open": "打开",
+  "All Files": "所有文件"
 }
