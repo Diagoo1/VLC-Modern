@@ -174,10 +174,10 @@ if (shots.length) {
     const shot = shots[current];
     const original = shot.querySelector("img");
     const language = document.documentElement.lang;
-    const theme = shot.dataset.iptvTheme;
-    const source = theme ? `assets/iptv-${language}-grid-${theme}.png` : original.src;
-    const description = theme ? shot.querySelector(`[lang=${language}]`).textContent : original.alt;
-    fullSize.href = theme ? source : shot.href;
+    const localized = shot.dataset[language];
+    const source = localized || original.src;
+    const description = localized ? shot.querySelector(`[lang=${language}]`).textContent : original.alt;
+    fullSize.href = localized || shot.href;
     screenshot.src = source;
     screenshot.alt = description;
     title.replaceChildren(...[...shot.querySelectorAll("span")].map(label => label.cloneNode(true)));
