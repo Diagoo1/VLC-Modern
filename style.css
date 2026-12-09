@@ -213,3 +213,7 @@ html[dir=rtl] .icon-control[data-icon="previous"]::before{transform:translateX(-
 .swipe-image{touch-action:pan-y;cursor:grab;user-select:none}.swipe-image:active{cursor:grabbing}
 .download-actions{display:flex;flex-wrap:wrap;gap:.55rem;align-items:center}
 .rights{flex-basis:100%;margin:0;color:var(--muted);font-size:.85rem}
+.slider-hint{margin:0 auto;max-width:44rem;color:var(--muted);font-size:.98rem;line-height:1.55;text-align:center}
+.slider-hint[hidden]{display:none}
+.viewer-hint{margin:.1rem auto .6rem;padding-inline:1rem}
+.gallery-preview.is-new .slider-caption .image-tag{color:var(--accent)}

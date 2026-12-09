@@ -66,6 +66,8 @@ if (shots.length) {
   caption.className = "slider-caption";
   const title = document.createElement("div");
   title.className = "image-tag";
+  const hint = document.createElement("p");
+  hint.className = "slider-hint";
   const tools = document.createElement("div");
   tools.className = "slider-tools";
   const dialog = document.createElement("dialog");
@@ -74,6 +76,8 @@ if (shots.length) {
   const viewerImage = document.createElement("img");
   const viewerTitle = document.createElement("div");
   viewerTitle.className = "viewer-title image-tag";
+  const viewerHint = document.createElement("p");
+  viewerHint.className = "slider-hint viewer-hint";
   const viewerTools = document.createElement("div");
   viewerTools.className = "slider-tools";
   const motion = matchMedia("(prefers-reduced-motion: reduce)");
@@ -130,7 +134,7 @@ if (shots.length) {
     control("next", "Next", "التالي", () => showScreenshot(current + 1)),
     closeViewer
   );
-  dialog.append(viewerTitle, viewerImage, viewerTools);
+  dialog.append(viewerTitle, viewerHint, viewerImage, viewerTools);
   document.body.append(dialog);
   fullSize.addEventListener("click", (event) => {
     if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
@@ -157,7 +161,7 @@ if (shots.length) {
     showScreenshot(current + (forward ? 1 : -1));
   });
   fullSize.append(screenshot);
-  caption.append(title, tools, controls);
+  caption.append(title, hint, tools, controls);
   figure.append(fullSize, caption);
   const buttons = shots.map((shot, index) => {
     const button = document.createElement("button");
@@ -181,6 +185,19 @@ if (shots.length) {
     screenshot.src = source;
     screenshot.alt = description;
     title.replaceChildren(...[...shot.querySelectorAll("span")].map(label => label.cloneNode(true)));
+    for (const target of [hint, viewerHint]) {
+      target.replaceChildren();
+      for (const lang of ["en", "ar"]) {
+        const text = shot.dataset[lang === "en" ? "hintEn" : "hintAr"];
+        if (!text) continue;
+        const line = document.createElement("span");
+        line.lang = lang;
+        line.textContent = text;
+        target.append(line);
+      }
+      target.hidden = !target.childElementCount;
+    }
+    figure.classList.toggle("is-new", "new" in shot.dataset);
     viewerImage.src = source;
     viewerImage.alt = description;
     viewerTitle.replaceChildren(...[...shot.querySelectorAll("span")].map(label => label.cloneNode(true)));
