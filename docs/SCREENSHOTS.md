@@ -32,6 +32,12 @@ Screenshots show VLC Modern v1.0.14, and the first section shows what is new in 
 
 | English | العربية |
 | --- | --- |
+| ![Taskbar controls](screenshots/taskbar-en-dark.png) | ![التحكم من شريط المهام](screenshots/taskbar-ar-dark.png) |
+
+**Taskbar controls.** Point at VLC Modern on the taskbar for a live preview with play/pause, previous/next, rewind, fast-forward, stop and fullscreen buttons.
+
+| English | العربية |
+| --- | --- |
 | ![Music card](screenshots/audio-en-dark.png) | ![بطاقة الموسيقى](screenshots/audio-ar-dark.png) |
 
 **Music card.** Music shows its cover art, title, artist and album. Arabic tags display clearly in the interface font.
