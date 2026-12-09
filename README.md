@@ -3,20 +3,20 @@
 <p align="center">A native Windows media player built with Delphi, VCL, and LibVLC.</p>
 <p align="center"><a href="#screenshots"><img alt="Screenshots" src="https://img.shields.io/badge/Screenshots-243850?style=for-the-badge&amp;logo=openstreetmap&amp;logoColor=white"></a>&nbsp;<a href="#build-from-source"><img alt="Build from source" src="https://img.shields.io/badge/Build%20from%20source-243850?style=for-the-badge&amp;logo=git&amp;logoColor=white"></a>&nbsp;<a href="https://diagoo1.github.io/VLC-Modern/#download"><img alt="Download" src="https://img.shields.io/badge/Download-1262A3?style=for-the-badge&amp;logo=windows&amp;logoColor=white"></a>&nbsp;<a href="README_AR.md"><img src="docs/screenshots/badge-ar-1.png" alt="العربية" height="28"></a></p>
 
-<p align="center"><a href="https://github.com/Diagoo1/VLC-Modern/releases/tag/v1.0.14"><img src="https://img.shields.io/badge/Release-v1.0.14-1473E6" alt="Release: v1.0.14"></a> <img src="https://img.shields.io/badge/Platform-Windows%207%E2%80%9311%20x86-1473E6" alt="Platform: Windows 7–11 x86"> <img src="https://img.shields.io/badge/Language-Delphi%2013-E62431" alt="Language: Delphi 13"> <img src="https://img.shields.io/badge/UI-VCL-6D4AFF" alt="UI: VCL"> <img src="https://img.shields.io/badge/Playback-LibVLC%203.0.24-E56A16" alt="Playback: LibVLC 3.0.24"> <img src="https://img.shields.io/badge/Theme-Dark%20%7C%20Light-333333" alt="Theme: Dark | Light"></p>
+<p align="center"><a href="https://github.com/Diagoo1/VLC-Modern/releases/tag/v1.0.15"><img src="https://img.shields.io/badge/Release-v1.0.15-1473E6" alt="Release: v1.0.15"></a> <img src="https://img.shields.io/badge/Platform-Windows%207%E2%80%9311%20x86-1473E6" alt="Platform: Windows 7–11 x86"> <img src="https://img.shields.io/badge/Language-Delphi%2013-E62431" alt="Language: Delphi 13"> <img src="https://img.shields.io/badge/UI-VCL-6D4AFF" alt="UI: VCL"> <img src="https://img.shields.io/badge/Playback-LibVLC%203.0.24-E56A16" alt="Playback: LibVLC 3.0.24"> <img src="https://img.shields.io/badge/Theme-Dark%20%7C%20Light-333333" alt="Theme: Dark | Light"></p>
 
-> **v1.0.14 — the latest release.** VLC Modern now plays on the **LibVLC 3.0.24** engine, updates itself from inside the app, and shows the timeline preview the moment you point at it. Choose an EXE to install in Program Files or a Portable ZIP to run from any folder.
+> **v1.0.15 — the latest release.** Online videos start in seconds and seek smoothly, YouTube playlists open with **Play all**, the next video in the queue is ready before you need it, and TikTok, SoundCloud and Vimeo links play. Choose an EXE to install in Program Files or a Portable ZIP to run from any folder.
 
-<p align="center"><a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.14/VLC-Modern-v1.0.14-Setup-Full-Windows.exe"><img alt="Full Setup &#183; EXE" src="https://img.shields.io/badge/Full%20Setup%20%C2%B7%20EXE-1262A3?style=for-the-badge&amp;logo=windows&amp;logoColor=white"></a>&nbsp;<a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.14/VLC-Modern-v1.0.14-Portable-Full-Windows.zip"><img alt="Full Portable &#183; ZIP" src="https://img.shields.io/badge/Full%20Portable%20%C2%B7%20ZIP-243850?style=for-the-badge&amp;logo=files&amp;logoColor=white"></a></p>
+<p align="center"><a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.15/VLC-Modern-v1.0.15-Setup-Full-Windows.exe"><img alt="Full Setup &#183; EXE" src="https://img.shields.io/badge/Full%20Setup%20%C2%B7%20EXE-1262A3?style=for-the-badge&amp;logo=windows&amp;logoColor=white"></a>&nbsp;<a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.15/VLC-Modern-v1.0.15-Portable-Full-Windows.zip"><img alt="Full Portable &#183; ZIP" src="https://img.shields.io/badge/Full%20Portable%20%C2%B7%20ZIP-243850?style=for-the-badge&amp;logo=files&amp;logoColor=white"></a></p>
 
-<p align="center"><a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.14/VLC-Modern-v1.0.14-Setup-Lite-Windows.exe"><img alt="Lite Setup &#183; EXE" src="https://img.shields.io/badge/Lite%20Setup%20%C2%B7%20EXE-1262A3?style=for-the-badge&amp;logo=windows&amp;logoColor=white"></a>&nbsp;<a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.14/VLC-Modern-v1.0.14-Portable-Lite-Windows.zip"><img alt="Lite Portable &#183; ZIP" src="https://img.shields.io/badge/Lite%20Portable%20%C2%B7%20ZIP-243850?style=for-the-badge&amp;logo=files&amp;logoColor=white"></a></p>
+<p align="center"><a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.15/VLC-Modern-v1.0.15-Setup-Lite-Windows.exe"><img alt="Lite Setup &#183; EXE" src="https://img.shields.io/badge/Lite%20Setup%20%C2%B7%20EXE-1262A3?style=for-the-badge&amp;logo=windows&amp;logoColor=white"></a>&nbsp;<a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.15/VLC-Modern-v1.0.15-Portable-Lite-Windows.zip"><img alt="Lite Portable &#183; ZIP" src="https://img.shields.io/badge/Lite%20Portable%20%C2%B7%20ZIP-243850?style=for-the-badge&amp;logo=files&amp;logoColor=white"></a></p>
 
 - **Full** includes every LibVLC playback plugin.
 - **Lite** includes the player, its core libraries and a starter set of plugins. Download the matching full plugin set during setup or later from **Preferences → Components**. If a download fails, Setup still installs the player.
 - **FFmpeg** (precise clipping on 64-bit Windows) and the **YouTube** helpers are optional downloads in **Preferences → Components**, for both editions.
 - **Updates.** VLC Modern checks for new releases on startup, or open **Preferences → Updates → Check for updates**. Portable copies download only the files that changed and verify each one with SHA-256; installed copies update through Setup and reopen automatically. Your settings and library are never touched.
 
-<p align="center"><a href="https://diagoo1.github.io/VLC-Modern/#download"><img alt="Download for Windows" src="https://img.shields.io/badge/Download%20for%20Windows-1262A3?style=for-the-badge&amp;logo=windows&amp;logoColor=white"></a>&nbsp;<a href="https://github.com/Diagoo1/VLC-Modern/issues/new"><img alt="Report a bug" src="https://img.shields.io/badge/Report%20a%20bug-243850?style=for-the-badge&amp;logo=github&amp;logoColor=white"></a>&nbsp;<a href="https://github.com/Diagoo1/VLC-Modern/releases/tag/v1.0.14"><img alt="v1.0.14" src="https://img.shields.io/badge/v1.0.14-243850?style=for-the-badge&amp;logo=github&amp;logoColor=white"></a></p>
+<p align="center"><a href="https://diagoo1.github.io/VLC-Modern/#download"><img alt="Download for Windows" src="https://img.shields.io/badge/Download%20for%20Windows-1262A3?style=for-the-badge&amp;logo=windows&amp;logoColor=white"></a>&nbsp;<a href="https://github.com/Diagoo1/VLC-Modern/issues/new"><img alt="Report a bug" src="https://img.shields.io/badge/Report%20a%20bug-243850?style=for-the-badge&amp;logo=github&amp;logoColor=white"></a>&nbsp;<a href="https://github.com/Diagoo1/VLC-Modern/releases/tag/v1.0.15"><img alt="v1.0.15" src="https://img.shields.io/badge/v1.0.15-243850?style=for-the-badge&amp;logo=github&amp;logoColor=white"></a></p>
 
 ---
 
@@ -27,6 +27,15 @@
 | [![Main player in the dark theme with the timeline preview](docs/screenshots/player.png)](docs/screenshots/player.png) | [![Main player in the light theme with the timeline preview](docs/screenshots/light-player.png)](docs/screenshots/light-player.png) |
 
 **Main player.** Point at the timeline and the preview card shows the exact frame for that position, even on a film you have never opened before. The video keeps its own colors in both themes.
+
+### New in 1.0.15
+
+| | |
+| --- | --- |
+| [![Chapter marks on the timeline](docs/screenshots/chapters-en-dark.png)](docs/screenshots/chapters-en-dark.png) | [![Edit Subtitle Line dialog over the video](docs/screenshots/subtitle-edit-en-dark.png)](docs/screenshots/subtitle-edit-en-dark.png) |
+| [![Floating player over another window](docs/screenshots/floating-en-dark.png)](docs/screenshots/floating-en-dark.png) | [![Subtitle Tools menu](docs/screenshots/subtitle-tools-en-dark.png)](docs/screenshots/subtitle-tools-en-dark.png) |
+
+**Chapter marks** now appear on the timeline for YouTube and other online videos. **Edit Subtitle Line** fixes a typo in the line on screen and shows it at once. The **floating player** stays on top while you work and reopens where you left it. **Subtitle Tools** gathers line jumping, copying, editing, timing shift and frame-rate conversion in one menu.
 
 ### Live TV and IPTV
 
@@ -54,9 +63,9 @@ The IPTV source workflow was informed by [IPTVnator](https://github.com/4gray/ip
 
 | Area | Features |
 | --- | --- |
-| Playback | Local media, network streams, playlists, playback speed, frame stepping and fullscreen controls |
+| Playback | Local media, network streams, YouTube and other online videos, playlists, playback speed, frame stepping and fullscreen controls |
 | Audio and video | Equalizer, audio filters, picture adjustments and HDR-to-SDR tone mapping |
-| Subtitles | Track selection, external subtitle files, margins and synchronization |
+| Subtitles | Track selection, external subtitle files, margins, synchronization and quick line editing |
 | Live TV | Xtream Codes, Stalker / MAC and M3U sources, movies and series libraries, favorites and TV Guide |
 | Updates | In-app update checks; portable copies fetch only changed files, installed copies update through Setup |
 | Windows interface | Dark and light themes, Arabic and English interfaces, custom menus, timeline preview and taskbar playback controls |

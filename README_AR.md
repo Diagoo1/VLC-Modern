@@ -3,13 +3,13 @@
 <p align="center">مشغّل وسائط لويندوز مبني باستخدام Delphi وVCL وLibVLC.</p>
 <p align="center"><a href="README.md"><img alt="English" src="https://img.shields.io/badge/English-243850?style=for-the-badge&amp;logo=googletranslate&amp;logoColor=white"></a>&nbsp;<a href="https://diagoo1.github.io/VLC-Modern/?lang=ar#gallery"><img src="docs/screenshots/badge-ar-2.png" alt="معرض الصور" height="28"></a>&nbsp;<a href="https://diagoo1.github.io/VLC-Modern/?lang=ar#download"><img src="docs/screenshots/badge-ar-3.png" alt="التحميل" height="28"></a></p>
 
-<p align="center"><a href="https://github.com/Diagoo1/VLC-Modern/releases/tag/v1.0.14"><img src="https://img.shields.io/badge/Release-v1.0.14-1473E6" alt="Release: v1.0.14"></a> <img src="https://img.shields.io/badge/Platform-Windows%207%E2%80%9311%20x86-1473E6" alt="Platform: Windows 7–11 x86"> <img src="https://img.shields.io/badge/Language-Delphi%2013-E62431" alt="Language: Delphi 13"> <img src="https://img.shields.io/badge/UI-VCL-6D4AFF" alt="UI: VCL"> <img src="https://img.shields.io/badge/Playback-LibVLC%203.0.24-E56A16" alt="Playback: LibVLC 3.0.24"> <img src="https://img.shields.io/badge/Theme-Dark%20%7C%20Light-333333" alt="Theme: Dark | Light"></p>
+<p align="center"><a href="https://github.com/Diagoo1/VLC-Modern/releases/tag/v1.0.15"><img src="https://img.shields.io/badge/Release-v1.0.15-1473E6" alt="Release: v1.0.15"></a> <img src="https://img.shields.io/badge/Platform-Windows%207%E2%80%9311%20x86-1473E6" alt="Platform: Windows 7–11 x86"> <img src="https://img.shields.io/badge/Language-Delphi%2013-E62431" alt="Language: Delphi 13"> <img src="https://img.shields.io/badge/UI-VCL-6D4AFF" alt="UI: VCL"> <img src="https://img.shields.io/badge/Playback-LibVLC%203.0.24-E56A16" alt="Playback: LibVLC 3.0.24"> <img src="https://img.shields.io/badge/Theme-Dark%20%7C%20Light-333333" alt="Theme: Dark | Light"></p>
 
-<blockquote dir="rtl" align="right"><strong>الإصدار v1.0.14 — أحدث إصدار.</strong> يعمل VLC Modern الآن بمحرك التشغيل <strong>LibVLC 3.0.24</strong>، ويحدّث نفسه من داخل البرنامج، وتظهر معاينة شريط التقديم فور الإشارة إليه. اختر EXE للتثبيت في Program Files أو ZIP محمولًا للتشغيل من أي مجلد.</blockquote>
+<blockquote dir="rtl" align="right"><strong>الإصدار v1.0.15 — أحدث إصدار.</strong> فيديوهات الإنترنت تبدأ خلال ثوانٍ ويتم التقديم فيها بسلاسة، وقوائم تشغيل يوتيوب تُفتح مع <strong>تشغيل الكل</strong>، والفيديو التالي في القائمة يُجهَّز مسبقًا، وروابط TikTok وSoundCloud وVimeo تعمل. اختر EXE للتثبيت في Program Files أو ZIP محمولًا للتشغيل من أي مجلد.</blockquote>
 
-<p align="center"><a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.14/VLC-Modern-v1.0.14-Setup-Full-Windows.exe"><img src="docs/screenshots/badge-ar-4.png" alt="تثبيت Full · EXE" height="28"></a>&nbsp;<a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.14/VLC-Modern-v1.0.14-Portable-Full-Windows.zip"><img src="docs/screenshots/badge-ar-5.png" alt="محمول Full · ZIP" height="28"></a></p>
+<p align="center"><a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.15/VLC-Modern-v1.0.15-Setup-Full-Windows.exe"><img src="docs/screenshots/badge-ar-4.png" alt="تثبيت Full · EXE" height="28"></a>&nbsp;<a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.15/VLC-Modern-v1.0.15-Portable-Full-Windows.zip"><img src="docs/screenshots/badge-ar-5.png" alt="محمول Full · ZIP" height="28"></a></p>
 
-<p align="center"><a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.14/VLC-Modern-v1.0.14-Setup-Lite-Windows.exe"><img src="docs/screenshots/badge-ar-6.png" alt="تثبيت Lite · EXE" height="28"></a>&nbsp;<a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.14/VLC-Modern-v1.0.14-Portable-Lite-Windows.zip"><img src="docs/screenshots/badge-ar-7.png" alt="محمول Lite · ZIP" height="28"></a></p>
+<p align="center"><a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.15/VLC-Modern-v1.0.15-Setup-Lite-Windows.exe"><img src="docs/screenshots/badge-ar-6.png" alt="تثبيت Lite · EXE" height="28"></a>&nbsp;<a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.15/VLC-Modern-v1.0.15-Portable-Lite-Windows.zip"><img src="docs/screenshots/badge-ar-7.png" alt="محمول Lite · ZIP" height="28"></a></p>
 
 <ul dir="rtl">
   <li><strong>Full</strong> تشمل كل إضافات تشغيل LibVLC.</li>
@@ -18,7 +18,7 @@
   <li><strong>التحديثات.</strong> يتحقق VLC Modern من الإصدارات الجديدة عند التشغيل، أو افتح <strong>الإعدادات ← التحديثات ← التحقق من التحديثات</strong>. النسخة المحمولة تنزّل الملفات المتغيرة فقط وتتحقق من كل ملف بـ SHA-256، والنسخة المثبّتة تُحدَّث عبر Setup ثم تفتح تلقائيًا. لا تُمَس إعداداتك ومكتبتك.</li>
 </ul>
 
-<p align="center"><a href="https://diagoo1.github.io/VLC-Modern/?lang=ar#download"><img src="docs/screenshots/badge-ar-8.png" alt="تحميل لويندوز" height="28"></a>&nbsp;<a href="https://github.com/Diagoo1/VLC-Modern/issues/new"><img src="docs/screenshots/badge-ar-9.png" alt="الإبلاغ عن خطأ" height="28"></a>&nbsp;<a href="https://github.com/Diagoo1/VLC-Modern/releases/tag/v1.0.14"><img alt="v1.0.14" src="https://img.shields.io/badge/v1.0.14-243850?style=for-the-badge&amp;logo=github&amp;logoColor=white"></a></p>
+<p align="center"><a href="https://diagoo1.github.io/VLC-Modern/?lang=ar#download"><img src="docs/screenshots/badge-ar-8.png" alt="تحميل لويندوز" height="28"></a>&nbsp;<a href="https://github.com/Diagoo1/VLC-Modern/issues/new"><img src="docs/screenshots/badge-ar-9.png" alt="الإبلاغ عن خطأ" height="28"></a>&nbsp;<a href="https://github.com/Diagoo1/VLC-Modern/releases/tag/v1.0.15"><img alt="v1.0.15" src="https://img.shields.io/badge/v1.0.15-243850?style=for-the-badge&amp;logo=github&amp;logoColor=white"></a></p>
 
 ## صور البرنامج
 
@@ -27,6 +27,15 @@
 | [![المشغّل بالوضع الداكن مع معاينة شريط التقديم](docs/screenshots/player-ar-dark.png)](docs/screenshots/player-ar-dark.png) | [![المشغّل بالوضع الفاتح مع معاينة شريط التقديم](docs/screenshots/player-ar-light.png)](docs/screenshots/player-ar-light.png) |
 
 <p dir="rtl" align="right"><strong>واجهة المشغّل.</strong> أشِر إلى شريط التقديم لتعرض بطاقة المعاينة اللقطة الصحيحة لذلك الموضع، حتى مع فيلم تفتحه لأول مرة. ويحتفظ الفيديو بألوانه في الوضعين.</p>
+
+### الجديد في 1.0.15
+
+| | |
+| --- | --- |
+| [![علامات الفصول على شريط التقديم](docs/screenshots/chapters-ar-dark.png)](docs/screenshots/chapters-ar-dark.png) | [![نافذة تعديل سطر الترجمة فوق الفيديو](docs/screenshots/subtitle-edit-ar-dark.png)](docs/screenshots/subtitle-edit-ar-dark.png) |
+| [![المشغّل العائم فوق نافذة أخرى](docs/screenshots/floating-ar-dark.png)](docs/screenshots/floating-ar-dark.png) | [![قائمة أدوات الترجمة](docs/screenshots/subtitle-tools-ar-dark.png)](docs/screenshots/subtitle-tools-ar-dark.png) |
+
+<p dir="rtl" align="right"><strong>علامات الفصول</strong> تظهر الآن على شريط التقديم لفيديوهات يوتيوب والمواقع الأخرى. و<strong>تعديل سطر ترجمة</strong> يصحّح السطر الظاهر على الشاشة ويعرض التعديل فورًا. و<strong>المشغّل العائم</strong> يبقى فوق النوافذ أثناء عملك ويفتح بنفس المكان الذي تركته فيه. و<strong>أدوات الترجمة</strong> تجمع الانتقال للسطور ونسخها وتعديلها وإزاحة التوقيت وتحويل معدل الإطارات في قائمة واحدة.</p>
 
 ### البث المباشر وIPTV
 

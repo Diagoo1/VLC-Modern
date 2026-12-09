@@ -2,7 +2,39 @@
 
 [← Project home](../README.md) · [العربية](../README_AR.md#صور-البرنامج)
 
-Every screenshot shows VLC Modern v1.0.14. The video and artwork in them are original cartoon demo art.
+Screenshots show VLC Modern v1.0.14, and the first section shows what is new in v1.0.15. The video and artwork in them are original cartoon demo art.
+
+## New in 1.0.15
+
+| English | العربية |
+| --- | --- |
+| ![Chapter marks](screenshots/chapters-en-dark.png) | ![علامات الفصول](screenshots/chapters-ar-dark.png) |
+
+**Chapter marks.** YouTube and other online videos now show their chapters as marks on the timeline, like local files.
+
+| English | العربية |
+| --- | --- |
+| ![Edit Subtitle Line](screenshots/subtitle-edit-en-dark.png) | ![تعديل سطر ترجمة](screenshots/subtitle-edit-ar-dark.png) |
+
+**Edit a subtitle line.** Subtitle → Subtitle Tools → **Edit Subtitle Line** opens the line on screen. Use `|` to start a new line; the change shows at once and is saved as an edited copy.
+
+| English | العربية |
+| --- | --- |
+| ![Subtitle Tools menu](screenshots/subtitle-tools-en-dark.png) | ![قائمة أدوات الترجمة](screenshots/subtitle-tools-ar-dark.png) |
+
+**Subtitle Tools.** Jump to any line, copy or edit it, shift timing, convert frame rate, and save next to the video or under a new name.
+
+| English | العربية |
+| --- | --- |
+| ![Floating player](screenshots/floating-en-dark.png) | ![المشغّل العائم](screenshots/floating-ar-dark.png) |
+
+**Floating player.** Press **Ctrl+Shift+M** to keep the video on top while you work. Move or resize it and it reopens in the same place next time; **Esc** returns to the full window.
+
+| English | العربية |
+| --- | --- |
+| ![Music card](screenshots/audio-en-dark.png) | ![بطاقة الموسيقى](screenshots/audio-ar-dark.png) |
+
+**Music card.** Music shows its cover art, title, artist and album. Arabic tags display clearly in the interface font.
 
 ## Player interface
 
