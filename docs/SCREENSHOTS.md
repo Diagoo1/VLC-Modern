@@ -28,7 +28,7 @@ Screenshots show VLC Modern v1.0.14, and the first section shows what is new in 
 | --- | --- |
 | ![Floating player](screenshots/floating-en-dark.png) | ![المشغّل العائم](screenshots/floating-ar-dark.png) |
 
-**Floating player.** Press **Ctrl+Shift+M** to keep the video on top while you work. Move or resize it and it reopens in the same place next time; **Esc** returns to the full window.
+**Mini player.** Press **Ctrl+Shift+M** to keep the video on top while you work; point at it for play, skip, fullscreen and timeline controls. Move or resize it and it reopens in the same place next time; **Esc** returns to the full window.
 
 | English | العربية |
 | --- | --- |

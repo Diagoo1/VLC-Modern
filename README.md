@@ -33,9 +33,9 @@
 | | |
 | --- | --- |
 | [![Chapter marks on the timeline](docs/screenshots/chapters-en-dark.png)](docs/screenshots/chapters-en-dark.png) | [![Edit Subtitle Line dialog over the video](docs/screenshots/subtitle-edit-en-dark.png)](docs/screenshots/subtitle-edit-en-dark.png) |
-| [![Floating player over another window](docs/screenshots/floating-en-dark.png)](docs/screenshots/floating-en-dark.png) | [![Subtitle Tools menu](docs/screenshots/subtitle-tools-en-dark.png)](docs/screenshots/subtitle-tools-en-dark.png) |
+| [![Floating mini player above the taskbar with its controls](docs/screenshots/floating-en-dark.png)](docs/screenshots/floating-en-dark.png) | [![Subtitle Tools menu](docs/screenshots/subtitle-tools-en-dark.png)](docs/screenshots/subtitle-tools-en-dark.png) |
 
-**Chapter marks** now appear on the timeline for YouTube and other online videos. **Edit Subtitle Line** fixes a typo in the line on screen and shows it at once. The **floating player** stays on top while you work and reopens where you left it. **Subtitle Tools** gathers line jumping, copying, editing, timing shift and frame-rate conversion in one menu.
+**Chapter marks** now appear on the timeline for YouTube and other online videos. **Edit Subtitle Line** fixes a typo in the line on screen and shows it at once. The **mini player** stays on top with its own controls and reopens where you left it. **Subtitle Tools** gathers line jumping, copying, editing, timing shift and frame-rate conversion in one menu.
 
 ### Live TV and IPTV
 

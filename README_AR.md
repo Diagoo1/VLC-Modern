@@ -33,9 +33,9 @@
 | | |
 | --- | --- |
 | [![علامات الفصول على شريط التقديم](docs/screenshots/chapters-ar-dark.png)](docs/screenshots/chapters-ar-dark.png) | [![نافذة تعديل سطر الترجمة فوق الفيديو](docs/screenshots/subtitle-edit-ar-dark.png)](docs/screenshots/subtitle-edit-ar-dark.png) |
-| [![المشغّل العائم فوق نافذة أخرى](docs/screenshots/floating-ar-dark.png)](docs/screenshots/floating-ar-dark.png) | [![قائمة أدوات الترجمة](docs/screenshots/subtitle-tools-ar-dark.png)](docs/screenshots/subtitle-tools-ar-dark.png) |
+| [![المشغّل المصغّر فوق شريط المهام بأزراره](docs/screenshots/floating-ar-dark.png)](docs/screenshots/floating-ar-dark.png) | [![قائمة أدوات الترجمة](docs/screenshots/subtitle-tools-ar-dark.png)](docs/screenshots/subtitle-tools-ar-dark.png) |
 
-<p dir="rtl" align="right"><strong>علامات الفصول</strong> تظهر الآن على شريط التقديم لفيديوهات يوتيوب والمواقع الأخرى. و<strong>تعديل سطر ترجمة</strong> يصحّح السطر الظاهر على الشاشة ويعرض التعديل فورًا. و<strong>المشغّل العائم</strong> يبقى فوق النوافذ أثناء عملك ويفتح بنفس المكان الذي تركته فيه. و<strong>أدوات الترجمة</strong> تجمع الانتقال للسطور ونسخها وتعديلها وإزاحة التوقيت وتحويل معدل الإطارات في قائمة واحدة.</p>
+<p dir="rtl" align="right"><strong>علامات الفصول</strong> تظهر الآن على شريط التقديم لفيديوهات يوتيوب والمواقع الأخرى. و<strong>تعديل سطر ترجمة</strong> يصحّح السطر الظاهر على الشاشة ويعرض التعديل فورًا. و<strong>المشغّل المصغّر</strong> يبقى فوق النوافذ بأزراره الخاصة ويفتح بنفس المكان الذي تركته فيه. و<strong>أدوات الترجمة</strong> تجمع الانتقال للسطور ونسخها وتعديلها وإزاحة التوقيت وتحويل معدل الإطارات في قائمة واحدة.</p>
 
 ### البث المباشر وIPTV
 
