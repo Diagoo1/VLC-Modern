@@ -96,7 +96,7 @@ New-Zip (Join-Path $pub $pluginsZip) (Join-Path $full 'plugins') ''
 $pluginsSha = (Get-FileHash (Join-Path $pub $pluginsZip)).Hash.ToLowerInvariant()
 # Setup Lite downloads this asset and checks the pinned hash. Once it is on components-v1
 # a rebuilt ZIP differs (plugins.dat), so pin the published file, not the new one.
-$published = gh release view components-v1 -R Diagoo1/VLC-Modern --json assets -q ".assets[]|select(.name==\"$pluginsZip\")|.digest"
+$published = ((gh release view components-v1 -R Diagoo1/VLC-Modern --json assets | ConvertFrom-Json).assets | Where-Object name -eq $pluginsZip).digest
 if ($LASTEXITCODE) { throw 'cannot read components-v1 (gh)' }
 if ($published) { $pluginsSha = $published -replace '^sha256:', ''; Remove-Item -LiteralPath (Join-Path $pub $pluginsZip) }
 

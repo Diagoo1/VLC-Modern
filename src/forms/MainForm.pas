@@ -4121,8 +4121,9 @@ begin
   mnuViewPlaylist.Checked := False;
   popPlaylist.Checked := False;
   FUIReady := True;
-  Constraints.MinWidth := MulDiv(900, CurrentPPI, 96);
-  Constraints.MinHeight := MulDiv(480, CurrentPPI, 96);
+  // The dock groups need 612 design px; below that they would overlap.
+  Constraints.MinWidth := MulDiv(660, CurrentPPI, 96);
+  Constraints.MinHeight := MulDiv(380, CurrentPPI, 96);
   OnResize := FormResize;
   RepositionModernControls;
   UpdateRecentMediaMenu;
