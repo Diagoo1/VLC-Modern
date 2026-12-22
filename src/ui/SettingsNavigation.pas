@@ -28,6 +28,8 @@ type
     function RowHeight: Integer;
     function VerticalInset: Integer;
   protected
+    // A width change repaints everything; old pixels stayed on screen otherwise.
+    procedure Resize; override;
     procedure Paint; override;
     procedure MouseMove(Shift: TShiftState; X, Y: Integer); override;
     procedure MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer); override;
@@ -340,6 +342,12 @@ begin
   // screenshot transitions or per-frame bitmap allocations.
   BitBlt(Canvas.Handle, Clip.Left, Clip.Top, Clip.Right-Clip.Left,
     Clip.Bottom-Clip.Top, B.Handle, Clip.Left, Clip.Top, SRCCOPY);
+end;
+
+procedure TSettingsNavigation.Resize;
+begin
+  inherited;
+  Invalidate;
 end;
 
 end.

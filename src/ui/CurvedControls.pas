@@ -14,6 +14,8 @@ type
     procedure SetPosition(Value: Integer);
     procedure SetMax(Value: Integer);
   protected
+    // A width change repaints everything; old pixels stayed on screen otherwise.
+    procedure Resize; override;
     procedure Paint; override;
   public
     constructor Create(AOwner: TComponent); override;
@@ -41,6 +43,8 @@ type
     procedure CMMouseEnter(var Msg: TMessage); message CM_MOUSEENTER;
     procedure CMMouseLeave(var Msg: TMessage); message CM_MOUSELEAVE;
   protected
+    // A width change repaints everything; old pixels stayed on screen otherwise.
+    procedure Resize; override;
     procedure Paint; override;
     procedure MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer); override;
     procedure MouseMove(Shift: TShiftState; X, Y: Integer); override;
@@ -204,6 +208,8 @@ type
     procedure CMEnabledChanged(var Msg: TMessage); message CM_ENABLEDCHANGED;
     procedure CMTextChanged(var Msg: TMessage); message CM_TEXTCHANGED;
   protected
+    // A width change repaints everything; old pixels stayed on screen otherwise.
+    procedure Resize; override;
     procedure Paint; override;
     procedure Click; override;
     procedure MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer); override;
@@ -2934,6 +2940,24 @@ end;
 procedure TPlayerGraphicCheckBox.Paint;
 begin
   PaintPlayerCheckBox(Self, Canvas, Caption, FState, False);
+end;
+
+procedure TPlayerProgress.Resize;
+begin
+  inherited;
+  Invalidate;
+end;
+
+procedure TPlayerSlider.Resize;
+begin
+  inherited;
+  Invalidate;
+end;
+
+procedure TPlayerTextButton.Resize;
+begin
+  inherited;
+  Invalidate;
 end;
 
 initialization
