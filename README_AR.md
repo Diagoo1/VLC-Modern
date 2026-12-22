@@ -1,75 +1,107 @@
-<p align="center"><img src="res/app_icon.png" width="120" alt="أيقونة VLC Modern"></p>
-<h1 align="center">VLC Modern</h1>
-<p align="center">مشغّل وسائط لويندوز مبني باستخدام Delphi وVCL وLibVLC.</p>
-<p align="center"><a href="README.md"><img alt="English" src="https://img.shields.io/badge/English-243850?style=for-the-badge&amp;logo=googletranslate&amp;logoColor=white"></a>&nbsp;<a href="https://diagoo1.github.io/VLC-Modern/?lang=ar#gallery"><img src="docs/screenshots/badge-ar-2.png" alt="معرض الصور" height="28"></a>&nbsp;<a href="https://diagoo1.github.io/VLC-Modern/?lang=ar#download"><img src="docs/screenshots/badge-ar-3.png" alt="التحميل" height="28"></a></p>
+<div align="center">
 
-<p align="center"><a href="https://github.com/Diagoo1/VLC-Modern/releases/tag/v1.0.21"><img src="https://img.shields.io/badge/Release-v1.0.21-1473E6" alt="Release: v1.0.21"></a> <img src="https://img.shields.io/badge/Platform-Windows%207%E2%80%9311%20x86-1473E6" alt="Platform: Windows 7–11 x86"> <img src="https://img.shields.io/badge/Language-Delphi%2013-E62431" alt="Language: Delphi 13"> <img src="https://img.shields.io/badge/UI-VCL-6D4AFF" alt="UI: VCL"> <img src="https://img.shields.io/badge/Playback-LibVLC%203.0.24-E56A16" alt="Playback: LibVLC 3.0.24"> <img src="https://img.shields.io/badge/Theme-Dark%20%7C%20Light-333333" alt="Theme: Dark | Light"></p>
+<img src="res/app_icon.png" alt="VLC Modern" width="140">
 
-<blockquote dir="rtl" align="right"><strong>الإصدار v1.0.21 — أحدث إصدار</strong>: القائمة الجانبية في الإعدادات بقت تترسم صح وهي مفتوحة أو مقفولة، والنافذة بقت تتصغّر أكتر بكتير (660×380). ومنذ 1.0.18: أيقونات موحّدة للمشغّل، وخط سدرة للعربي، وصفحات إعدادات أوضح، وخيار «دائمًا في المقدمة» بقى يتحفظ، والبرنامج بقى مفتوح المصدر برخصة GPL-3.0-or-later.</blockquote>
+# VLC Modern
 
-<p align="center"><a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.21/VLC-Modern-v1.0.21-Setup-Full-Windows.exe"><img src="docs/screenshots/badge-ar-4.png" alt="تثبيت Full · EXE" height="28"></a>&nbsp;<a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.21/VLC-Modern-v1.0.21-Portable-Full-Windows.zip"><img src="docs/screenshots/badge-ar-5.png" alt="محمول Full · ZIP" height="28"></a></p>
+**مشغّل وسائط عصري وخفيف لويندوز.**
+فيديو وموسيقى وبث مباشر وترجمة، في مشغّل واحد بمحرك LibVLC.
 
-<p align="center"><a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.21/VLC-Modern-v1.0.21-Setup-Lite-Windows.exe"><img src="docs/screenshots/badge-ar-6.png" alt="تثبيت Lite · EXE" height="28"></a>&nbsp;<a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.21/VLC-Modern-v1.0.21-Portable-Lite-Windows.zip"><img src="docs/screenshots/badge-ar-7.png" alt="محمول Lite · ZIP" height="28"></a></p>
+<p><a href="README.md"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/lang-en-off.png" alt="English" height="32"></a><a href="README_AR.md"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/lang-ar-on.png" alt="العربية" height="32"></a></p>
 
-<ul dir="rtl">
-  <li><strong>Full</strong> تشمل كل إضافات تشغيل LibVLC.</li>
-  <li><strong>Lite</strong> تشمل المشغّل ومكتباته الأساسية ومجموعة إضافات أولية. نزّل مجموعة الإضافات الكاملة المطابقة أثناء التثبيت أو لاحقًا من <strong>الإعدادات ← المكوّنات</strong>. لو تعذّر التنزيل، يكتمل تثبيت المشغّل.</li>
-  <li><strong>FFmpeg</strong> (للقص الدقيق على ويندوز 64 بت) وأدوات <strong>YouTube</strong> تنزيلات اختيارية من <strong>الإعدادات ← المكوّنات</strong> في النسختين.</li>
-  <li><strong>التحديثات.</strong> يتحقق VLC Modern من الإصدارات الجديدة عند التشغيل، أو افتح <strong>الإعدادات ← التحديثات ← التحقق من التحديثات</strong>. النسخة المحمولة تنزّل الملفات المتغيرة فقط وتتحقق من كل ملف بـ SHA-256، والنسخة المثبّتة تُحدَّث عبر Setup ثم تفتح تلقائيًا. لا تُمَس إعداداتك ومكتبتك.</li>
-</ul>
+<p>
+  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.21/VLC-Modern-v1.0.21-Setup-Full-Windows.exe"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-setup-ar.png" alt="مثبّت Full" height="58"></a>
+  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.21/VLC-Modern-v1.0.21-Portable-Full-Windows.zip"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-portable-ar.png" alt="محمولة Full" height="58"></a>
+</p>
+<p>
+  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.21/VLC-Modern-v1.0.21-Setup-Lite-Windows.exe"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-setup-lite-ar.png" alt="مثبّت Lite" height="58"></a>
+  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.21/VLC-Modern-v1.0.21-Portable-Lite-Windows.zip"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-portable-lite-ar.png" alt="محمولة Lite" height="58"></a>
+</p>
+<p>
+  <img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/windows-ar.png" alt="ويندوز 7 SP1 فأحدث" height="32">
+  <a href="https://github.com/Diagoo1/VLC-Modern/releases/latest"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/release-ar.png" alt="آخر إصدار" height="32"></a>
+  <a href="https://github.com/Diagoo1/VLC-Modern/releases"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/downloads-ar.png" alt="عدد التحميلات" height="32"></a>
+  <br>
+  <a href="https://github.com/Diagoo1/VLC-Modern/releases/latest"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/verify-ar.png" alt="SHA-256" height="32"></a>
+  <a href="LICENSE"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/licence-ar.png" alt="GPL-3.0" height="32"></a>
+  <a href="https://diagoo1.github.io/VLC-Modern/?lang=ar"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/website-ar.png" alt="الموقع" height="32"></a>
+</p>
 
-<p align="center"><a href="https://diagoo1.github.io/VLC-Modern/?lang=ar#download"><img src="docs/screenshots/badge-ar-8.png" alt="تحميل لويندوز" height="28"></a>&nbsp;<a href="https://github.com/Diagoo1/VLC-Modern/issues/new"><img src="docs/screenshots/badge-ar-9.png" alt="الإبلاغ عن خطأ" height="28"></a>&nbsp;<a href="https://github.com/Diagoo1/VLC-Modern/releases/tag/v1.0.21"><img alt="v1.0.21" src="https://img.shields.io/badge/v1.0.21-243850?style=for-the-badge&amp;logo=github&amp;logoColor=white"></a></p>
+</div>
 
-## صور البرنامج
+<p align="center"><img src="docs/screenshots/player-ar-dark.png" alt="المشغّل" width="860"></p>
 
-| الوضع الداكن | الوضع الفاتح |
-| --- | --- |
-| [![المشغّل بالوضع الداكن مع معاينة شريط التقديم](docs/screenshots/player-ar-dark.png)](docs/screenshots/player-ar-dark.png) | [![المشغّل بالوضع الفاتح مع معاينة شريط التقديم](docs/screenshots/player-ar-light.png)](docs/screenshots/player-ar-light.png) |
+<div dir="rtl">
 
-<p dir="rtl" align="right"><strong>واجهة المشغّل.</strong> أشِر إلى شريط التقديم لتعرض بطاقة المعاينة اللقطة الصحيحة لذلك الموضع، حتى مع فيلم تفتحه لأول مرة. ويحتفظ الفيديو بألوانه في الوضعين.</p>
-
-### الجديد في 1.0.15
+## المميزات
 
 | | |
-| --- | --- |
-| [![علامات الفصول على شريط التقديم](docs/screenshots/chapters-ar-dark.png)](docs/screenshots/chapters-ar-dark.png) | [![نافذة تعديل سطر الترجمة فوق الفيديو](docs/screenshots/subtitle-edit-ar-dark.png)](docs/screenshots/subtitle-edit-ar-dark.png) |
-| [![المشغّل المصغّر فوق شريط المهام بأزراره](docs/screenshots/floating-ar-dark.png)](docs/screenshots/floating-ar-dark.png) | [![قائمة أدوات الترجمة](docs/screenshots/subtitle-tools-ar-dark.png)](docs/screenshots/subtitle-tools-ar-dark.png) |
-| [![معاينة شريط المهام بأزرار التشغيل](docs/screenshots/taskbar-ar-dark.png)](docs/screenshots/taskbar-ar-dark.png) | [![بطاقة الموسيقى بالغلاف](docs/screenshots/audio-ar-dark.png)](docs/screenshots/audio-ar-dark.png) |
+|---|---|
+| ▶️ **كل ملفاتك** | فيديو وصوت، وقائمة تشغيل جانبية، وتحكم في السرعة، وتقديم إطارًا بإطار. |
+| 📺 **البث المباشر** | Xtream Codes وStalker وM3U، مع الأفلام والمسلسلات والمفضلة ودليل البرامج. |
+| 🌐 **روابط الإنترنت** | روابط البث وYouTube وغيرها، وحفظ الفيديو. |
+| 💬 **الترجمة** | اختيار المسار، ومزامنة، وتعديل سطر، وتحويل معدل الإطارات. |
+| 🎚️ **الصوت والصورة** | إكولايزر وفلاتر صوت وضبط صورة وتحويل HDR إلى SDR. |
+| 🖼️ **معاينة قبل الانتقال** | أشِر على شريط التقدّم لترى اللقطة. |
+| 🪟 **المشغّل المصغّر وشريط المهام** | نافذة صغيرة دائمًا فوق، وأزرار تشغيل في معاينة شريط المهام. |
+| ✂️ **قص وتحويل** | تحويل الوسائط، وقص MP4 بدقة باستخدام FFmpeg. |
+| 🌓 **داكن وفاتح** | داكن أو فاتح أو حسب النظام. |
+| 🌍 **عربي وإنجليزي** | واجهة كاملة من اليمين لليسار بخط سدرة. |
+| 🔄 **تحديث من البرنامج** | المحمولة تنزّل الملفات المتغيرة فقط وتتحقق من كل ملف. |
 
-<p dir="rtl" align="right"><strong>علامات الفصول</strong> تظهر الآن على شريط التقديم لفيديوهات يوتيوب والمواقع الأخرى. و<strong>تعديل سطر ترجمة</strong> يصحّح السطر الظاهر على الشاشة ويعرض التعديل فورًا. و<strong>المشغّل المصغّر</strong> يبقى فوق النوافذ بأزراره الخاصة ويفتح بنفس المكان الذي تركته فيه. و<strong>أدوات الترجمة</strong> تجمع الانتقال للسطور ونسخها وتعديلها وإزاحة التوقيت وتحويل معدل الإطارات في قائمة واحدة. وأشِر إلى زر البرنامج في <strong>شريط المهام</strong> لترى معاينة حية بأزرار التشغيل.</p>
+## اختر نسختك
 
-### البث المباشر وIPTV
+| النسخة | مناسبة لـ |
+|---|---|
+| **Full** | كل إضافات تشغيل LibVLC من البداية |
+| **Lite** | حجم أصغر، وتكمّل الإضافات من **الإعدادات ← المكوّنات** |
+| **مثبّت (EXE)** | تثبيت عادي على الجهاز |
+| **محمولة (ZIP)** | فك الضغط وشغّل `VLCModern.exe`، وإعداداتك جنبه |
 
-| الوضع الداكن | الوضع الفاتح |
-| --- | --- |
-| [![قنوات البث المباشر بالوضع الداكن](docs/screenshots/iptv-ar-live-dark.png)](docs/screenshots/iptv-ar-live-dark.png) | [![قنوات البث المباشر بالوضع الفاتح](docs/screenshots/iptv-ar-live-light.png)](docs/screenshots/iptv-ar-live-light.png) |
-| [![مكتبة الأفلام بالوضع الداكن](docs/screenshots/iptv-ar-grid-dark.png)](docs/screenshots/iptv-ar-grid-dark.png) | [![مكتبة الأفلام بالوضع الفاتح](docs/screenshots/iptv-ar-grid-light.png)](docs/screenshots/iptv-ar-grid-light.png) |
+FFmpeg وأدوات YouTube تنزيلات اختيارية من **الإعدادات ← المكوّنات**.
 
-<p dir="rtl" align="right">اتصل بمزوّد Xtream Codes أو Stalker / MAC، أو افتح رابط M3U أو ملفًا محليًا، أو جرّب عينات التشغيل. تُرتَّب القنوات والأفلام والمسلسلات في أقسامها مع الشعارات والملصقات والمفضلة ودليل البرامج.</p>
+للتأكد من سلامة الملف قارنه بـ `SHA256SUMS` في صفحة الإصدار:
 
-### الإعدادات والتحديثات
+```powershell
+Get-FileHash .\VLC-Modern-v1.0.21-Setup-Full-Windows.exe -Algorithm SHA256
+```
 
-| الوضع الداكن | الوضع الفاتح |
-| --- | --- |
-| [![الإعدادات العامة بالوضع الداكن](docs/screenshots/preferences-ar-dark.png)](docs/screenshots/preferences-ar-dark.png) | [![الإعدادات العامة بالوضع الفاتح](docs/screenshots/preferences-ar-light.png)](docs/screenshots/preferences-ar-light.png) |
-| [![صفحة التحديثات بالوضع الداكن](docs/screenshots/updates-ar-dark.png)](docs/screenshots/updates-ar-dark.png) | [![صفحة التحديثات بالوضع الفاتح](docs/screenshots/updates-ar-light.png)](docs/screenshots/updates-ar-light.png) |
+## جولة بالصور
 
-<p dir="rtl" align="right">من <strong>الإعدادات ← عام ← السمة</strong> اختر <strong>فاتح</strong> أو <strong>داكن</strong> أو <strong>اتباع النظام</strong>. اضغط على أي لقطة لفتحها بالحجم الكامل.</p>
+| | |
+|---|---|
+| <img src="docs/screenshots/iptv-ar-live-dark.png" alt="البث المباشر" width="100%"> | <img src="docs/screenshots/iptv-ar-grid-dark.png" alt="الأفلام والمسلسلات" width="100%"> |
+| **البث المباشر** | **الأفلام والمسلسلات** |
+| <img src="docs/screenshots/chapters-ar-dark.png" alt="علامات الفصول" width="100%"> | <img src="docs/screenshots/subtitle-tools-ar-dark.png" alt="أدوات الترجمة" width="100%"> |
+| **علامات الفصول** | **أدوات الترجمة** |
+| <img src="docs/screenshots/floating-ar-dark.png" alt="المشغّل المصغّر" width="100%"> | <img src="docs/screenshots/taskbar-ar-dark.png" alt="شريط المهام" width="100%"> |
+| **المشغّل المصغّر** | **شريط المهام** |
+| <img src="docs/screenshots/audio-ar-dark.png" alt="بطاقة الموسيقى" width="100%"> | <img src="docs/screenshots/player-ar-light.png" alt="الوضع الفاتح" width="100%"> |
+| **بطاقة الموسيقى** | **الوضع الفاتح** |
 
-<p dir="rtl" align="right">استُخدم <a href="https://github.com/4gray/iptvnator">IPTVnator</a> مرجعًا لتجربة إضافة مصادر IPTV. اللقطات من VLC Modern، والفيديو والصور فيها رسوم كرتونية أصلية للعرض. واجهة المشروع المرجعي ومميزاته على <a href="https://4gray.github.io/iptvnator/">موقع IPTVnator</a>.</p>
+<p align="center"><a href="docs/SCREENSHOTS.md"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/screens-ar.png" alt="كل الصور" height="58"></a></p>
 
-[معرض الصور بالحجم الكامل](docs/SCREENSHOTS.md)
+## الجديد في 1.0.21
+- القائمة الجانبية في الإعدادات بقت تترسم صح وهي مفتوحة أو مقفولة.
+- النافذة بقت تتصغّر أكتر بكتير (660×380).
+- ومنذ 1.0.18: أيقونات موحّدة، وخط سدرة للعربي، وإعدادات أوضح، و«دائمًا في المقدمة» بقى يتحفظ، والبرنامج مفتوح المصدر.
 
-## البناء والتشغيل
+**[كل الإصدارات ←](https://github.com/Diagoo1/VLC-Modern/releases)**
 
-<p dir="rtl" align="right">ثبّت Delphi 13 مع مترجم Win32، وWindows SDK، وPowerShell 7. أضف <code>dcc32</code> إلى PATH وشغّل <code>build.bat</code> من جذر المشروع. يحتاج التشغيل إلى LibVLC 3.0.x إصدار 32 بت (المحرك المختبَر 3.0.24)، مع وضع <code>libvlc.dll</code> و<code>libvlccore.dll</code> ومجلد <code>plugins</code> بجانب البرنامج في <code>bin</code>.</p>
+## البناء من السورس
 
-[تعليمات البناء وتنظيم السورس](README.md#build-from-source)
+1. ثبّت Delphi 12 مع مترجم Win32، وWindows SDK، وPowerShell 7.
+2. وفّر الملفات المساعدة غير المخزّنة في المستودع: `runtime\sqlite\sqlite3.dll` و`runtime\xz\x86\iptvxz.dll` و`runtime\native\x86`. سكربت البناء يتحقق من كل ملف بـ SHA-256.
+3. أضف `dcc32` إلى PATH وشغّل `build.bat` من جذر المشروع.
+4. ضع ملفات LibVLC 3.0.x إصدار 32 بت (المختبَر 3.0.24) بجانب البرنامج: `libvlc.dll` و`libvlccore.dll` ومجلد `plugins`.
 
 ## الحقوق والإشعارات
 
-<p dir="rtl" align="right">VLC Modern © 2026 طارق صادق.</p>
+VLC Modern © 2026 طارق صادق، برنامج حر برخصة **GPL-3.0-or-later**. راجع [LICENSE](LICENSE) و[COPYRIGHT.md](COPYRIGHT.md) و[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-<p dir="rtl" align="right">VLC Modern برنامج حر برخصة <strong>GPL-3.0-or-later</strong>: تقدر تستخدمه وتدرسه وتشاركه وتعدّله بشروط الرخصة. راجع <a href="LICENSE">LICENSE</a> و<a href="COPYRIGHT.md">COPYRIGHT.md</a> (وفيه الإذن الإضافي لمكتبات دلفي) و<a href="THIRD_PARTY_NOTICES.md">THIRD_PARTY_NOTICES.md</a>.</p>
+التشغيل بمحرك [LibVLC](https://www.videolan.org/vlc/libvlc.html) © VideoLAN ‏(LGPL-2.1-or-later). ‏VLC علامة تجارية لـ VideoLAN، وهذا المشروع مستقل غير تابع لها. واستُخدم [IPTVnator](https://github.com/4gray/iptvnator) مرجعًا لتجربة إضافة مصادر IPTV. اللقطات من VLC Modern، والرسوم فيها أصلية للعرض.
 
-<p dir="rtl" align="right">يعتمد التشغيل على <a href="https://www.videolan.org/vlc/libvlc.html">LibVLC</a>، © VideoLAN ومطوّرو VLC، بترخيص LGPL-2.1-or-later. تحتوي كل حزمة إصدار على نصوص تراخيص المكوّنات الخارجية ومصادرها في مجلد <code>licenses</code>. VLC علامة تجارية لـ VideoLAN، وVLC Modern مشروع مستقل غير تابع لـ VideoLAN ولا معتمد منها.</p>
+</div>
+
+---
+<p align="center"><a href="https://github.com/Diagoo1"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/signature-ar.png" alt="صُنع بكل حب بواسطة طارق صادق" height="58"></a></p>
