@@ -540,6 +540,13 @@ begin
         SelectPageAnimated(FrmEffects.PageControl1, EffectIndex);
       end;
     end;
+    // Setting ActivePageIndex in code raises no OnChange: size the page now, or
+    // it keeps the width it had before the sidebar was collapsed or expanded.
+    if PageControlPages.ActivePage <> PreviousPage then
+    begin
+      PageControlPages.Realign;
+      PrepareActivePage(nil);
+    end;
   finally
     // The old page-switch path invalidated the same deep VCL tree twice,
     // forcing Cairo controls to erase/repaint. The page control paints its
