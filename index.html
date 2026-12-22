@@ -1,79 +1,618 @@
-<!doctype html>
-<html lang="en">
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="VLC Modern is a Windows media player for video, audio, online streams and IPTV. Download the Full or Lite release.">
-<title>VLC Modern — Windows Media Player</title>
-<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800&amp;display=swap"><link rel="icon" href="assets/icon.png"><link rel="stylesheet" href="style.css"><script src="site.js" defer></script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VLC Modern</title>
+<meta name="description" content="VLC Modern: a modern Windows media player for video, audio, streams and IPTV.">
+<link rel="icon" href="assets/icon.png">
+<style>
+@font-face{font-family:"Sidra Pro";src:url(assets/fonts/SidraPro-Regular.ttf) format("truetype");font-weight:400;font-display:swap}
+@font-face{font-family:"Sidra Pro";src:url(assets/fonts/SidraPro-Medium.ttf) format("truetype");font-weight:500;font-display:swap}
+@font-face{font-family:"Sidra Pro";src:url(assets/fonts/SidraPro-Bold.ttf) format("truetype");font-weight:700;font-display:swap}
+:root{--bg:#0b1a30;--card:#ffffff0c;--line:#ffffff1c;--text:#f2f8ff;--muted:#a9bfdb;--accent:#7fd0ff;--sand:#c3ccff}
+*{box-sizing:border-box}html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--text);font-family:"Sidra Pro",system-ui,sans-serif;line-height:1.75}
+a{color:inherit}.wrap{width:min(1160px,92vw);margin:0 auto}
+nav{position:fixed;inset:0 0 auto 0;z-index:10;backdrop-filter:blur(14px);background:#0b1a30cc;border-bottom:1px solid var(--line)}
+nav .wrap{display:flex;align-items:center;gap:22px;height:64px}
+nav .logo{display:flex;align-items:center;gap:10px;font-weight:700;font-size:20px;text-decoration:none}
+nav .logo img{width:36px;height:36px;border-radius:10px}
+nav .links{display:flex;gap:18px;margin-inline-start:auto;font-size:15px}
+nav .links a{text-decoration:none;color:var(--muted)}nav .links a:hover{color:var(--sand)}
+
+.gh{padding:7px 16px;border-radius:999px;background:var(--accent);color:#0b1a30;font-weight:700;text-decoration:none;font-size:14px}
+.hero{position:relative;min-height:100vh;display:flex;align-items:center;overflow:hidden}
+.slides,.slides i{position:absolute;inset:0}
+.slides i{background-size:cover;background-position:center;opacity:0;transform:scale(1.06);transition:opacity 1.8s ease,transform 9s ease}
+.slides i.on{opacity:1;transform:scale(1)}
+.hero:after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,#0b1a3088,#0b1a30cc 70%,var(--bg))}
+.hero .wrap{position:relative;z-index:1;padding:110px 0 60px}
+h1{margin:0;font-size:clamp(40px,6.4vw,80px);line-height:1.15;font-weight:700}
+h1 span{background:linear-gradient(90deg,var(--accent),var(--sand));-webkit-background-clip:text;background-clip:text;color:transparent}
+.lead{max-width:640px;margin:18px 0 30px;font-size:clamp(18px,2vw,22px);color:#dcebff}
+.cta{display:flex;flex-wrap:wrap;gap:14px}
+.btn{display:inline-flex;align-items:center;gap:10px;padding:14px 26px;border-radius:999px;font-weight:700;font-size:18px;text-decoration:none;border:1px solid var(--line);background:#ffffff14;transition:.2s}
+.btn:hover{transform:translateY(-2px)}
+.btn.primary{background:linear-gradient(90deg,var(--accent),#2f8ff0);color:#0b1a30;border:0;box-shadow:0 12px 30px #7fd0ff33}
+.chips{display:flex;flex-wrap:wrap;gap:10px;margin-top:32px}
+.chip{padding:6px 14px;border-radius:999px;background:#ffffff12;border:1px solid var(--line);font-size:15px}
+section{padding:72px 0}
+.kicker{color:var(--accent);font-weight:700}
+h2{margin:6px 0 10px;font-size:clamp(28px,3.6vw,42px);line-height:1.25}
+.sub{color:var(--muted);max-width:720px;margin:0 0 28px}
+.grid{display:grid;gap:18px;grid-template-columns:repeat(auto-fit,minmax(250px,1fr))}
+.card{padding:24px;border-radius:22px;background:var(--card);border:1px solid var(--line)}
+.card h3{margin:0 0 6px;font-size:21px}.card p{margin:0;color:var(--muted)}
+.ico{width:46px;height:46px;border-radius:14px;display:grid;place-items:center;margin-bottom:14px;font-size:22px;background:#7fd0ff22}
+.pcard{padding:28px;border-radius:26px;border:1px solid var(--line);background:linear-gradient(160deg,#ffffff12,#ffffff05);box-shadow:inset 0 3px 0 var(--accent)}
+.pcard h3{margin:0;font-size:25px}
+.steps{counter-reset:s;list-style:none;margin:16px 0 0;padding:0}
+.steps li{counter-increment:s;position:relative;padding-inline-start:46px;padding-bottom:14px}
+.steps li:before{content:counter(s);position:absolute;inset-inline-start:0;top:2px;width:32px;height:32px;border-radius:50%;display:grid;place-items:center;background:#7fd0ff2e;color:var(--sand);font-weight:700}
+.code{display:flex;align-items:center;gap:10px;margin:10px 0;padding:10px 12px;border-radius:14px;background:#081427;border:1px solid var(--line);direction:ltr}
+.code code{flex:1;font:15px/1.5 ui-monospace,Consolas,monospace;overflow-x:auto;white-space:nowrap}
+.copy{padding:7px 14px;border:0;border-radius:10px;background:var(--accent);color:#0b1a30;font:700 14px "Sidra Pro";cursor:pointer}
+.note{margin-top:14px;padding:14px 16px;border-radius:16px;background:#7fd0ff14;border:1px solid #7fd0ff40;color:var(--sand);font-size:15px}
+details{margin:10px 0;border:1px solid var(--line);border-radius:16px;background:#ffffff08}
+summary{cursor:pointer;padding:14px 16px;font-weight:700}
+details .body{padding:0 16px 16px;color:var(--muted)}
+.credit{padding:26px;border-radius:22px;border:1px solid #7fd0ff55;background:#7fd0ff10;margin-bottom:18px}
+.credit h3{margin:0 0 6px;color:var(--sand)}
+.credits{color:var(--muted);font-size:15px}.credits li{margin:4px 0}
+[data-l]{display:none}html[lang=ar] [data-l=ar],html[lang=en] [data-l=en]{display:revert}
+@media(max-width:760px){nav .links{display:none}nav .gh{margin-inline-start:auto}}
+.gal{display:grid;gap:10px;grid-template-columns:repeat(auto-fill,minmax(280px,1fr))}
+.gal figure{margin:0}.gal figcaption{margin-top:6px;font-size:14px;color:var(--muted);text-align:center}
+.gal img{width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:16px;border:1px solid var(--line);cursor:zoom-in;transition:.25s;background:#12294a}
+.gal img:hover{transform:scale(1.03);border-color:var(--accent)}
+
+
+html{scroll-padding-top:84px}
+body{background:radial-gradient(ellipse at 50% 38%,#1a3a66 0%,transparent 48%),var(--bg)}
+.hero{min-height:100svh}
+.hero:after{background:linear-gradient(0deg,var(--bg),transparent 38%),linear-gradient(110deg,#0b1a3070,#0b1a30d9)}
+html[dir=ltr] .hero:after{background:linear-gradient(0deg,var(--bg),transparent 38%),linear-gradient(250deg,#0b1a3070,#0b1a30d9)}
+.hero .wrap{padding-block:108px 80px}
+.lead{max-width:600px}
+.chip{color:#e3f0ff;background:#132a4ad9;border-color:#7fd0ff55;backdrop-filter:blur(8px)}
+.card,.pcard{background:linear-gradient(145deg,#ffffff12,#ffffff05);transition:transform .24s,border-color .24s}
+@media(hover:hover){.card:hover,.pcard:hover{transform:translateY(-4px);border-color:#7fd0ff66}}
+#gallery{background:#ffffff04;border-block:1px solid var(--line)}
+.gal{gap:18px;grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr))}
+.gal img:hover{transform:translateY(-3px)}
+:focus-visible{outline:2px solid var(--sand);outline-offset:4px}
+#progress{position:absolute;inset:auto 0 0;height:2px;background:var(--accent);transform:scaleX(0);transform-origin:right}
+html[dir=ltr] #progress{transform-origin:left}
+#to-top{position:fixed;z-index:20;inset-inline-end:max(16px,env(safe-area-inset-right));bottom:max(16px,env(safe-area-inset-bottom));display:grid;place-items:center;width:48px;height:48px;border:1px solid #7fd0ff80;border-radius:16px;color:var(--sand);background:#132a4aed;box-shadow:0 6px 24px #0006;font:24px system-ui;text-decoration:none;transition:opacity .2s,translate .2s}
+#to-top[hidden]{display:none}
+#to-top:hover{translate:0 -3px}
+@media(prefers-reduced-motion:no-preference){
+ .hero h1,.hero .lead,.hero .cta,.hero .chips{animation:arrive .65s both}
+ .hero .lead{animation-delay:.08s}.hero .cta{animation-delay:.16s}.hero .chips{animation-delay:.24s}
+ @keyframes arrive{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:translateY(0)}}
+}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}.slides i,.card,.pcard,.btn,.gal img,#to-top{transition:none;transform:none}}
+@media(max-width:480px){nav .wrap{gap:9px}.hero .wrap{padding-block:96px 48px}.btn{padding:11px 17px;font-size:15px}.chip{font-size:13px}section{padding-block:48px}}
+
+#to-top{width:49px;height:49px;border-radius:50%;background:var(--sand);color:#0b1a30;border:1px solid #fff5;box-shadow:0 5px 24px #0008}
+.gal figure{min-width:0;padding:8px;background:#ffffff08;border:1px solid var(--line);border-radius:20px}
+.gal figcaption{text-align:start;padding:0 6px 5px}
+.shot-open{display:block;position:relative;width:100%;padding:0;border:0;background:none;cursor:zoom-in;border-radius:13px;overflow:hidden}
+.shot-open img{display:block;border:0;border-radius:inherit}
+.shot-open .expand-icon{position:absolute;inset-inline-end:8px;bottom:8px;padding:6px;border-radius:8px;background:#142b38e8;color:var(--accent);pointer-events:none}.expand-icon svg,.ico svg,#to-top svg{display:block;width:24px;height:24px}.ico{color:var(--accent)}
+#lb{box-sizing:border-box;width:min(1040px,96vw);max-height:94dvh;padding:clamp(9px,2vw,18px);border:1px solid #7fd0ff55;border-radius:22px;background:#12294a;color:var(--text);overflow:auto}
+#lb::backdrop{background:#050f1fdf;backdrop-filter:blur(6px)}
+body:has(#lb[open]){overflow:hidden}
+.viewer-bar{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-block:6px 10px}
+.viewer-bar small{display:block;text-align:start;color:var(--muted);font-variant-numeric:tabular-nums}
+#lb button{font:inherit;color:var(--text);cursor:pointer;border:1px solid var(--line);border-radius:9px;background:#ffffff0d;padding:4px 12px}
+#lb button:hover,#lb button[aria-current=true]{border-color:var(--accent);color:var(--sand)}
+.viewer-image{display:block;width:100%;height:min(56dvh,calc(90vw * 9 / 16));object-fit:contain;border-radius:12px;background:#050f1f}
+.viewer-thumbs{display:flex;gap:7px;overflow:auto;padding:5px}
+#lb .viewer-thumbs button{flex:0 0 auto;padding:2px}
+.viewer-thumbs img{display:block;width:clamp(54px,10vw,94px);aspect-ratio:16/9;object-fit:cover;border-radius:6px}
+
+/* TV-readable controls and a footer that keeps its hierarchy on narrow screens. */
+.shot-open{min-width:0}
+.shot-open:focus-visible{outline-offset:2px}
+.viewer-bar button{min-height:44px}
+.viewer-thumbs{overscroll-behavior-inline:contain}
+@media(max-width:760px){
+ html{scroll-padding-top:124px}
+ nav .wrap{height:auto;min-height:60px;flex-wrap:wrap;gap:8px;padding-block:8px}
+ nav .links{order:4;width:100%;margin:0;display:flex;overflow:auto;gap:6px;scrollbar-width:none}
+ nav .links a{flex:none;padding:7px 10px;background:#7fd0ff10;border-radius:8px;font-size:13px}
+ .hero .wrap{padding-top:144px}
+ .gal{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+ .gal figure{padding:5px;border-radius:12px}
+ .gal figcaption{line-height:1.4;font-size:12px;padding-inline:2px}
+ .expand-icon svg{width:17px;height:17px}
+ .shot-open .expand-icon{inset-inline-end:5px;bottom:5px;padding:3px}
+}
+@media(min-width:1400px){
+ .wrap{width:min(1480px,89vw)}
+ section{padding-block:92px}
+ nav .wrap{height:76px}
+ nav .links{gap:24px;font-size:18px}
+ .card p,.sub{font-size:18px}
+ .gal{grid-template-columns:repeat(3,minmax(0,1fr))}
+ .gal figcaption{font-size:16px}
+ #lb{width:min(1320px,90vw)}
+ #to-top{width:58px;height:58px}
+}
+
+#to-top{background:#14304f;color:var(--accent);border:1px solid #7fd0ff80;box-shadow:0 5px 22px #050f1fdd}
+#to-top svg{width:29px;height:29px;stroke-width:2.2}
+#to-top:hover,#to-top:focus-visible{background:#21498a;color:#e6f2ff}
+.viewer-bar button{display:inline-flex;align-items:center;gap:7px}
+.viewer-arrow{width:21px;height:21px;color:var(--accent)}
+html[dir=rtl] #shot-next .viewer-arrow,html[dir=ltr] #shot-prev .viewer-arrow{rotate:180deg}
+@media(prefers-reduced-motion:no-preference){
+ #to-top:not([hidden]) svg{animation:arrow-lift 2.1s ease-in-out infinite}
+ .viewer-arrow{transition:translate .18s ease}
+ #shot-next:is(:hover,:focus-visible) .viewer-arrow,html[dir=rtl] #shot-prev:is(:hover,:focus-visible) .viewer-arrow{translate:3px 0}
+ html[dir=rtl] #shot-next:is(:hover,:focus-visible) .viewer-arrow,#shot-prev:is(:hover,:focus-visible) .viewer-arrow{translate:-3px 0}
+}
+@keyframes arrow-lift{0%,55%,100%{transform:translateY(0)}24%{transform:translateY(-5px)}}
+
+#install .steps li p{margin:4px 0 0;color:var(--muted)}
+#install .steps li{padding-bottom:20px}
+@media(max-width:760px){.install-layout{grid-template-columns:1fr}.install-code{order:-1}.install-layout .pcard{padding:18px}}
+
+#install .wrap{text-align:center}
+#install .sub{margin-inline:auto}
+#install .steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-top:16px}
+#install .steps li{padding:56px 20px 22px;border:1px solid #7fd0ff38;border-radius:18px;background:#12284a;text-align:start}
+#install .steps li::before{top:15px;inset-inline-start:20px}
+#install .steps li strong{display:block;font-size:18px}
+#install .steps li p{margin-top:9px}
+#install .note{max-width:1240px;margin-inline:auto}
+@media(max-width:760px){
+ #install .steps,.install-alt{grid-template-columns:1fr;gap:10px}
+}
+
+.setup-guide{max-width:960px;margin-inline:auto;text-align:start;border:1px solid #7fd0ff44;border-radius:24px;background:#0f2240;overflow:hidden}
+.setup-guide [role=tablist]{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));padding:8px;gap:6px;background:#0a1830}
+.setup-guide [role=tab]{min-height:50px;padding:8px;border:1px solid transparent;border-radius:14px;background:transparent;color:var(--muted);font:700 15px "Sidra Pro",system-ui;cursor:pointer;line-height:1.3}
+.setup-guide [role=tab][aria-selected=true]{background:#1a3a66;color:#eef6ff;border-color:#7fd0ff66}
+.setup-guide [role=tabpanel]{padding:clamp(16px,4vw,38px)}
+.setup-guide [role=tabpanel][hidden]{display:none}
+.setup-guide h3{font-size:clamp(20px,3vw,29px);margin:0 0 16px}
+#install .setup-guide .steps{display:block;margin-top:18px}
+#install .setup-guide .steps li{padding:16px 0 16px 0;padding-inline-start:54px;border:0;border-radius:0;background:none;border-bottom:1px solid #7fd0ff30;min-height:64px}
+#install .setup-guide .steps li:last-child{border-bottom:0}
+#install .setup-guide .steps li::before{inset-inline-start:4px;top:15px}
+.setup-links{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px}
+#install .note{max-width:960px}
+
+.setup-guide .install-code{display:flex;flex-direction:column;gap:14px;padding:22px 14px;background:#132c4e;border-color:#7fd0ff38}
+
+.setup-guide{max-width:1000px;background:linear-gradient(155deg,#132b4f,#0f2240 58%);box-shadow:0 19px 65px #040b1855}
+.setup-guide [role=tablist]{padding:10px;background:#0a1830;border-bottom:1px solid #7fd0ff2b}
+.setup-guide [role=tabpanel]{padding:clamp(18px,4vw,44px)}
+#install .setup-guide .steps{margin:6px 0 0}
+#install .setup-guide .steps li{padding:18px 0 22px;padding-inline-start:56px;border-color:#7fd0ff2d}
+#install .setup-guide .steps li strong{font-size:clamp(16px,2vw,20px)}
+#install .setup-guide .steps li p{max-width:64ch;line-height:1.8}
+#install .setup-guide .steps li::before{top:20px;inset-inline-start:4px;background:#1a3a66;color:#bfe0ff}
+.download-token{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:10px;width:min(100%,350px);margin-top:14px;padding:12px 14px;background:#0a1a33;border:1px solid #6f9fe08c;border-radius:15px}
+.download-token .code-frame{min-width:0;text-align:start}
+#install .download-token p{font-size:12px;line-height:1.3;margin:0 0 4px;color:var(--accent);font-weight:700}
+.download-token code{display:block;width:max-content;max-width:100%;font:700 clamp(20px,4.5vw,35px)/1.15 "Sidra Pro",system-ui,sans-serif;letter-spacing:.07em;font-variant-numeric:tabular-nums;color:#edf5ff}
+.download-token .copy{min-height:40px;background:#1a3a66;color:#e6f2ff;border:1px solid #7fd0ff65;border-radius:9px;padding:5px 10px;line-height:1.25}
+#copy-status{grid-column:1/-1;color:var(--accent)}
+#copy-status:empty{display:none}
+.alternate-apk{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;border-top:1px solid #7fd0ff33;padding-top:19px}
+.alternate-apk p{margin:3px 0 0;color:var(--muted)}
+.alternate-apk .btn{font-size:14px;padding:9px 17px;box-shadow:none}
+@media(max-width:460px){
+ #install .setup-guide .steps li{padding-inline-start:38px}
+ #install .setup-guide .steps li::before{width:26px;height:26px;inset-inline-start:0}
+ .download-token{padding:10px;gap:8px}
+ .download-token .copy{font-size:12px}
+ .alternate-apk .btn{justify-content:center;width:100%}
+}
+
+
+.download-token{width:fit-content;max-width:100%;grid-template-columns:minmax(0,1fr) auto;align-items:end;justify-items:stretch;gap:12px;padding:10px 12px;margin-inline:0;background:#0f2442;border-color:#7fd0ff52}
+.download-token .code-frame{min-width:0;text-align:center}
+#install .download-token p{margin:0 0 11px;line-height:1.4}
+.download-token code{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;width:clamp(118px,45vw,224px);max-width:100%;letter-spacing:0;font-size:clamp(14px,4vw,23px)}
+.download-token code span{display:grid;place-items:center;height:34px;border:1px solid #7fd0ff45;border-radius:6px;background:#0a1a33;color:#edf5ff}
+.download-token .copy{grid-column:2;min-height:36px;width:9ch;box-sizing:content-box;padding:0 8px;white-space:nowrap}
+.download-token .copy[data-copied]{color:#baf3d8;border-color:#85dabc}
+#copy-status:not(:empty){position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+@media(max-width:350px){.download-token{gap:6px;padding-inline:7px}.download-token .copy{padding-inline:4px}}
+
+section .section-heading{max-width:760px;margin:0 0 28px;text-align:start}
+.section-heading .kicker{display:flex;align-items:center;gap:10px;font-size:13px;line-height:1.5}
+.section-heading .kicker::before{content:"";width:22px;height:2px;background:var(--accent);border-radius:2px}
+.section-heading h2{margin:8px 0 0}
+section .section-heading+.sub{margin:-12px 0 27px;text-align:start}
+#install .wrap{text-align:start}
+#install .sub{margin-inline:0}
+#install .setup-guide,#install .note{margin-inline:0}
+#faq details,#credits details{max-width:960px;margin:0 0 10px;background:#12284a;border-color:#7fd0ff37}
+#faq summary,#credits summary{list-style:none;display:flex;align-items:center;gap:16px;padding:16px 18px}
+summary::-webkit-details-marker{display:none}
+#faq summary span,#credits summary span{overflow-wrap:anywhere}
+#faq summary::after,#credits summary::after{content:"";margin-inline-start:auto;width:8px;height:8px;flex:none;border-inline-end:2px solid var(--accent);border-bottom:2px solid var(--accent);transform:rotate(45deg);transition:transform .22s ease}
+#faq details[open]:not(.closing) summary::after,#credits details[open]:not(.closing) summary::after{transform:rotate(225deg)}
+#faq .body,#credits .body{padding:0 18px 17px}
+#faq .body p,#credits .body p{margin:0 0 10px}
+@media(max-width:760px){section .section-heading{margin-bottom:22px}}
+@media(prefers-reduced-motion:reduce){#faq summary::after,#credits summary::after{transition:none}}
+
+/* the install guide, FAQ and credits are as wide as the sections above them */
+.setup-guide,#install .note,#faq details,#credits details{max-width:none}
+.setup-guide [role=tablist]{padding:10px}
+.setup-guide [role=tabpanel]{padding:clamp(18px,3vw,38px)}
+.setup-guide h3{margin-bottom:22px}
+#install .setup-guide .steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin:0;align-items:stretch}
+#install .setup-guide .steps li{display:flex;flex-direction:column;min-height:0;padding:74px 24px 24px;border:1px solid #7fd0ff2e;border-radius:20px;background:#0e203d}
+#install .setup-guide .steps li::before{top:22px;inset-inline-start:24px;width:36px;height:36px;font-size:16px}
+#install .setup-guide .steps li strong{display:block;font-size:clamp(18px,1.5vw,21px);line-height:1.5}
+#install .setup-guide .steps li p{margin:10px 0 0;max-width:none;line-height:1.85}
+#install .setup-guide .steps li>span{line-height:1.85}
+
+/* the Downloader code: its own tile at the foot of the step, with room around everything */
+.download-token{display:flex;flex-direction:column;align-items:stretch;gap:14px;width:100%;margin:auto 0 0;padding:18px 16px 16px;border:1px solid #7fd0ff52;border-radius:16px;background:#0a1a33}
+.download-token{margin-top:auto}
+#install .steps li p+.download-token{position:relative;top:0}
+#install .steps li .download-token{margin-top:auto}
+#install .steps li p:has(+.download-token){margin-bottom:22px}
+.download-token .code-frame{text-align:center}
+#install .download-token p{margin:0 0 12px;font-size:14px;line-height:1.4}
+.download-token code{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px;width:100%;max-width:340px;margin-inline:auto;font-size:clamp(20px,2vw,26px)}
+.download-token code span{height:46px;border-radius:9px;background:#143052}
+.download-token .copy{width:100%;max-width:340px;margin-inline:auto;min-height:44px;box-sizing:border-box;font-size:15px;border-radius:11px}
+
+.alternate-apk{margin-top:18px;padding:20px 24px;border:1px solid #7fd0ff2e;border-radius:20px;background:#0e203d}
+.alternate-apk strong{font-size:18px}
+.alternate-apk .btn{font-size:16px;padding:11px 24px}
+.setup-links{margin-top:18px}
+.setup-links .btn{font-size:16px;padding:11px 24px}
+@media(max-width:900px){#install .setup-guide .steps{grid-template-columns:1fr;gap:12px}#install .setup-guide .steps li{padding:68px 18px 18px}#install .setup-guide .steps li::before{top:18px;inset-inline-start:18px}}
+@media(max-width:460px){.alternate-apk{padding:16px}.download-token{padding:14px 10px 10px}.download-token code{gap:4px}.download-token code span{height:40px}}
+
+/* footer */
+footer{padding:56px 0 84px;border-top:1px solid var(--line);background:linear-gradient(180deg,#10264a,#071225);color:var(--muted);font-size:16px}
+.ft-card{display:grid;grid-template-columns:1fr auto;gap:26px 32px;align-items:center;padding:32px;border:1px solid #7fd0ff2e;border-radius:24px;background:#0b1a30b8}
+.ft-brand{display:flex;align-items:center;gap:16px}
+.ft-brand img{width:64px;height:64px;border-radius:18px}
+.ft-brand strong{display:block;color:var(--text);font-size:25px;line-height:1.4}
+.ft-brand p{margin:2px 0 0}
+.ft-actions{display:flex;flex-wrap:wrap;gap:12px}
+.ft-actions .btn{color:var(--text);font-size:16px;padding:11px 24px}
+.ft-actions .btn.primary{color:#0b1a30}
+.ft-links{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:8px;padding-top:24px;border-top:1px solid var(--line)}
+.ft-links a{text-decoration:none;padding:7px 16px;border:1px solid var(--line);border-radius:999px;background:#ffffff08;transition:color .2s,border-color .2s}
+.ft-links a:hover{color:var(--sand);border-color:#c3ccff80}
+.ft-sign{text-align:center;margin-top:48px}
+.ft-sign p{display:flex;align-items:center;justify-content:center;gap:10px;margin:0;color:#dbe6ff;font-size:19px}
+.ft-heart{width:28px;height:28px;fill:#ff4d5e;filter:drop-shadow(0 0 8px #ff4d5e66)}
+.ft-sign a{display:inline-block;margin-top:6px;color:#fff;font-size:clamp(30px,4vw,42px);font-weight:700;line-height:1.5;text-decoration:none;text-shadow:0 0 22px #5aa9ff88}
+.ft-sign a::after{content:"";display:block;width:min(260px,70vw);height:2px;margin:10px auto 0;background:linear-gradient(90deg,transparent,#5aa9ff,transparent)}
+.ft-copy{text-align:center;margin-top:20px;font-size:14px}
+/* the same double beat as the developer card in the app: lub-dub, a rest, again */
+@media(prefers-reduced-motion:no-preference){.ft-heart{animation:beat 1.5s ease-in-out infinite}}
+@keyframes beat{0%,32%,100%{transform:scale(1)}8%,24%{transform:scale(1.3)}16%{transform:scale(1)}}
+@media(max-width:760px){.ft-card{grid-template-columns:1fr;padding:22px 18px;gap:20px}.ft-actions .btn{flex:1 1 100%;justify-content:center}.ft-links a{font-size:14px;padding:6px 12px}.ft-sign{margin-top:36px}}
+
+/* Downloader code: even room on every side, nothing touching */
+#install .setup-guide .steps li .download-token{padding:20px 18px;gap:18px}
+#install .setup-guide .steps li .download-token p{margin:0 0 14px;line-height:1.4}
+/* every step card keeps its whole border, the last one included */
+#install .setup-guide .steps li,#install .setup-guide .steps li:last-child{border:1px solid #7fd0ff2e}
+/* chevrons point down, and up when open, in both directions of text */
+#faq summary::after,#credits summary::after{border:0;border-right:2px solid var(--accent);border-bottom:2px solid var(--accent)}
+
+/* footer: one card, one centred column */
+.ft-card{display:flex;flex-direction:column;align-items:center;gap:26px;padding:44px 28px 26px;text-align:center}
+.ft-brand{flex-direction:column;gap:10px}
+.ft-actions{justify-content:center}
+.ft-actions .btn{justify-content:center;min-width:230px}
+.ft-links{justify-content:center;width:100%;padding-top:26px}
+.ft-sign{width:100%;margin:0;padding-top:28px;border-top:1px solid var(--line)}
+.ft-sign a::after{display:none}
+.ft-copy{width:100%;margin:0;padding-top:20px;border-top:1px solid var(--line)}
+@media(max-width:760px){.ft-card{padding:30px 16px 20px;gap:22px}.ft-actions{width:100%}}
+
+/* relax */
+#relax{background:radial-gradient(ellipse at 20% 30%,#1f4a8055,transparent 55%),radial-gradient(ellipse at 85% 75%,#3a3f9a33,transparent 50%)}
+.rx-grid{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+.rx-card{display:flex;flex-direction:column;overflow:hidden;border:1px solid #7fd0ff33;border-radius:24px;background:#0e203d;box-shadow:0 18px 50px #040b1866}
+.rx-card img{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;border-bottom:1px solid #7fd0ff26}
+.rx-hero{grid-column:1/-1;flex-direction:row;align-items:center}
+.rx-hero img{width:60%;border-bottom:0;border-inline-end:1px solid #7fd0ff26}
+.rx-hero .rx-text{flex:1;padding:28px clamp(22px,3vw,44px)}
+.rx-text{padding:18px 22px 20px}
+.rx-text h3{margin:0;font-size:clamp(19px,1.8vw,25px);line-height:1.5}
+.rx-text p{margin:4px 0 0;color:#cfdff5}
+.rx-chips{display:flex;flex-wrap:wrap;gap:8px;list-style:none;margin:16px 0 0;padding:0}
+.rx-chips li{padding:5px 15px;border:1px solid #ffffff38;border-radius:999px;background:#ffffff1a;backdrop-filter:blur(8px);font-size:14px}
+.rx-eq{display:flex;align-items:flex-end;gap:5px;height:34px;margin-bottom:12px}
+.rx-eq i{width:6px;height:100%;border-radius:4px;background:linear-gradient(0deg,var(--accent),var(--sand));transform-origin:bottom;transform:scaleY(.4)}
+@media(prefers-reduced-motion:no-preference){.rx-eq i{animation:eq 1.3s ease-in-out infinite alternate}.rx-eq i:nth-child(2){animation-delay:-.9s}.rx-eq i:nth-child(3){animation-delay:-.4s}.rx-eq i:nth-child(4){animation-delay:-1.1s}.rx-eq i:nth-child(5){animation-delay:-.6s}}
+@keyframes eq{from{transform:scaleY(.25)}to{transform:scaleY(1)}}
+@media(max-width:760px){.rx-grid{grid-template-columns:1fr;gap:12px}.rx-hero{flex-direction:column;align-items:stretch}.rx-hero img{width:100%;border-inline-end:0}.rx-text,.rx-hero .rx-text{padding:14px 16px 16px}}
+.ft-sign a.ft-wa{display:flex;width:max-content;align-items:center;gap:10px;margin:14px auto 0;padding:9px 20px;border-radius:999px;background:#25d36622;border:1px solid #25d36688;color:var(--text);font-size:15px;font-weight:700;text-decoration:none;transition:background .2s,transform .2s}
+.ft-wa svg{width:22px;height:22px;flex:none;fill:#25d366}
+.ft-sign a.ft-wa{line-height:1.6;text-shadow:none}
+.ft-sign a.ft-wa:is(:hover,:focus-visible){background:#25d36640;transform:translateY(-2px)}
+#tv-setup{background:radial-gradient(ellipse at 20% 30%,#1f4a8055,transparent 55%),radial-gradient(ellipse at 85% 75%,#3a3f9a33,transparent 50%);border-block:1px solid var(--line)}.tvs-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px}.tvs-grid .mus-card:first-child{grid-column:auto}.tvs-two{grid-template-columns:repeat(2,minmax(0,1fr));margin-top:18px}.tvs-more{padding:16px 20px 20px}@media(max-width:720px){.tvs-grid{grid-template-columns:1fr}}
+.zoom-open{display:block;width:100%;padding:0;border:0;background:none;cursor:zoom-in}#zoom{padding:0;border:0;background:none;max-width:94vw;max-height:92vh;overflow:visible}#zoom::backdrop{background:#040b188c;backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px)}#zoom img{display:block;width:min(94vw,1400px,163vh);height:auto;border-radius:18px;box-shadow:0 30px 90px #000a;cursor:zoom-out}#zoom{outline:none}#zoom button{position:absolute;top:14px;right:14px;width:46px;height:46px;display:grid;place-items:center;padding:0;cursor:pointer;color:#fff;border:1px solid #ffffff4d;border-radius:50%;outline:none;background:linear-gradient(155deg,#ffffff47,#ffffff17 55%,#ffffff26);backdrop-filter:blur(16px) saturate(1.5);-webkit-backdrop-filter:blur(16px) saturate(1.5);box-shadow:inset 0 1px 0 #ffffff73,0 8px 24px #00000059;transition:transform .2s ease,background-color .2s,color .2s,box-shadow .2s,border-color .2s}#zoom button svg{width:20px;height:20px;transition:transform .25s ease}#zoom button:hover,#zoom button:focus-visible{background:#fffffff2;border-color:#fff;color:#10222e;transform:scale(1.08);box-shadow:0 0 0 5px #ffffff2e,0 12px 30px #00000066}#zoom button:hover svg,#zoom button:focus-visible svg{transform:rotate(90deg)}#zoom button:active{transform:scale(.93);box-shadow:0 0 0 2px #ffffff40,0 4px 12px #00000066}#zoom[open] img{animation:zoom-in .22s ease-out}@keyframes zoom-in{from{transform:scale(.82);opacity:0}}@media(prefers-reduced-motion:reduce){#zoom[open] img{animation:none}}
+.grid.feat-grid{grid-template-columns:repeat(4,minmax(0,1fr))}@media(max-width:1040px){.grid.feat-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:560px){.grid.feat-grid{grid-template-columns:1fr}}
+:is(#gal,#gal-all).gal{grid-template-columns:repeat(3,minmax(0,1fr))}:is(#gal,#gal-all) figcaption{text-align:start;padding:6px 8px 8px;color:var(--text);font-size:17px}:is(#gal,#gal-all) figcaption small{display:block;margin-top:2px;color:var(--muted);font-size:14px;line-height:1.7}@media(max-width:980px){:is(#gal,#gal-all).gal{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:560px){:is(#gal,#gal-all).gal{grid-template-columns:1fr}}
+#gal figure:nth-child(n+13){display:none}@media(max-width:980px){#gal figure:nth-child(n+9){display:none}}@media(max-width:560px){#gal figure:nth-child(n+5){display:none}}#gal-more{display:block;margin:28px auto 0;padding:12px 34px;border-radius:999px;border:1px solid rgba(255,255,255,.28);background:rgba(255,255,255,.1);color:var(--text);font:inherit;font-weight:700;cursor:pointer}#gal-more:hover,#gal-more:focus-visible{background:rgba(255,255,255,.2)}#gal-more[hidden]{display:none}#more{width:min(1180px,94vw);max-height:90vh;padding:0;border:1px solid rgba(255,255,255,.18);border-radius:24px;background:#10223f;color:var(--text);overflow:hidden}#more[open]{display:flex;flex-direction:column}#more::after{content:"";flex:0 0 18px;border-top:1px solid rgba(255,255,255,.12)}#more::backdrop{background:rgba(5,12,18,.8)}#more header{flex:0 0 auto;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:14px 22px;background:#10223f;border-bottom:1px solid rgba(255,255,255,.12)}#more header h3{margin:0}#more header button{width:42px;height:42px;border-radius:50%;border:1px solid rgba(255,255,255,.25);background:transparent;color:inherit;font-size:22px;cursor:pointer}#gal-all{padding:20px;margin:0;flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain}
+@supports selector(::-webkit-scrollbar){::-webkit-scrollbar{width:12px;height:12px}::-webkit-scrollbar-track{background:transparent}::-webkit-scrollbar-thumb{background:rgba(127,190,255,.38);border:3px solid transparent;border-radius:999px;background-clip:padding-box}::-webkit-scrollbar-thumb:hover{background:rgba(127,190,255,.65);background-clip:padding-box}::-webkit-scrollbar-button{display:none}html::-webkit-scrollbar-track{background:#0b1a30}#gal-all::-webkit-scrollbar-track{margin:8px 0}}@supports not selector(::-webkit-scrollbar){*{scrollbar-width:thin;scrollbar-color:rgba(127,190,255,.45) transparent}}
+.mus-card{margin:0;border-radius:22px;overflow:hidden;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12)}.mus-card img{display:block;width:100%;height:auto}.mus-card figcaption{padding:16px 20px 20px}.mus-card h3{margin:0 0 6px}.mus-card p{margin:0;opacity:.8}
+
+.language{position:relative;flex:none;margin:0;border:0;background:transparent}
+.language summary{display:flex;align-items:center;justify-content:center;gap:6px;min-width:52px;min-height:42px;padding:0 9px;border:1px solid var(--line);border-radius:999px;color:var(--text);cursor:pointer;list-style:none}
+.language summary::-webkit-details-marker{display:none}
+.language[open] summary,.language summary:hover{background:#ffffff14}
+.language summary:focus-visible,.language button:focus-visible{outline:2px solid var(--text);outline-offset:3px}
+#language-options{position:absolute;z-index:30;inset-inline-end:0;top:calc(100% + 8px);min-width:142px;padding:5px;border:1px solid #4f6d9c;border-radius:12px;background:#132c4e;box-shadow:0 10px 28px #0006}
+#language-options button{display:block;width:100%;padding:8px 11px;border:0;border-radius:7px;background:transparent;color:#e6f2ff;text-align:start;font:inherit;cursor:pointer}
+#language-options button:hover,#language-options button[aria-pressed="true"]{background:#1d3f6e}
+
+.language summary{gap:9px;min-height:44px;padding:0 13px;background:#132a4a;color:#e8f3ff;border-color:#4a6590;font-size:14px;font-weight:700;white-space:nowrap}
+.language summary>svg:first-child{color:#9fd4ff}
+.language[open] .language-chevron{transform:rotate(180deg)}
+#language-options{min-width:190px;max-width:calc(100vw - 28px);padding:8px;border-radius:17px;background:#132c4e;border-color:#7fd0ff26;box-shadow:0 12px 32px #07172380}
+#language-options button{display:flex;align-items:center;gap:11px;direction:inherit;min-height:48px;padding:6px 10px;border-radius:11px;font-size:15px;font-weight:700}
+#language-options button+button{margin-top:3px}
+.language-mark{display:grid;place-items:center;width:31px;height:31px;flex:none;border-radius:50%;background:#1c3c6c;color:#c4e2ff;font-size:12px}
+#language-options button[aria-pressed="true"] .language-mark{background:#9fd4ff;color:#08213f}
+#language-options button[aria-pressed="true"]::after{content:"";width:6px;height:10px;border:solid #bfe0ff;border-width:0 2px 2px 0;transform:rotate(45deg);margin-inline-start:auto}
+@media(max-width:420px){.language summary{padding-inline:9px;gap:5px}}
+
+nav .wrap{display:grid;grid-template-columns:max-content minmax(0,1fr) max-content;gap:clamp(12px,2vw,28px)}
+nav .links{margin:0;gap:5px;min-width:0;overflow:auto;scrollbar-width:none}
+nav .links a{flex:none;padding:6px 10px;border-radius:8px;background:#ffffff08;color:var(--muted);font-size:14px;white-space:nowrap}
+nav .links a:hover,nav .links a:focus-visible{background:#ffffff15;color:var(--text)}
+.nav-actions{display:flex;align-items:center;gap:8px;justify-self:end}
+nav .nav-actions .gh,nav .language summary{display:flex;align-items:center;justify-content:center;min-height:38px;margin:0;padding:0 11px;border:0;border-radius:9px;background:#ffffff0a;color:var(--text);font-size:13px;font-weight:700;box-shadow:none;text-decoration:none}
+nav .nav-actions .gh:hover,nav .language summary:hover,nav .language[open] summary{background:#ffffff16}
+nav .language summary>svg:first-child{width:16px;height:16px;color:currentColor}
+#language-options{border-color:#ffffff14}
+@media(max-width:760px){
+ nav .wrap{grid-template-columns:minmax(0,1fr) max-content;gap:7px 12px;height:auto;padding-block:8px}
+ nav .links{display:flex;grid-column:1/-1;grid-row:2;width:100%;margin:0}
+ nav .links a{font-size:13px}
+ .nav-actions{grid-column:2;grid-row:1}
+}
+
+nav .wrap{gap:clamp(18px,3vw,38px)}
+nav .links{gap:clamp(8px,1.2vw,16px)}
+nav .links a{padding:8px 13px;border-radius:999px;font-size:16px}
+.nav-actions{gap:12px}
+nav .nav-actions .gh,nav .language summary{min-height:44px;padding:0 16px;border-radius:999px;font-size:15px}
+nav .language summary{background:#ffffff08;color:var(--muted)}
+nav .language summary:hover,nav .language[open] summary{background:#1e3d68}
+nav .language summary:focus-visible{outline:2px solid #7fd0ff88;outline-offset:3px}
+#language-options{background:#1a3358;border-color:#ffffff10;border-radius:19px}
+#language-options button{border-radius:999px;padding-inline:12px}
+#language-options button:hover,#language-options button[aria-pressed="true"]{background:#1e3d68}
+@media(max-width:760px){nav .wrap{gap:8px 14px}.nav-actions{gap:8px}nav .links{gap:8px}nav .links a{font-size:14px;padding:7px 11px}nav .nav-actions .gh,nav .language summary{min-height:40px;padding-inline:12px;font-size:14px}}
+nav .nav-actions .gh,nav .nav-actions .gh:hover,nav .nav-actions .gh:focus-visible{display:block;min-height:0;padding:7px 16px;border-radius:999px;background:var(--accent);color:#0b1a30;font-size:14px;font-weight:700;text-decoration:none}
+img.phones{width:100%;height:auto;border-radius:26px;border:1px solid var(--line);margin-bottom:18px}
+html[lang=ar] img.phones.en,html[lang=en] img.phones.ar{display:none}
+#mobile{scroll-margin-top:64px}
+
+.chip b{font-weight:700}.downloads-chip{display:none}.downloads-chip.ready{display:inline-block}
+nav .logo,.hero h1>span{white-space:nowrap}.hero h1{font-size:clamp(40px,5vw,72px)}
+.hero:after{display:none}
+.hero{background:radial-gradient(ellipse at 78% 30%,#1c63c255,transparent 55%),radial-gradient(ellipse at 8% 85%,#3a3f9a44,transparent 50%)}
+html[dir=ltr] .hero{background:radial-gradient(ellipse at 22% 30%,#1c63c255,transparent 55%),radial-gradient(ellipse at 92% 85%,#3a3f9a44,transparent 50%)}
+.hero .wrap{display:grid;grid-template-columns:minmax(0,.85fr) minmax(0,1.15fr);gap:40px;align-items:center}
+.hero-shot{margin:0}.hero-shot img{display:block;width:100%;height:auto;border-radius:22px;border:1px solid #7fd0ff44;box-shadow:0 40px 90px #000a,0 0 70px #2f8ff033}
+h1 small{display:block;margin-top:10px;font-size:.42em;color:var(--text);line-height:1.5}
+.btn.primary{color:#04152b}
+@media(max-width:980px){.hero .wrap{grid-template-columns:1fr;padding-top:150px}}
+.cmd{direction:ltr;text-align:left;display:flex;gap:10px;align-items:center;margin-top:16px;padding:12px 14px;border-radius:14px;background:#081427;border:1px solid var(--line)}
+.cmd code{flex:1;overflow-x:auto;white-space:nowrap;font:14px ui-monospace,Consolas,monospace}
+</style>
 </head>
-<body id="top">
-<header class="wrap header">
-<a class="brand" href="#"><img src="assets/icon.png" alt="" width="34" height="34"> VLC Modern</a>
-<nav aria-label="Main navigation"><a href="#features"><span lang="en">Features</span><span lang="ar">المزايا</span></a><a href="#gallery"><span lang="en">Screenshots</span><span lang="ar">الصور</span></a><a href="#download"><span lang="en">Download</span><span lang="ar">التحميل</span></a></nav>
-<details id="language" class="language-menu">
-  <summary aria-label="Language / اللغة"><span class="language-icon" aria-hidden="true"></span></summary>
-  <div class="language-options">
-    <button type="button" data-language="en" aria-pressed="true">English</button>
-    <button type="button" data-language="ar" aria-pressed="false">العربية</button>
+<body>
+<nav><div class="wrap"><a class="logo" href="#top"><img src="assets/icon.png" alt="">VLC Modern</a><div class="links"><a href="#features"><span data-l="ar">المميزات</span><span data-l="en">Features</span></a><a href="#gallery"><span data-l="ar">المعرض</span><span data-l="en">Gallery</span></a><a href="#install"><span data-l="ar">التحميل</span><span data-l="en">Download</span></a><a href="#faq"><span data-l="ar">أسئلة</span><span data-l="en">FAQ</span></a><a href="#credits"><span data-l="ar">الشكر</span><span data-l="en">Credits</span></a></div><div class="nav-actions"><details class="language" id="language">
+  <summary id="language-trigger" aria-label="Language" aria-controls="language-options">
+    <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg>
+    <span class="language-current" aria-hidden="true">العربية</span>
+    <svg class="language-chevron" aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5"><path d="m3 5 3 3 3-3"/></svg>
+  </summary>
+  <div id="language-options">
+    <button type="button" data-language="ar" lang="ar" dir="rtl"><span class="language-mark" aria-hidden="true">ع</span><span>العربية</span></button>
+    <button type="button" data-language="en" lang="en" dir="ltr"><span class="language-mark" aria-hidden="true">EN</span><span>English</span></button>
   </div>
 </details>
-</header>
-<main class="wrap">
-<section class="hero">
-<div class="intro">
-<p class="status"><span lang="en">Windows · v1.0.21</span><span lang="ar">ويندوز · v1.0.21</span></p>
-<h1><span lang="en">Your media. <br><em>One player.</em></span><span lang="ar">ملفاتك وبثّك <br><em>في مشغّل واحد.</em></span></h1>
-<p class="lede"><span lang="en">Play local video and music, open online streams, and connect your IPTV sources in a Windows player powered by LibVLC.</span><span lang="ar">شغّل الفيديو والموسيقى من جهازك، وافتح روابط البث ومصادر IPTV في مشغّل ويندوز يعمل بمحرك LibVLC.</span></p>
-<div class="actions"><a class="primary" href="#download"><span lang="en">Download for Windows</span><span lang="ar">تحميل لويندوز</span></a><a class="secondary" href="https://github.com/Diagoo1/VLC-Modern"><span lang="en">View on GitHub</span><span lang="ar">المشروع على GitHub</span></a></div>
-</div>
-<figure class="hero-image"><img src="assets/splash.png" alt="VLC Modern startup screen with its blue play emblem and control dock" width="1244" height="844" fetchpriority="high"><figcaption class="image-tag"><span lang="en">VLC Modern startup screen</span><span lang="ar">شاشة بداية VLC Modern</span></figcaption></figure>
-</section>
-<section id="features" class="reveal">
-<h2><span lang="en">What you can do</span><span lang="ar">إمكانيات المشغّل</span></h2>
-<div class="features">
-<article><span class="feature-mark" aria-hidden="true">▶</span><h3><span lang="en">Play and organize</span><span lang="ar">شغّل ونظّم</span></h3><p><span lang="en">Keep a docked playlist, resume a video, preview the timeline, and use configurable keyboard shortcuts.</span><span lang="ar">استخدم قائمة تشغيل جانبية، واستأنف الفيديو، وعاين المشاهد من شريط التقدّم، وخصّص اختصارات الكيبورد.</span></p></article>
-<article><span class="feature-mark" aria-hidden="true">◉</span><h3><span lang="en">Watch live TV</span><span lang="ar">شاهد البث المباشر</span></h3><p><span lang="en">Connect your own Xtream Codes or Stalker provider, or load an M3U file or URL.</span><span lang="ar">أضف مزوّد Xtream Codes أو Stalker، أو افتح رابط أو ملف M3U.</span></p></article>
-<article><span class="feature-mark" aria-hidden="true">≋</span><h3><span lang="en">Tune and export</span><span lang="ar">اضبط وصدّر</span></h3><p><span lang="en">Adjust audio with the equalizer, synchronize subtitles, convert media, and export precise MP4 clips with FFmpeg.</span><span lang="ar">اضبط الصوت بالإكولايزر، وزامن الترجمة، وحوّل الوسائط أو قصّ مقاطع MP4 بدقة باستخدام FFmpeg.</span></p></article>
-</div>
-</section>
-<section id="gallery" class="reveal">
-<h2><span lang="en">Inside VLC Modern</span><span lang="ar">جولة في VLC Modern</span></h2>
-<div class="gallery" aria-label="VLC Modern screenshots">
-<a href="assets/chapters-en-dark.png" data-en="assets/chapters-en-dark.png" data-ar="assets/chapters-ar-dark.png" data-hint-en="The timeline shows chapter marks for YouTube and other online videos, not only local files." data-hint-ar="شريط التقديم يعرض علامات الفصول لفيديوهات يوتيوب والمواقع الأخرى، وليس للملفات المحلية فقط." data-new><img src="assets/chapters-en-dark.png" alt="Chapter marks on the timeline" loading="lazy"><span lang="en">New · Chapter marks</span><span lang="ar">جديد · علامات الفصول</span></a>
-<a href="assets/subtitle-edit-en-dark.png" data-en="assets/subtitle-edit-en-dark.png" data-ar="assets/subtitle-edit-ar-dark.png" data-hint-en="Fix a typo in the line on screen from Subtitle → Subtitle Tools → Edit Subtitle Line. Use | for a new line; the change shows at once." data-hint-ar="صحّح السطر الظاهر على الشاشة من الترجمة ← أدوات الترجمة ← تعديل سطر ترجمة. استخدم | لسطر جديد، والتعديل يظهر فورًا." data-new><img src="assets/subtitle-edit-en-dark.png" alt="Edit Subtitle Line dialog over the video" loading="lazy"><span lang="en">New · Edit a subtitle line</span><span lang="ar">جديد · تعديل سطر ترجمة</span></a>
-<a href="assets/subtitle-tools-en-dark.png" data-en="assets/subtitle-tools-en-dark.png" data-ar="assets/subtitle-tools-ar-dark.png" data-hint-en="Jump to any line, copy or edit it, shift timing, convert frame rate and save — all in one menu." data-hint-ar="انتقل لأي سطر، انسخه أو عدّله، أزِح التوقيت، حوّل معدل الإطارات واحفظ — كلها في قائمة واحدة." data-new><img src="assets/subtitle-tools-en-dark.png" alt="Subtitle Tools menu" loading="lazy"><span lang="en">New · Subtitle tools</span><span lang="ar">جديد · أدوات الترجمة</span></a>
-<a href="assets/floating-en-dark.png" data-en="assets/floating-en-dark.png" data-ar="assets/floating-ar-dark.png" data-hint-en="A small always-on-top player with its own play, skip, fullscreen and timeline controls. It reopens exactly where you left it, at the same size." data-hint-ar="مشغّل صغير يبقى فوق النوافذ، بأزرار تشغيل وتقديم وملء الشاشة وشريط تقديم خاص به، ويفتح بنفس المكان والحجم اللذين تركته عليهما." data-new><img src="assets/floating-en-dark.png" alt="Floating mini player above the taskbar with its controls" loading="lazy"><span lang="en">New · Mini player</span><span lang="ar">جديد · المشغّل المصغّر</span></a>
-<a href="assets/taskbar-en-dark.png" data-en="assets/taskbar-en-dark.png" data-ar="assets/taskbar-ar-dark.png" data-hint-en="Point at VLC Modern on the taskbar to see a live preview with play/pause, skip, rewind, fast-forward, stop and fullscreen buttons — no need to open the window." data-hint-ar="أشِر إلى VLC Modern في شريط المهام لترى معاينة حية بأزرار التشغيل والإيقاف المؤقت والتنقل والتقديم والتأخير والإيقاف وملء الشاشة، دون فتح النافذة." data-new><img src="assets/taskbar-en-dark.png" alt="Taskbar preview with playback buttons" loading="lazy"><span lang="en">New · Taskbar controls</span><span lang="ar">جديد · التحكم من شريط المهام</span></a>
-<a href="assets/audio-en-dark.png" data-en="assets/audio-en-dark.png" data-ar="assets/audio-ar-dark.png" data-hint-en="Music shows its cover, title, artist and album, with Arabic tags rendered clearly in the interface font." data-hint-ar="الموسيقى تعرض الغلاف والعنوان والفنان والألبوم، والبيانات العربية تظهر بوضوح بخط الواجهة." data-new><img src="assets/audio-en-dark.png" alt="Music card with cover art" loading="lazy"><span lang="en">New · Music card</span><span lang="ar">جديد · بطاقة الموسيقى</span></a>
-<a href="assets/player.png" data-en="assets/player.png" data-ar="assets/player-ar-dark.png" data-hint-en="Point at the timeline to preview the exact frame before you jump." data-hint-ar="أشِر إلى شريط التقديم لترى اللقطة الصحيحة قبل الانتقال إليها."><img src="assets/player.png" alt="VLC Modern playing a cartoon demo with the timeline preview, dark mode" loading="lazy"><span lang="en">Player · Dark Mode</span><span lang="ar">المشغّل · داكن</span></a>
-<a href="assets/light-player.png" data-en="assets/light-player.png" data-ar="assets/player-ar-light.png" data-hint-en="The light theme covers every button, frame and the preview card." data-hint-ar="الوضع الفاتح يشمل كل الأزرار والإطارات وبطاقة المعاينة."><img src="assets/light-player.png" alt="VLC Modern playing a cartoon demo with the timeline preview, light mode" loading="lazy"><span lang="en">Player · Light Mode</span><span lang="ar">المشغّل · فاتح</span></a>
-<a href="assets/iptv-en-live-dark.png" data-en="assets/iptv-en-live-dark.png" data-ar="assets/iptv-ar-live-dark.png" data-hint-en="Live channels with logos, favorites and a TV Guide from your own provider." data-hint-ar="قنوات مباشرة بشعاراتها والمفضلة ودليل البرامج من مزوّدك."><img src="assets/iptv-en-live-dark.png" alt="IPTV live channels, dark mode" loading="lazy"><span lang="en">Live TV · Dark Mode</span><span lang="ar">البث المباشر · داكن</span></a>
-<a href="assets/iptv-en-live-light.png" data-en="assets/iptv-en-live-light.png" data-ar="assets/iptv-ar-live-light.png" data-hint-en="Live channels with logos, favorites and a TV Guide from your own provider." data-hint-ar="قنوات مباشرة بشعاراتها والمفضلة ودليل البرامج من مزوّدك."><img src="assets/iptv-en-live-light.png" alt="IPTV live channels, light mode" loading="lazy"><span lang="en">Live TV · Light Mode</span><span lang="ar">البث المباشر · فاتح</span></a>
-<a href="assets/iptv-en-grid-dark.png" data-en="assets/iptv-en-grid-dark.png" data-ar="assets/iptv-ar-grid-dark.png" data-hint-en="Movies and series with posters from Xtream Codes, Stalker or M3U." data-hint-ar="أفلام ومسلسلات بملصقاتها من Xtream Codes أو Stalker أو M3U."><img src="assets/iptv-en-grid-dark.png" alt="IPTV movie posters, dark mode" loading="lazy"><span lang="en">IPTV movies · Dark Mode</span><span lang="ar">أفلام IPTV · داكن</span></a>
-<a href="assets/iptv-en-grid-light.png" data-en="assets/iptv-en-grid-light.png" data-ar="assets/iptv-ar-grid-light.png" data-hint-en="Movies and series with posters from Xtream Codes, Stalker or M3U." data-hint-ar="أفلام ومسلسلات بملصقاتها من Xtream Codes أو Stalker أو M3U."><img src="assets/iptv-en-grid-light.png" alt="IPTV movie posters, light mode" loading="lazy"><span lang="en">IPTV movies · Light Mode</span><span lang="ar">أفلام IPTV · فاتح</span></a>
-<a href="assets/preferences.png" data-en="assets/preferences.png" data-ar="assets/preferences-ar-dark.png" data-hint-en="Settings grouped by playback, video, audio, subtitles and network." data-hint-ar="إعدادات مقسّمة: التشغيل والفيديو والصوت والترجمة والشبكة."><img src="assets/preferences.png" alt="Dark Mode settings" loading="lazy"><span lang="en">Settings · Dark Mode</span><span lang="ar">الإعدادات · داكن</span></a>
-<a href="assets/light-preferences.png" data-en="assets/light-preferences.png" data-ar="assets/preferences-ar-light.png" data-hint-en="Choose Light, Dark or Follow system under General → Theme." data-hint-ar="اختر فاتح أو داكن أو حسب النظام من عام ← السمة."><img src="assets/light-preferences.png" alt="Light Mode settings" loading="lazy"><span lang="en">Settings · Light Mode</span><span lang="ar">الإعدادات · فاتح</span></a>
-<a href="assets/updates-en-dark.png" data-en="assets/updates-en-dark.png" data-ar="assets/updates-ar-dark.png" data-hint-en="Checks GitHub for new releases; portable copies fetch only changed files." data-hint-ar="يتحقق من الإصدارات الجديدة، والنسخة المحمولة تنزّل الملفات المتغيرة فقط."><img src="assets/updates-en-dark.png" alt="In-app updates page, dark mode" loading="lazy"><span lang="en">Updates · Dark Mode</span><span lang="ar">التحديثات · داكن</span></a>
-<a href="assets/updates-en-light.png" data-en="assets/updates-en-light.png" data-ar="assets/updates-ar-light.png" data-hint-en="Checks GitHub for new releases; portable copies fetch only changed files." data-hint-ar="يتحقق من الإصدارات الجديدة، والنسخة المحمولة تنزّل الملفات المتغيرة فقط."><img src="assets/updates-en-light.png" alt="In-app updates page, light mode" loading="lazy"><span lang="en">Updates · Light Mode</span><span lang="ar">التحديثات · فاتح</span></a>
-<a href="assets/open-media.png" data-hint-en="Open a stream URL and tune its caching." data-hint-ar="افتح رابط بث واضبط التخزين المؤقت له."><img src="assets/open-media.png" alt="Network stream setup and cache settings" loading="lazy"><span lang="en">Network streams</span><span lang="ar">بث الشبكة</span></a>
-<a href="assets/convert-stream.png" data-hint-en="Convert media or stream it to another format." data-hint-ar="حوّل الوسائط أو بثّها بصيغة أخرى."><img src="assets/convert-stream.png" alt="Convert and Stream Media dialog" loading="lazy"><span lang="en">Media conversion</span><span lang="ar">تحويل الوسائط</span></a>
-<a href="assets/playlist.png" data-hint-en="Keep your queue docked beside the video." data-hint-ar="قائمة التشغيل مثبّتة بجانب الفيديو."><img src="assets/playlist.png" alt="Docked playlist during playback" loading="lazy"><span lang="en">Docked playlist</span><span lang="ar">قائمة التشغيل الجانبية</span></a>
-<a href="assets/fullscreen.png" data-hint-en="Controls float over the picture in fullscreen." data-hint-ar="أدوات التحكم تطفو فوق الصورة في ملء الشاشة."><img src="assets/fullscreen.png" alt="Fullscreen playback with floating controls" loading="lazy"><span lang="en">Fullscreen controls</span><span lang="ar">أدوات ملء الشاشة</span></a>
-<a href="assets/equalizer.png" data-hint-en="Presets, preamp and per-band gain." data-hint-ar="إعدادات جاهزة وتضخيم مسبق وتحكم بكل نطاق."><img src="assets/equalizer.png" alt="Dark Mode audio equalizer" loading="lazy"><span lang="en">Equalizer · Dark Mode</span><span lang="ar">الإكولايزر · داكن</span></a>
-<a href="assets/light-equalizer.png" data-hint-en="Presets, preamp and per-band gain." data-hint-ar="إعدادات جاهزة وتضخيم مسبق وتحكم بكل نطاق."><img src="assets/light-equalizer.png" alt="Light Mode audio equalizer" loading="lazy"><span lang="en">Equalizer · Light Mode</span><span lang="ar">الإكولايزر · فاتح</span></a>
-<a href="assets/splash.png" data-hint-en="The startup screen." data-hint-ar="شاشة البداية."><img src="assets/splash.png" alt="VLC Modern startup screen" loading="lazy"><span lang="en">VLC Modern startup screen</span><span lang="ar">شاشة بداية VLC Modern</span></a>
-</div>
-</section>
-<section id="download" class="reveal">
-<h2><span lang="en">Download VLC Modern</span><span lang="ar">تحميل VLC Modern</span></h2>
-<p><span lang="en">Run an EXE to install in Program Files, or extract a Portable ZIP and launch VLCModern.exe.</span><span lang="ar">شغّل EXE للتثبيت في Program Files، أو فك ضغط النسخة المحمولة وشغّل VLCModern.exe.</span></p>
-<div class="downloads">
-<article><h3>Full</h3><p><span lang="en">Includes every LibVLC playback plugin. Add FFmpeg for precise MP4 clipping from Settings → Components.</span><span lang="ar">تشمل كل إضافات تشغيل LibVLC. أضف FFmpeg للقص الدقيق من الإعدادات ← المكوّنات.</span></p><div class="download-actions"><a class="primary" href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.21/VLC-Modern-v1.0.21-Setup-Full-Windows.exe"><span lang="en">Setup Full EXE</span><span lang="ar">مثبّت Full EXE</span></a><a class="secondary" href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.21/VLC-Modern-v1.0.21-Portable-Full-Windows.zip"><span lang="en">Portable Full ZIP</span><span lang="ar">محمول Full ZIP</span></a></div></article>
-<article><h3>Lite</h3><p><span lang="en">Play common local files offline. Add the full plugins and FFmpeg during setup or from Settings → Components.</span><span lang="ar">شغّل الملفات المحلية الشائعة بدون إنترنت. نزّل مجموعة الإضافات الكاملة وFFmpeg أثناء التثبيت أو من الإعدادات ← المكوّنات.</span></p><div class="download-actions"><a class="primary" href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.21/VLC-Modern-v1.0.21-Setup-Lite-Windows.exe"><span lang="en">Setup Lite EXE</span><span lang="ar">مثبّت Lite EXE</span></a><a class="secondary" href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.21/VLC-Modern-v1.0.21-Portable-Lite-Windows.zip"><span lang="en">Portable Lite ZIP</span><span lang="ar">محمول Lite ZIP</span></a></div></article>
-</div>
-<p><span lang="en">YouTube playback and saving use helpers you download once from Settings → Components. Tools → Save YouTube Video keeps a verified MP4 and shows progress, time remaining, Cancel and Retry after a connection interruption.</span><span lang="ar">تشغيل YouTube وحفظه يعتمدان على أدوات تنزّلها مرة واحدة من الإعدادات ← المكوّنات. ومن الأدوات ← حفظ فيديو YouTube تحفظ ملف MP4 موثّقًا، مع عرض التقدّم والوقت المتبقي وزرّي الإلغاء وإعادة المحاولة عند انقطاع الاتصال.</span></p>
-</section>
-</main>
-<footer class="wrap footer"><div class="footer-links"><a href="https://github.com/Diagoo1/VLC-Modern/issues/new"><span lang="en">Report a bug</span><span lang="ar">الإبلاغ عن مشكلة</span></a><a href="https://github.com/Diagoo1/VLC-Modern/releases/tag/v1.0.21"><span lang="en">Release notes</span><span lang="ar">ملاحظات الإصدار</span></a></div><div class="designer"><span lang="en">Designed with</span><span lang="ar">صُمّم بحب</span><span class="heart" aria-hidden="true">♥</span><span lang="en">by</span><a href="https://github.com/Diagoo1"><span lang="en">Tarek Sadek</span><span lang="ar">طارق صادق</span></a></div><p class="rights"><span lang="en">VLC Modern © 2026 Tarek Sadek, free software under GPL-3.0-or-later. Playback by LibVLC (LGPL-2.1-or-later), © VideoLAN. VLC is a trademark of VideoLAN; this project is independent.</span><span lang="ar">VLC Modern © 2026 طارق صادق، برنامج حر برخصة GPL-3.0-or-later. التشغيل بمحرك LibVLC (ترخيص LGPL-2.1-or-later)، © VideoLAN. ‏VLC علامة تجارية لـ VideoLAN، وهذا المشروع مستقل.</span></p></footer>
-<a class="to-top" href="#top" aria-label="Back to top / الرجوع للأعلى" hidden><span aria-hidden="true">↑</span></a>
-</body></html>
+<a class="gh" href="https://github.com/Diagoo1/VLC-Modern">GitHub</a></div></div><div id="progress" aria-hidden="true"></div></nav>
+<header class="hero" id="top" tabindex="-1"><div class="wrap"><div><h1><span>VLC Modern</span><small><span data-l="ar">مشغّل وسائط عصري لويندوز</span><span data-l="en">A modern media player for Windows</span></small></h1><p class="lead"><span data-l="ar">ملفاتك وبثّك في مشغّل واحد خفيف: فيديو وموسيقى وIPTV وترجمة، بمحرك LibVLC.</span><span data-l="en">Your files and streams in one light player: video, music, IPTV and subtitles, powered by LibVLC.</span></p><div class="cta"><a class="btn primary" href="#install"><span data-l="ar">تحميل لويندوز</span><span data-l="en">Download for Windows</span></a><a class="btn" href="https://github.com/Diagoo1/VLC-Modern"><span data-l="ar">المشروع على GitHub</span><span data-l="en">View on GitHub</span></a></div><div class="chips"><span class="chip"><span data-l="ar">الإصدار <b class="live-version">1.0.21</b></span><span data-l="en">Version <b class="live-version">1.0.21</b></span></span><span class="chip"><span data-l="ar">مفتوح المصدر</span><span data-l="en">Open source</span></span><span class="chip"><span data-l="ar">بدون إعلانات</span><span data-l="en">No ads</span></span><span class="chip"><span data-l="ar">عربي وإنجليزي</span><span data-l="en">Arabic & English</span></span><span class="chip downloads-chip"><b class="live-downloads"></b> <span data-l="ar">تحميل</span><span data-l="en">downloads</span></span></div></div><figure class="hero-shot"><img src="assets/player.png" data-ar="assets/player-ar-dark.png" data-en="assets/player.png" alt="VLC Modern"></figure></div></header>
+<section id="features"><div class="wrap"><header class="section-heading"><div class="kicker"><span data-l="ar">المميزات</span><span data-l="en">Features</span></div><h2><span data-l="ar">كل اللي تحتاجه في مشغّل واحد</span><span data-l="en">Everything in one player</span></h2></header><div class="grid feat-grid"><article class="card"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 4v16l13-8Z"/></svg></div><h3><span data-l="ar">كل ملفاتك</span><span data-l="en">Plays your files</span></h3><p><span data-l="ar">فيديو وصوت من جهازك، بقائمة تشغيل جانبية وتحكم في السرعة والتقديم إطارًا بإطار.</span><span data-l="en">Local video and music, a docked playlist, speed control and frame stepping.</span></p></article><article class="card"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h18v12H3ZM8 3l4 4 4-4"/></svg></div><h3><span data-l="ar">البث المباشر</span><span data-l="en">Live TV</span></h3><p><span data-l="ar">أضف مزوّد Xtream Codes أو Stalker، أو افتح ملف أو رابط M3U.</span><span data-l="en">Add your Xtream Codes or Stalker provider, or open an M3U file or URL.</span></p></article><article class="card"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM3 12h18M12 3c3 3 3 15 0 18-3-3-3-15 0-18"/></svg></div><h3><span data-l="ar">روابط الإنترنت</span><span data-l="en">Online links</span></h3><p><span data-l="ar">افتح روابط البث وYouTube وغيرها، واحفظ الفيديو.</span><span data-l="en">Open stream, YouTube and other links, and save the video.</span></p></article><article class="card"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v14H4ZM8 13h3M13 13h3M8 16h8"/></svg></div><h3><span data-l="ar">أدوات الترجمة</span><span data-l="en">Subtitle tools</span></h3><p><span data-l="ar">مزامنة وتعديل سطر وتحويل معدل الإطارات وحفظ.</span><span data-l="en">Sync, edit a line, convert frame rate and save.</span></p></article><article class="card"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4v6M5 14v6M12 4v2M12 10v10M19 4v10M19 18v2M3 12h4M10 8h4M17 16h4"/></svg></div><h3><span data-l="ar">الإكولايزر والصورة</span><span data-l="en">Audio and picture</span></h3><p><span data-l="ar">إكولايزر وفلاتر صوت وضبط الصورة وتحويل HDR إلى SDR.</span><span data-l="en">Equalizer, audio filters, picture controls and HDR to SDR.</span></p></article><article class="card"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18v14H3ZM3 15l5-5 4 4 3-3 6 6"/></svg></div><h3><span data-l="ar">معاينة قبل الانتقال</span><span data-l="en">Timeline preview</span></h3><p><span data-l="ar">أشِر على شريط التقدّم لترى اللقطة قبل ما تنتقل.</span><span data-l="en">Point at the timeline and see the frame before you jump.</span></p></article><article class="card"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18v14H3ZM12 12h7v5h-7Z"/></svg></div><h3><span data-l="ar">المشغّل المصغّر</span><span data-l="en">Mini player</span></h3><p><span data-l="ar">نافذة صغيرة دائمًا فوق، وتفتح مكان ما تركتها.</span><span data-l="en">A small always-on-top window that reopens where you left it.</span></p></article><article class="card"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 19h18M5 19v-4h4v4M10 19v-4h4v4M15 19v-4h4v4"/></svg></div><h3><span data-l="ar">شريط المهام</span><span data-l="en">Taskbar controls</span></h3><p><span data-l="ar">معاينة حية بأزرار التشغيل من غير ما تفتح النافذة.</span><span data-l="en">A live preview with playback buttons, without opening the window.</span></p></article><article class="card"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3 20 17M17 3 3 17M8 21h8"/></svg></div><h3><span data-l="ar">قص وتحويل</span><span data-l="en">Clip and convert</span></h3><p><span data-l="ar">حوّل الوسائط، وقصّ مقاطع MP4 بدقة باستخدام FFmpeg.</span><span data-l="en">Convert media and export precise MP4 clips with FFmpeg.</span></p></article><article class="card"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5Z"/></svg></div><h3><span data-l="ar">داكن وفاتح</span><span data-l="en">Dark and light</span></h3><p><span data-l="ar">وضع داكن أو فاتح أو حسب النظام.</span><span data-l="en">Dark, light, or follow the system.</span></p></article><article class="card"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h10M4 12h16M4 18h7M17 4v4M14 16v4"/></svg></div><h3><span data-l="ar">عربي وإنجليزي</span><span data-l="en">Arabic and English</span></h3><p><span data-l="ar">واجهة كاملة من اليمين لليسار بخط سدرة.</span><span data-l="en">A full right-to-left interface in the Sidra Pro font.</span></p></article><article class="card"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M5 21h14"/></svg></div><h3><span data-l="ar">تحديث من البرنامج</span><span data-l="en">In-app updates</span></h3><p><span data-l="ar">النسخة المحمولة تنزّل الملفات المتغيرة فقط وتتحقق منها.</span><span data-l="en">Portable copies fetch only changed files and verify them.</span></p></article></div></div></section>
+<section id="gallery"><div class="wrap"><header class="section-heading"><div class="kicker"><span data-l="ar">المعرض</span><span data-l="en">Gallery</span></div><h2><span data-l="ar">من داخل البرنامج</span><span data-l="en">Inside the app</span></h2></header><p class="sub"><span data-l="ar">اضغط على أي لقطة لتكبيرها.</span><span data-l="en">Click a picture to enlarge it.</span></p><div class="gal" id="gal"><figure><img loading="lazy" src="assets/player.png" data-ar="assets/player-ar-dark.png" data-en="assets/player.png" alt="The player"><figcaption><span data-l="ar">المشغّل</span><span data-l="en">The player</span><small><span data-l="ar">معاينة اللقطة فوق شريط التقدّم.</span><span data-l="en">Frame preview above the timeline.</span></small></figcaption></figure><figure><img loading="lazy" src="assets/iptv-en-live-dark.png" data-ar="assets/iptv-ar-live-dark.png" data-en="assets/iptv-en-live-dark.png" alt="Live TV"><figcaption><span data-l="ar">البث المباشر</span><span data-l="en">Live TV</span><small><span data-l="ar">القنوات بشعاراتها والمفضلة ودليل البرامج.</span><span data-l="en">Channels with logos, favorites and a TV Guide.</span></small></figcaption></figure><figure><img loading="lazy" src="assets/iptv-en-grid-dark.png" data-ar="assets/iptv-ar-grid-dark.png" data-en="assets/iptv-en-grid-dark.png" alt="Movies and series"><figcaption><span data-l="ar">الأفلام والمسلسلات</span><span data-l="en">Movies and series</span><small><span data-l="ar">مكتبة بالملصقات من مزوّدك.</span><span data-l="en">A poster library from your provider.</span></small></figcaption></figure><figure><img loading="lazy" src="assets/chapters-en-dark.png" data-ar="assets/chapters-ar-dark.png" data-en="assets/chapters-en-dark.png" alt="Chapter marks"><figcaption><span data-l="ar">علامات الفصول</span><span data-l="en">Chapter marks</span><small><span data-l="ar">للملفات المحلية وفيديوهات الإنترنت.</span><span data-l="en">For local files and online videos.</span></small></figcaption></figure><figure><img loading="lazy" src="assets/subtitle-tools-en-dark.png" data-ar="assets/subtitle-tools-ar-dark.png" data-en="assets/subtitle-tools-en-dark.png" alt="Subtitle tools"><figcaption><span data-l="ar">أدوات الترجمة</span><span data-l="en">Subtitle tools</span><small><span data-l="ar">كل أدوات الترجمة في قائمة واحدة.</span><span data-l="en">Every subtitle tool in one menu.</span></small></figcaption></figure><figure><img loading="lazy" src="assets/subtitle-edit-en-dark.png" data-ar="assets/subtitle-edit-ar-dark.png" data-en="assets/subtitle-edit-en-dark.png" alt="Edit a line"><figcaption><span data-l="ar">تعديل سطر</span><span data-l="en">Edit a line</span><small><span data-l="ar">صحّح السطر والتعديل يظهر فورًا.</span><span data-l="en">Fix a line and see it at once.</span></small></figcaption></figure><figure><img loading="lazy" src="assets/floating-en-dark.png" data-ar="assets/floating-ar-dark.png" data-en="assets/floating-en-dark.png" alt="Mini player"><figcaption><span data-l="ar">المشغّل المصغّر</span><span data-l="en">Mini player</span><small><span data-l="ar">فوق النوافذ بأزراره الخاصة.</span><span data-l="en">On top, with its own controls.</span></small></figcaption></figure><figure><img loading="lazy" src="assets/taskbar-en-dark.png" data-ar="assets/taskbar-ar-dark.png" data-en="assets/taskbar-en-dark.png" alt="Taskbar"><figcaption><span data-l="ar">شريط المهام</span><span data-l="en">Taskbar</span><small><span data-l="ar">تحكم من المعاينة مباشرة.</span><span data-l="en">Control playback from the preview.</span></small></figcaption></figure><figure><img loading="lazy" src="assets/audio-en-dark.png" data-ar="assets/audio-ar-dark.png" data-en="assets/audio-en-dark.png" alt="Music card"><figcaption><span data-l="ar">بطاقة الموسيقى</span><span data-l="en">Music card</span><small><span data-l="ar">الغلاف والعنوان والفنان.</span><span data-l="en">Cover, title and artist.</span></small></figcaption></figure><figure><img loading="lazy" src="assets/light-player.png" data-ar="assets/player-ar-light.png" data-en="assets/light-player.png" alt="Light theme"><figcaption><span data-l="ar">الوضع الفاتح</span><span data-l="en">Light theme</span><small><span data-l="ar">يشمل كل الأزرار والإطارات.</span><span data-l="en">Every button and frame.</span></small></figcaption></figure><figure><img loading="lazy" src="assets/iptv-en-live-light.png" data-ar="assets/iptv-ar-live-light.png" data-en="assets/iptv-en-live-light.png" alt="Live TV · light"><figcaption><span data-l="ar">البث المباشر · فاتح</span><span data-l="en">Live TV · light</span><small><span data-l="ar">نفس المكتبة بالوضع الفاتح.</span><span data-l="en">The same library in light mode.</span></small></figcaption></figure><figure><img loading="lazy" src="assets/iptv-en-grid-light.png" data-ar="assets/iptv-ar-grid-light.png" data-en="assets/iptv-en-grid-light.png" alt="Movies · light"><figcaption><span data-l="ar">الأفلام · فاتح</span><span data-l="en">Movies · light</span><small><span data-l="ar">الملصقات بالوضع الفاتح.</span><span data-l="en">Posters in light mode.</span></small></figcaption></figure><figure><img loading="lazy" src="assets/preferences.png" data-ar="assets/preferences-ar-dark.png" data-en="assets/preferences.png" alt="Settings"><figcaption><span data-l="ar">الإعدادات</span><span data-l="en">Settings</span><small><span data-l="ar">مقسّمة وواضحة.</span><span data-l="en">Clearly grouped.</span></small></figcaption></figure><figure><img loading="lazy" src="assets/updates-en-dark.png" data-ar="assets/updates-ar-dark.png" data-en="assets/updates-en-dark.png" alt="Updates"><figcaption><span data-l="ar">التحديثات</span><span data-l="en">Updates</span><small><span data-l="ar">من داخل البرنامج.</span><span data-l="en">From inside the app.</span></small></figcaption></figure><figure><img loading="lazy" src="assets/equalizer.png" data-ar="assets/equalizer.png" data-en="assets/equalizer.png" alt="Equalizer"><figcaption><span data-l="ar">الإكولايزر</span><span data-l="en">Equalizer</span><small><span data-l="ar">إعدادات جاهزة وتحكم بكل نطاق.</span><span data-l="en">Presets and per-band gain.</span></small></figcaption></figure><figure><img loading="lazy" src="assets/playlist.png" data-ar="assets/playlist.png" data-en="assets/playlist.png" alt="Playlist"><figcaption><span data-l="ar">قائمة التشغيل</span><span data-l="en">Playlist</span><small><span data-l="ar">مثبّتة بجانب الفيديو.</span><span data-l="en">Docked beside the video.</span></small></figcaption></figure><figure><img loading="lazy" src="assets/fullscreen.png" data-ar="assets/fullscreen.png" data-en="assets/fullscreen.png" alt="Fullscreen"><figcaption><span data-l="ar">ملء الشاشة</span><span data-l="en">Fullscreen</span><small><span data-l="ar">أدوات تحكم تطفو فوق الصورة.</span><span data-l="en">Controls float over the picture.</span></small></figcaption></figure><figure><img loading="lazy" src="assets/convert-stream.png" data-ar="assets/convert-stream.png" data-en="assets/convert-stream.png" alt="Conversion"><figcaption><span data-l="ar">التحويل</span><span data-l="en">Conversion</span><small><span data-l="ar">حوّل أو ابعت البث.</span><span data-l="en">Convert or stream media.</span></small></figcaption></figure></div><button type="button" id="gal-more" aria-haspopup="dialog" hidden><span data-l="ar">عرض المزيد</span><span data-l="en">Show more</span></button></div></section>
+<section id="install"><span id="download"></span><div class="wrap"><header class="section-heading"><div class="kicker"><span data-l="ar">التحميل</span><span data-l="en">Download</span></div><h2><span data-l="ar">اختر نسختك</span><span data-l="en">Choose your edition</span></h2></header><div class="setup-guide"><div role="tablist"><button type="button" role="tab" id="method-setup" aria-controls="panel-setup" aria-selected="true" tabindex="0"><span data-l="ar">المثبّت</span><span data-l="en">Setup</span></button><button type="button" role="tab" id="method-portable" aria-controls="panel-portable" aria-selected="false" tabindex="-1"><span data-l="ar">المحمولة</span><span data-l="en">Portable</span></button><button type="button" role="tab" id="method-parts" aria-controls="panel-parts" aria-selected="false" tabindex="-1"><span data-l="ar">المكوّنات</span><span data-l="en">Components</span></button></div><div role="tabpanel" id="panel-setup" aria-labelledby="method-setup" tabindex="0"><h3><span data-l="ar">التثبيت على الجهاز</span><span data-l="en">Install on this PC</span></h3><ol class="steps"><li><strong><span data-l="ar">حمّل المثبّت</span><span data-l="en">Get Setup</span></strong><p><span data-l="ar">اختر Full لكل الإضافات.</span><span data-l="en">Pick Full for every plugin.</span></p></li><li><strong><span data-l="ar">شغّل الملف</span><span data-l="en">Run it</span></strong><p><span data-l="ar">اتبع خطوات التثبيت.</span><span data-l="en">Follow the installer.</span></p></li><li><strong><span data-l="ar">افتح ملفك</span><span data-l="en">Open a file</span></strong><p><span data-l="ar">من قائمة وسائط أو بالسحب على النافذة.</span><span data-l="en">From the Media menu, or drop it on the window.</span></p></li></ol><div class="setup-links"><a class="btn primary" href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.21/VLC-Modern-v1.0.21-Setup-Full-Windows.exe"><span data-l="ar">مثبّت Full</span><span data-l="en">Setup Full</span></a><a class="btn" href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.21/VLC-Modern-v1.0.21-Setup-Lite-Windows.exe"><span data-l="ar">مثبّت Lite</span><span data-l="en">Setup Lite</span></a></div></div><div role="tabpanel" id="panel-portable" aria-labelledby="method-portable" tabindex="0" hidden><h3><span data-l="ar">من غير تثبيت</span><span data-l="en">No installation</span></h3><ol class="steps"><li><strong><span data-l="ar">حمّل ملف ZIP</span><span data-l="en">Get the ZIP</span></strong><p><span data-l="ar">Full أو Lite.</span><span data-l="en">Full or Lite.</span></p></li><li><strong><span data-l="ar">فك الضغط</span><span data-l="en">Extract it</span></strong><p><span data-l="ar">في أي فولدر أو فلاشة.</span><span data-l="en">Into any folder or USB drive.</span></p></li><li><strong><span data-l="ar">شغّل</span><span data-l="en">Run</span></strong><p><span data-l="ar">افتح VLCModern.exe، وإعداداتك تفضل جنبه.</span><span data-l="en">Open VLCModern.exe; settings stay beside it.</span></p></li></ol><div class="setup-links"><a class="btn primary" href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.21/VLC-Modern-v1.0.21-Portable-Full-Windows.zip"><span data-l="ar">محمولة Full</span><span data-l="en">Portable Full</span></a><a class="btn" href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.21/VLC-Modern-v1.0.21-Portable-Lite-Windows.zip"><span data-l="ar">محمولة Lite</span><span data-l="en">Portable Lite</span></a></div></div><div role="tabpanel" id="panel-parts" aria-labelledby="method-parts" tabindex="0" hidden><h3><span data-l="ar">إضافات اختيارية</span><span data-l="en">Optional components</span></h3><ol class="steps"><li><strong><span data-l="ar">افتح الإعدادات</span><span data-l="en">Open Settings</span></strong><p><span data-l="ar">ثم المكوّنات.</span><span data-l="en">Then Components.</span></p></li><li><strong><span data-l="ar">اختر ما تحتاجه</span><span data-l="en">Choose</span></strong><p><span data-l="ar">الإضافات الكاملة لـLite، وFFmpeg، وأدوات YouTube.</span><span data-l="en">Full plugins for Lite, FFmpeg and the YouTube helpers.</span></p></li><li><strong><span data-l="ar">نزّل مرة واحدة</span><span data-l="en">Download once</span></strong><p><span data-l="ar">وتفضل معاك.</span><span data-l="en">They stay with you.</span></p></li></ol></div></div><p class="note"><span data-l="ar">تأكد من سلامة الملف: قارن الناتج بملف SHA256SUMS في صفحة الإصدار.</span><span data-l="en">Check your download: compare the result with SHA256SUMS on the release page.</span></p><div class="cmd"><code id="hash-cmd">Get-FileHash .\VLC-Modern-v1.0.21-Setup-Full-Windows.exe -Algorithm SHA256</code><button class="copy" type="button" id="copy-hash"><span data-l="ar">نسخ</span><span data-l="en">Copy</span></button></div></div></section>
+<section id="faq"><div class="wrap"><header class="section-heading"><div class="kicker"><span data-l="ar">الأسئلة الشائعة</span><span data-l="en">FAQ</span></div><h2><span data-l="ar">قبل ما تحمّل</span><span data-l="en">Before you download</span></h2></header><details><summary><span data-l="ar">أي ويندوز مطلوب؟</span><span data-l="en">Which Windows do I need?</span></summary><div class="body"><span data-l="ar">البرنامج 32 بت ومبني ليستهدف ويندوز 7 SP1 فأحدث. الاختبارات تمت على الإصدارات الحديثة.</span><span data-l="en">It is a 32-bit app built to target Windows 7 SP1 and later. Testing was done on current Windows.</span></div></details><details><summary><span data-l="ar">إيه الفرق بين Full وLite؟</span><span data-l="en">Full or Lite?</span></summary><div class="body"><span data-l="ar">Full فيها كل إضافات LibVLC. Lite فيها مجموعة أولية وتقدر تكمّلها من الإعدادات.</span><span data-l="en">Full has every LibVLC plugin. Lite has a starter set you can complete from Settings.</span></div></details><details><summary><span data-l="ar">هل فيه قنوات جاهزة؟</span><span data-l="en">Does it include channels?</span></summary><div class="body"><span data-l="ar">لأ. البرنامج مشغّل فقط، وأنت تضيف مصدرك الخاص.</span><span data-l="en">No. It is a player only; you add your own source.</span></div></details><details><summary><span data-l="ar">هل هو نفس VLC؟</span><span data-l="en">Is this VLC?</span></summary><div class="body"><span data-l="ar">لأ. مشروع مستقل يستخدم محرك LibVLC، وغير تابع لـVideoLAN.</span><span data-l="en">No. It is an independent project using the LibVLC engine, not affiliated with VideoLAN.</span></div></details></div></section>
+<section id="credits"><div class="wrap"><header class="section-heading"><div class="kicker"><span data-l="ar">الحقوق</span><span data-l="en">Credits</span></div><h2><span data-l="ar">المصادر والتراخيص</span><span data-l="en">Sources and licences</span></h2></header><details><summary><span data-l="ar">المصادر المفتوحة</span><span data-l="en">Open-source credits</span></summary><div class="body"><ul class="credits"><li><a href="https://www.videolan.org/vlc/libvlc.html" target="_blank" rel="noopener">LibVLC · © VideoLAN (LGPL-2.1-or-later)</a></li><li><a href="https://github.com/4gray/iptvnator" target="_blank" rel="noopener">IPTVnator</a></li><li><a href="https://ffmpeg.org/" target="_blank" rel="noopener">FFmpeg</a></li><li><a href="https://github.com/yt-dlp/yt-dlp" target="_blank" rel="noopener">yt-dlp</a></li><li><a href="https://github.com/video-dev/hls.js" target="_blank" rel="noopener">hls.js</a></li><li><a href="https://sqlite.org/" target="_blank" rel="noopener">SQLite</a></li><li><a href="https://github.com/Diagoo1/VLC-Modern/blob/main/THIRD_PARTY_NOTICES.md" target="_blank" rel="noopener">THIRD_PARTY_NOTICES</a></li></ul></div></details><details><summary><span data-l="ar">الرخصة</span><span data-l="en">Licence</span></summary><div class="body"><p><span data-l="ar">VLC Modern برنامج حر برخصة GPL-3.0-or-later. ‏VLC علامة تجارية لـVideoLAN، وهذا المشروع مستقل.</span><span data-l="en">VLC Modern is free software under GPL-3.0-or-later. VLC is a trademark of VideoLAN; this project is independent.</span></p><a href="https://github.com/Diagoo1/VLC-Modern/blob/main/LICENSE">LICENSE</a></div></details></div></section>
+<footer><div class="wrap"><div class="ft-card"><div class="ft-brand"><img src="assets/icon.png" alt=""><div><strong>VLC Modern</strong><p><span data-l="ar">مشغّل وسائط عصري لويندوز.</span><span data-l="en">A modern media player for Windows.</span></p></div></div><div class="ft-actions"><a class="btn primary" href="#install"><span data-l="ar">تحميل البرنامج</span><span data-l="en">Download</span></a><a class="btn" href="https://github.com/Diagoo1/VLC-Modern"><span data-l="ar">المشروع على GitHub</span><span data-l="en">View on GitHub</span></a></div><div class="ft-links"><a href="#features"><span data-l="ar">المميزات</span><span data-l="en">Features</span></a><a href="#gallery"><span data-l="ar">المعرض</span><span data-l="en">Gallery</span></a><a href="#install"><span data-l="ar">التحميل</span><span data-l="en">Download</span></a><a href="#faq"><span data-l="ar">أسئلة</span><span data-l="en">FAQ</span></a><a href="#credits"><span data-l="ar">الشكر</span><span data-l="en">Credits</span></a><a href="https://github.com/Diagoo1/VLC-Modern/releases"><span data-l="ar">كل الإصدارات</span><span data-l="en">All releases</span></a><a href="https://github.com/Diagoo1/VLC-Modern/issues/new"><span data-l="ar">الإبلاغ عن مشكلة</span><span data-l="en">Report a bug</span></a></div><div class="ft-sign"><p><span data-l="ar">صُنع بكل</span><span data-l="en">Made with</span><svg class="ft-heart" viewBox="0 0 24 24" aria-hidden="true"><path d="M12,21.35l-1.45,-1.32C5.4,15.36 2,12.28 2,8.5 2,5.42 4.42,3 7.5,3c1.74,0 3.41,0.81 4.5,2.09C13.09,3.81 14.76,3 16.5,3 19.58,3 22,5.42 22,8.5c0,3.78 -3.4,6.86 -8.55,11.54L12,21.35z"/></svg><span data-l="ar">حب بواسطة</span><span data-l="en">love by</span></p><a href="https://github.com/Diagoo1"><span data-l="ar">طارق صادق</span><span data-l="en">Tarek Sadek</span></a><a class="ft-wa" href="https://wa.me/966533721123" target="_blank" rel="noopener" aria-label="WhatsApp"><svg viewBox="0 0 16 16" aria-hidden="true"><!-- Bootstrap Icons (MIT) --><path d="M13.601 2.326A7.85 7.85 0 0 0 7.994 0C3.627 0 .068 3.558.064 7.926c0 1.399.366 2.76 1.057 3.965L0 16l4.204-1.102a7.9 7.9 0 0 0 3.79.965h.004c4.368 0 7.926-3.558 7.93-7.93A7.9 7.9 0 0 0 13.6 2.326zM7.994 14.521a6.6 6.6 0 0 1-3.356-.92l-.24-.144-2.494.654.666-2.433-.156-.251a6.56 6.56 0 0 1-1.007-3.505c0-3.626 2.957-6.584 6.591-6.584a6.56 6.56 0 0 1 4.66 1.931 6.56 6.56 0 0 1 1.928 4.66c-.004 3.639-2.961 6.592-6.592 6.592m3.615-4.934c-.197-.099-1.17-.578-1.353-.646-.182-.065-.315-.099-.445.099-.133.197-.513.646-.627.775-.114.133-.232.148-.43.05-.197-.1-.836-.308-1.592-.985-.59-.525-.985-1.175-1.103-1.372-.114-.198-.011-.304.088-.403.087-.088.197-.232.296-.346.1-.114.133-.198.198-.33.065-.134.034-.248-.015-.347-.05-.099-.445-1.076-.612-1.47-.16-.389-.323-.335-.445-.34-.114-.007-.247-.007-.38-.007a.73.73 0 0 0-.529.247c-.182.198-.691.677-.691 1.654s.71 1.916.81 2.049c.098.133 1.394 2.132 3.383 2.992.47.205.84.326 1.129.418.475.152.904.129 1.246.08.38-.058 1.171-.48 1.338-.943.164-.464.164-.86.114-.943-.049-.084-.182-.133-.38-.232"/></svg><span data-l="ar">راسلني على واتساب</span><span data-l="en">Message me on WhatsApp</span></a></div><div class="ft-copy" dir="ltr">© 2026 VLC Modern · Tarek Sadek</div></div></div></footer>
+<a id="to-top" href="#top" hidden aria-label="الرجوع لأعلى"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg></a>
+<dialog id="more" aria-labelledby="more-title"><header><h3 id="more-title"><span data-l="ar">كل الصور</span><span data-l="en">All pictures</span></h3><button type="button" id="more-close" aria-label="Close">&times;</button></header><div class="gal" id="gal-all"></div></dialog>
+<dialog id="lb" aria-labelledby="shot-title">
+ <header class="viewer-bar"><div><strong id="shot-title"></strong><small id="shot-count" dir="ltr"></small></div><button type="button" id="shot-close"><span data-l="ar">إغلاق</span><span data-l="en">Close</span></button></header>
+ <img class="viewer-image" alt="">
+ <div class="viewer-bar"><button type="button" id="shot-prev"><svg class="viewer-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg><span data-l="ar">السابق</span><span data-l="en">Previous</span></button><button type="button" id="shot-next"><span data-l="ar">التالي</span><span data-l="en">Next</span><svg class="viewer-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></button></div>
+ <div class="viewer-thumbs" id="shot-thumbs"></div>
+</dialog>
+
+<dialog id="zoom" tabindex="-1" autofocus aria-label="صورة مكبّرة"><img alt=""><button type="button" aria-label="إغلاق"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></dialog>
+<script>
+const h=document.documentElement,L=new URLSearchParams(location.search).get('lang')||localStorage.getItem('lang')||(navigator.language.startsWith('ar')?'ar':'en');
+function shotsL(l){for(const i of document.querySelectorAll('img[data-ar]'))i.src=i.dataset[l]}
+function setL(l){h.lang=l;h.dir=l=='ar'?'rtl':'ltr';document.querySelector('.language-current').textContent=l==='ar'?'العربية':'English';document.getElementById('language-trigger').setAttribute('aria-label',l==='ar'?'اختيار اللغة':'Choose language');document.querySelectorAll('[data-language]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.language===l)));document.getElementById('to-top').setAttribute('aria-label',l==='ar'?'الرجوع لأعلى':'Back to top');localStorage.setItem('lang',l);shotsL(l)}
+setL(L);
+const language=document.getElementById('language'), languageTrigger=document.getElementById('language-trigger');
+document.querySelectorAll('[data-language]').forEach(button=>button.addEventListener('click',()=>{
+  setL(button.dataset.language);
+  language.open=false;
+  languageTrigger.focus();
+}));
+document.addEventListener('click',event=>{if(language.open&&!language.contains(event.target)) language.open=false;});
+language.addEventListener('keydown',event=>{if(event.key==='Escape'&&language.open){language.open=false;languageTrigger.focus();}});
+const viewer=document.getElementById('lb');
+const shots=[...document.querySelectorAll('#gal figure')];
+const thumbs=document.getElementById('shot-thumbs');
+const preview=viewer.querySelector('.viewer-image');
+let currentShot=0;
+function selectShot(index){
+  currentShot=(index+shots.length)%shots.length;
+  const figure=shots[currentShot];
+  const caption=figure.querySelector('figcaption [data-l="'+h.lang+'"]').textContent;
+  preview.src=figure.querySelector('img').src;
+  preview.alt=caption;
+  document.getElementById('shot-title').textContent=caption;
+  document.getElementById('shot-count').textContent=(currentShot+1)+' / '+shots.length;
+  [...thumbs.children].forEach((button,i)=>button.setAttribute('aria-current',String(i===currentShot)));
+  if(viewer.open)thumbs.children[currentShot].scrollIntoView({block:'nearest',inline:'nearest'});
+}
+shots.forEach((figure,index)=>{
+  const img=figure.querySelector('img');
+  const button=document.createElement('button');
+  button.type='button';
+  button.className='shot-open';
+  img.before(button);
+  button.append(img);
+  button.insertAdjacentHTML("beforeend",'<span class="expand-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6M20 4l-6 6M10 20H4v-6M4 20l6-6"/></svg></span>');
+  button.setAttribute('aria-haspopup','dialog');
+  const caption=figure.querySelector('figcaption');
+  caption.id='shot-caption-'+index;
+  button.setAttribute('aria-labelledby',caption.id);
+  button.onclick=()=>{selectShot(index);viewer.showModal();thumbs.children[index].scrollIntoView({block:'nearest',inline:'nearest'});};
+  const thumb=document.createElement('button');
+  thumb.type='button';
+  thumb.setAttribute('aria-labelledby',caption.id);
+  const thumbnail=img.cloneNode();
+  thumbnail.alt='';
+  thumb.append(thumbnail);
+  thumb.onclick=()=>selectShot(index);
+  thumbs.append(thumb);
+});
+const more=document.getElementById('more'),moreButton=document.getElementById('gal-more'),all=document.getElementById('gal-all');
+shots.forEach((figure,index)=>{
+  const copy=figure.cloneNode(true);
+  copy.removeAttribute('class');copy.removeAttribute('style');
+  const caption=copy.querySelector('figcaption');
+  caption.id='more-caption-'+index;
+  const open=copy.querySelector('.shot-open');
+  open.setAttribute('aria-labelledby',caption.id);
+  open.onclick=()=>{selectShot(index);viewer.showModal();thumbs.children[index].scrollIntoView({block:'nearest',inline:'nearest'});};
+  all.append(copy);
+});
+const rows=()=>{const limit=matchMedia('(max-width:560px)').matches?4:matchMedia('(max-width:980px)').matches?8:12;moreButton.hidden=shots.length<=limit;};
+rows();addEventListener('resize',rows);
+moreButton.onclick=()=>{more.showModal();all.scrollTop=0;};
+document.getElementById('more-close').onclick=()=>more.close();
+more.addEventListener('click',event=>{if(event.target===more)more.close();});
+document.getElementById('shot-close').onclick=()=>viewer.close();
+document.getElementById('shot-prev').onclick=()=>selectShot(currentShot-1);
+document.getElementById('shot-next').onclick=()=>selectShot(currentShot+1);
+viewer.addEventListener('click',event=>{if(event.target===viewer){const rect=viewer.getBoundingClientRect();if(event.clientX<rect.left||event.clientX>rect.right||event.clientY<rect.top||event.clientY>rect.bottom)viewer.close();}});
+viewer.addEventListener('keydown',event=>{
+  if(event.key==='Backspace'||event.key==='BrowserBack'){event.preventDefault();viewer.close();return;}
+  if(event.key!=='ArrowLeft'&&event.key!=='ArrowRight')return;
+  event.preventDefault();
+  selectShot(currentShot+((event.key==='ArrowRight')===(h.dir==='ltr')?1:-1));
+});
+for(const details of document.querySelectorAll('#faq details, #credits details')){
+  const summary=details.querySelector('summary');
+  let motion;
+  summary.addEventListener('click',event=>{
+    if(matchMedia('(prefers-reduced-motion: reduce)').matches || !details.animate)return;
+    event.preventDefault();
+    const from=details.getBoundingClientRect().height;
+    const open=!details.open || details.classList.contains('closing');
+    motion?.cancel();
+    details.classList.toggle('closing',!open);
+    details.open=open;
+    const to=details.getBoundingClientRect().height;
+    details.open=true;
+    details.style.overflow='hidden';
+    motion=details.animate([{height:from+'px'},{height:to+'px'}],{duration:230,easing:'ease-in-out'});
+    motion.onfinish=()=>{
+      details.open=open;
+      details.classList.remove('closing');
+      details.style.overflow='';
+      motion=null;
+    };
+  });
+}
+const methodTabs=[...document.querySelectorAll('.setup-guide [role=tab]')];
+function showMethod(tab){
+  for(const item of methodTabs){
+    const active=item===tab;
+    item.setAttribute('aria-selected',String(active));
+    item.tabIndex=active?0:-1;
+    document.getElementById(item.getAttribute('aria-controls')).hidden=!active;
+  }
+}
+for(const tab of methodTabs){
+  tab.addEventListener('click',()=>showMethod(tab));
+  tab.addEventListener('keydown',event=>{
+    if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
+    event.preventDefault();
+    const step=(event.key==='ArrowRight')===(h.dir==='ltr')?1:-1;
+    const next=event.key==='Home'?0:event.key==='End'?methodTabs.length-1:
+      (methodTabs.indexOf(tab)+step+methodTabs.length)%methodTabs.length;
+    showMethod(methodTabs[next]);methodTabs[next].focus();
+  });
+}
+const hashCopy=document.getElementById('copy-hash');
+hashCopy.addEventListener('click',async()=>{const el=document.getElementById('hash-cmd');
+  try{await navigator.clipboard.writeText(el.textContent)}catch{const r=document.createRange();r.selectNodeContents(el);getSelection().removeAllRanges();getSelection().addRange(r)}});
+const topLink=document.getElementById('to-top'), progress=document.getElementById('progress');
+let scrollFrame=0;
+function updateScroll(){
+  scrollFrame=0;
+  const max=h.scrollHeight-h.clientHeight;
+  progress.style.transform='scaleX('+ (max>0?Math.max(0,Math.min(1,scrollY/max)):0) +')';
+  topLink.hidden=scrollY<Math.min(innerHeight*.65,420);
+}
+function scheduleScroll(){if(!scrollFrame)scrollFrame=requestAnimationFrame(updateScroll)}
+window.addEventListener('scroll',scheduleScroll,{passive:true});
+window.addEventListener('resize',scheduleScroll);
+window.addEventListener('load',scheduleScroll);
+updateScroll();
+// moving around the page glides there and leaves the address as it was
+function glide(target){target.scrollIntoView({behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth',block:'start'})}
+document.addEventListener('click',event=>{
+  const link=event.target.closest('a[href^="#"]');
+  const target=link&&document.getElementById(link.getAttribute('href').slice(1));
+  if(!target)return;
+  event.preventDefault();
+  glide(target);
+});
+if(location.hash){
+  const target=document.getElementById(location.hash.slice(1));
+  history.replaceState(null,'',location.pathname+location.search);
+  if(target)addEventListener('load',()=>glide(target));
+}
+
+const zoom=document.getElementById('zoom');zoom.onclick=()=>zoom.close();
+
+fetch('https://api.github.com/repos/Diagoo1/VLC-Modern/releases?per_page=100').then(r=>r.ok?r.json():Promise.reject()).then(list=>{
+  const ours=list.filter(r=>!r.draft&&/^v[0-9.]+$/.test(r.tag_name));
+  const last=ours.find(r=>!r.prerelease);if(!last)return;
+  const names=new Set(last.assets.map(a=>a.name));
+  const kinds=['Setup-Full-Windows.exe','Portable-Full-Windows.zip','Setup-Lite-Windows.exe','Portable-Lite-Windows.zip'];
+  if(!kinds.every(k=>names.has('VLC-Modern-'+last.tag_name+'-'+k)))return;
+  for(const a of document.querySelectorAll('a[href*="/releases/download/"]'))
+    a.href=a.href.replace(/download\/v[0-9.]+\/VLC-Modern-v[0-9.]+-/,'download/'+last.tag_name+'/VLC-Modern-'+last.tag_name+'-');
+  for(const e of document.querySelectorAll('.live-version'))e.textContent=last.tag_name.slice(1);
+  const cmd=document.getElementById('hash-cmd');cmd.textContent=cmd.textContent.replace(/-v[0-9.]+-/,'-'+last.tag_name+'-');
+  const total=ours.reduce((n,r)=>n+r.assets.filter(a=>a.name.startsWith('VLC-Modern-v')&&/[.](exe|zip)$/.test(a.name)).reduce((m,a)=>m+a.download_count,0),0);
+  if(total){for(const e of document.querySelectorAll('.live-downloads'))e.textContent=total.toLocaleString('en');
+    for(const e of document.querySelectorAll('.downloads-chip'))e.classList.add('ready');}
+}).catch(()=>{});
+</script>
+</body>
+</html>
