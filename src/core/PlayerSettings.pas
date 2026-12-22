@@ -74,9 +74,9 @@ begin
     Result.SingleClick := EnsureRange(Ini.ReadInteger('General', 'SingleClick', 0), 0, 2);
     Result.DoubleClick := EnsureRange(Ini.ReadInteger('General', 'DblClick', 0), 0, 2);
     Result.SaveHistory := Ini.ReadBool('Playback', 'SaveHistory', True);
-    Result.AutoPlayNext := Ini.ReadBool('Playback', 'AutoPlayNext', False);
+    Result.AutoPlayNext := Ini.ReadBool('Playback', 'AutoPlayNext', True);
     Result.ResumeMode := EnsureRange(Ini.ReadInteger('Playback', 'Resume', 0), 0, 2);
-    Result.AfterPlayback := EnsureRange(Ini.ReadInteger('Playback', 'AfterPlayback', 0), 0, 4);
+    Result.AfterPlayback := EnsureRange(Ini.ReadInteger('Playback', 'AfterPlayback', 0), 0, 6);
     Result.JumpShort := ShortSteps[EnsureRange(Ini.ReadInteger('Playback', 'JumpShort', 1), 0, 2)];
     Result.JumpMedium := MediumSteps[EnsureRange(Ini.ReadInteger('Playback', 'JumpMedium', 1), 0, 2)];
     Result.JumpLong := LongSteps[EnsureRange(Ini.ReadInteger('Playback', 'JumpLong', 1), 0, 2)];
@@ -185,6 +185,9 @@ begin
     Values.Add('audio-replay-gain-default=' + IntToStr(EnsureRange(ReplayDefault, -12, 12)));
     if ReplayPeakProtection then Values.Add('audio-replay-gain-peak-protection')
     else Values.Add('no-audio-replay-gain-peak-protection');
+    // The output opens in the chosen channel mode: switching it after audio
+    // starts restarts the output (about 1.4 s of silence, then a resync).
+    if ChannelMode <> 0 then Values.Add('stereo-mode=' + IntToStr(EnsureRange(ChannelMode, 1, 5)));
     if PreservePitch then AddFilter('scaletempo');
     if Normalize or NightMode then AddFilter('normvol');
     if Compressor or NightMode then

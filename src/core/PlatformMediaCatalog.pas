@@ -13,6 +13,7 @@ type
   TPlatformStream = record
     FormatID, URL, Protocol, Extension, VideoCodec, AudioCodec: string;
     UserAgent, Referrer, DynamicRange: string;
+    Cookie: string; // TikTok only: Cookie header for the media CDN (never logged)
     Width, Height, FPS, BitrateKbps: Integer;
     HasVideo, HasAudio, HasDRM: Boolean;
   end;
@@ -90,6 +91,7 @@ function TryLighterPlatformPolicy(const Formats: TArray<TPlatformStream>;
 function ParsePlatformPlaylist(const Output, OriginalURL: string; StartIndex, PageSize: Integer;
   out Page: TPlatformPlaylistPage; out ErrorText: string): Boolean;
 function PlatformURLExpiry(const URL: string): Int64;
+function PlatformTikTokMediaHost(const URL: string): Boolean;
 function PlatformHLSHighFPS(const Stream: TPlatformStream): Boolean;
 
 implementation
@@ -317,6 +319,35 @@ begin
     ((Referrer = '') or ValidPlatformHTTPURL(Referrer));
 end;
 
+function PlatformTikTokMediaHost(const URL: string): Boolean;
+begin
+  Result := False;
+  try
+    var U := TURI.Create(URL); var H := LowerCase(U.Host);
+    if not SameText(U.Scheme, 'https') then Exit;
+    for var D in ['tiktok.com', 'tiktokcdn.com', 'tiktokcdn-us.com', 'tiktokv.com'] do
+      if (H = D) or H.EndsWith('.' + D) then Exit(True);
+  except Result := False; end;
+end;
+
+function CookieHeader(const SetCookies: string): string;
+// yt-dlp reports cookies in Set-Cookie form ("a=1; Domain=..; Path=/; b="2"").
+// Keep name=value pairs only, values unquoted (the CDN refuses quoted values).
+begin
+  Result := '';
+  if (SetCookies = '') or (Length(SetCookies) > 8192) or SetCookies.Contains(#13) or SetCookies.Contains(#10) then Exit;
+  for var Part in SetCookies.Split([';']) do
+  begin
+    var P := Trim(Part); var Eq := Pos('=', P);
+    if Eq < 2 then Continue;
+    var Name := Trim(Copy(P, 1, Eq - 1)); var Value := Trim(Copy(P, Eq + 1, MaxInt));
+    if MatchText(Name, ['Domain', 'Path', 'Expires', 'Max-Age', 'SameSite', 'Secure', 'HttpOnly']) then Continue;
+    if (Length(Value) >= 2) and Value.StartsWith('"') and Value.EndsWith('"') then Value := Copy(Value, 2, Length(Value) - 2);
+    if Result <> '' then Result := Result + '; ';
+    Result := Result + Name + '=' + Value;
+  end;
+end;
+
 function ReadStream(Data: TJSONObject; const Agent, Referrer: string;
   out Stream: TPlatformStream): Boolean;
 begin
@@ -328,7 +359,10 @@ begin
   Stream.VideoCodec := LowerCase(TextValue(Data, 'vcodec'));
   Stream.AudioCodec := LowerCase(TextValue(Data, 'acodec'));
   Stream.DynamicRange := UpperCase(TextValue(Data, 'dynamic_range'));
-  Stream.HasDRM := TrueValue(Data, 'has_drm');
+  // Vimeo serves FairPlay (SAMPLE-AES, cbcs) HLS under /playlist/drm/ without
+  // yt-dlp setting has_drm; LibVLC cannot decode it (black picture, no clock).
+  Stream.HasDRM := TrueValue(Data, 'has_drm') or ContainsText(Stream.URL, '/playlist/drm/');
+  if PlatformTikTokMediaHost(Stream.URL) then Stream.Cookie := CookieHeader(TextValue(Data, 'cookies'));
   Stream.Width := Trunc(NumberValue(Data, 'width', 16384));
   Stream.Height := Trunc(NumberValue(Data, 'height', 16384));
   Stream.FPS := Ceil(NumberValue(Data, 'fps', 240));
@@ -336,6 +370,10 @@ begin
   Stream.HasVideo := (Stream.VideoCodec <> '') and (Stream.VideoCodec <> 'none') and
     (Stream.VideoCodec <> 'images');
   Stream.HasAudio := (Stream.AudioCodec <> '') and (Stream.AudioCodec <> 'none');
+  // yt-dlp marks audio-only renditions with vcodec "none"; some providers (Vimeo
+  // HLS, YouTube HLS 233/234) publish no audio codec name for them.
+  if not Stream.HasAudio and (Stream.VideoCodec = 'none') and (Stream.AudioCodec = '') then
+    Stream.HasAudio := True;
   if not IdentityText(Stream.FormatID) or not ValidPlatformHTTPURL(Stream.URL) or Stream.HasDRM or
     not (Stream.HasVideo or Stream.HasAudio) or (Length(Stream.VideoCodec) > 128) or
     (Length(Stream.AudioCodec) > 128) or (Length(Stream.Extension) > 16) then Exit;
@@ -441,7 +479,9 @@ var Rows: TStringList; Info, Formats, Chapters, Subs, Value: TJSONValue;
   ChapterList: TList<TPlatformChapter>; Captions: TList<TPlatformCaption>;
   FormatIDs: TDictionary<string, Boolean>; SeenInfo, SeenFormats, SeenChapters, SeenSubs: Boolean;
   PreviewText: string; SeenPreview, InvalidPreview: Boolean; CoreCharacters: Integer;
+  DRMCount: Integer;
 begin
+  DRMCount := 0;
   Result := False; Catalog := Default(TPlatformMediaCatalog);
   ErrorText := 'The platform returned invalid or unsupported media metadata.';
   // Optional storyboard output has its own budget and may be invalid/truncated.
@@ -490,12 +530,18 @@ begin
       if Item is TJSONObject then
       begin
         var Stream: TPlatformStream;
+        if (TJSONObject(Item).GetValue('has_drm') is TJSONTrue) or
+          ContainsText(TextValue(TJSONObject(Item), 'url'), '/playlist/drm/') then Inc(DRMCount);
         if ReadStream(TJSONObject(Item), Agent, Referrer, Stream) and
           not FormatIDs.ContainsKey(Stream.FormatID) then
         begin Streams.Add(Stream); FormatIDs.Add(Stream.FormatID, True); end;
       end;
     if Streams.Count = 0 then
-    begin ErrorText := 'No supported clear HTTP or HLS rendition is available.'; Exit; end;
+    begin
+      if DRMCount > 0 then ErrorText := 'This video is DRM-protected and can only be played on its website.'
+      else ErrorText := 'No supported clear HTTP or HLS rendition is available.';
+      Exit;
+    end;
     if Chapters is TJSONArray then
     begin
       if TJSONArray(Chapters).Count > MaxChapters then Exit;
@@ -584,6 +630,11 @@ begin
   // high-frame-rate HLS renditions; a direct/DASH rendition of the same
   // height and frame rate wins. HLS stays the fallback when it is the only one.
   if PlatformHLSHighFPS(Stream) then Dec(Result, 500000);
+  // Owner report 2026-12-09: 1080p/25 fps HLS also intermittently showed no
+  // picture (audio card instead of video) or a late first frame. A direct/DASH
+  // rendition of the same height now always wins; HLS stays the fallback
+  // (live streams, or when it is the only rendition).
+  if Stream.HasVideo and StartsText('m3u8', Stream.Protocol) then Dec(Result, 400000);
 end;
 
 function SelectPlatformStreams(const Catalog: TPlatformMediaCatalog;

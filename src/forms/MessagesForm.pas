@@ -33,7 +33,7 @@ procedure GlobalLog(const AMsg: string);
 
 implementation
 
-uses PlayerDialogs;
+uses PlayerDialogs, PlayerLanguage;
 
 {$R *.dfm}
 
@@ -59,6 +59,7 @@ end;
 procedure TFrmMessages.AfterConstruction;
 begin
   inherited;
+  LocalizeDialogs(Self);
   // Same rounded card as the other text windows (no flat edge-to-edge box).
   var Card := TModernCardPanel.Create(Self);
   Card.Parent := Self;

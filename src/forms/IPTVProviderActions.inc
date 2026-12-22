@@ -140,7 +140,7 @@ begin
   var Dialog := TOpenDialog.Create(Self); var FileName:string;
   try
     Dialog.Title := IPTVText('Add XMLTV programme guide','إضافة دليل برامج XMLTV');
-    Dialog.Filter := 'XMLTV / gzip / XZ|*.xml;*.xmltv;*.gz;*.xz|All files|*.*';
+    Dialog.Filter := LocalizeFilter('XMLTV / gzip / XZ|*.xml;*.xmltv;*.gz;*.xz|All files|*.*');
     Dialog.Options := [ofFileMustExist,ofPathMustExist,ofEnableSizing];
     if not Dialog.Execute then Exit; FileName := Dialog.FileName;
   finally Dialog.Free; end;

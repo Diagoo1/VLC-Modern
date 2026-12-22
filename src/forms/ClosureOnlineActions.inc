@@ -52,7 +52,7 @@ begin
   var Dialog:=TSaveDialog.Create(nil);
   try
     Dialog.Title:='Save selected platform video and audio';Dialog.DefaultExt:='mkv';
-    Dialog.Filter:='Matroska (*.mkv)|*.mkv|MP4 (*.mp4)|*.mp4';
+    Dialog.Filter:=LocalizeFilter('Matroska (*.mkv)|*.mkv|MP4 (*.mp4)|*.mp4');
     Dialog.Options:=[ofPathMustExist,ofEnableSizing,ofNoChangeDir];
     var Name:='Video - '+Copy(Media.Title,1,100);
     for var I:=1 to Length(Name) do if CharInSet(Name[I],['<','>',':','"','/','\','|','?','*',#0..#31]) then Name[I]:='_';
@@ -79,6 +79,14 @@ begin
     'YouTube: approved resolver and JavaScript versions','LibVLC 3: complete matching DLLs and plugins'],
     'Optional components (kept outside the base EXE)');
   if not Alive() or (Kind<0) then Exit;
+  // Lite: the full plugin pack for the bundled LibVLC is downloaded from GitHub (verified).
+  if (Kind=2) and not FullPlaybackPluginsInstalled then
+  begin
+    var Pick:=PlayerChooseSubtitle([Translate('Download full plugin pack (65 MB)'),
+      Translate('Version management...')],'LibVLC 3');
+    if not Alive() or (Pick<0) then Exit;
+    if Pick=0 then begin DownloadFullPluginsInBackground;Exit;end;
+  end;
   var Choice:=PlayerChooseSubtitle(['Import an offline package...','Select an approved installed version...',
     'Roll back to the previous approved version','Use bundled / pinned default (YouTube or LibVLC only)'],
     'Version management');
@@ -222,4 +230,34 @@ begin
     end);
   if FClosureRuntimeTask=nil then begin FClosureRuntimeBusy:=False;ShowOSD('The component operation could not be queued.');end
   else ShowOSD('Verifying the optional runtime in the background.');
+end;
+
+procedure TFrmMain.DownloadFullPluginsInBackground;
+begin
+  if FClosureRuntimeBusy then begin ShowOSD('An optional component operation is still running.');Exit;end;
+  FClosureRuntimeBusy:=True;
+  var Alive: TFunc<Boolean> := FPremiumAlive;
+  ShowOSD('Downloading the full plugin pack...');
+  TThread.CreateAnonymousThread(procedure
+    begin
+      var ResultText:='';var ErrorText:='';var LastShown:=-10;
+      try
+        ResultText:=DownloadFullPlaybackPlugins(procedure(Msg:string;Percent:Integer)
+          begin
+            if (Percent<LastShown+10) and (Percent<100) then Exit;
+            LastShown:=Percent;
+            TThread.Queue(nil,procedure
+              begin if Alive() and not FClosing then ShowOSD(Format('%s %d%%',[Translate(Msg),Percent]));end);
+          end);
+      except on E:Exception do ErrorText:=E.Message;end;
+      TThread.Queue(nil,procedure
+        begin
+          if not Alive() then Exit;
+          FClosureRuntimeBusy:=False;
+          if FClosing then Exit;
+          if ErrorText<>'' then begin ShowOSD(ErrorText);Exit;end;
+          if SameText(ResultText,Translate('Up to date')) then ShowOSD(ResultText)
+          else PlayerMessage(Translate('The full plugin pack is ready. Restart VLC Modern to use it.'));
+        end);
+    end).Start;
 end;

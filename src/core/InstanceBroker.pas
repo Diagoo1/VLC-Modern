@@ -5,6 +5,7 @@ interface
 uses Winapi.Windows;
 
 const PLAYER_OPEN_REQUEST = $564C4301;
+      PLAYER_ADD_REQUEST = $564C4302; // /add: queue without interrupting playback
 
 function ForwardToRunningPlayer: Boolean;
 procedure PublishPlayerWindow(Window: HWND);
@@ -64,6 +65,8 @@ begin
       else if ParamStr(I).Contains('://') then Arguments.Add(ParamStr(I));
     Text := Arguments.Text;
     Data.dwData := PLAYER_OPEN_REQUEST;
+    for var I := 1 to ParamCount do
+      if SameText(ParamStr(I), '/add') then Data.dwData := PLAYER_ADD_REQUEST;
     Data.cbData := (Length(Text) + 1) * SizeOf(Char);
     Data.lpData := PChar(Text);
     GetWindowThreadProcessId(Window, @PID);

@@ -243,6 +243,14 @@ begin
     Exit;
   end;
   {$ENDIF}
+  // Opt-in diagnostics (VLCM_PLATFORM_TRACE=<file>): rendition choice only, never URLs.
+  var TraceFile:=GetEnvironmentVariable('VLCM_PLATFORM_TRACE');
+  if TraceFile<>'' then
+    try
+      TFile.AppendAllText(TraceFile,Format('%s play format=%s proto=%s ext=%s h=%d fps=%d audio_proto=%s audio_ext=%s live=%s'+sLineBreak,
+        [FormatDateTime('hh:nn:ss.zzz',Now),Media.FormatID,Media.Protocol,Media.Extension,Media.Height,Media.FPS,
+         Media.AudioProtocol,Media.AudioExtension,BoolToStr(Media.IsLive,True)]),TEncoding.UTF8);
+    except end;
   var Options:=TStringList.Create;
   try
     if Media.UserAgent<>'' then Options.Add(':http-user-agent='+Media.UserAgent);
@@ -353,15 +361,27 @@ begin
   Result:=True;
 end;
 
-procedure TFrmMain.BrowsePlatformPlaylist(NextPage:Boolean);
+function IsPlatformPlaylistURL(const URL:string):Boolean;
+// A pure playlist page (youtube.com/playlist?list=...). A watch link that only
+// carries list= is a single video and keeps playing as one.
+begin
+  Result:=False;
+  try
+    var U:=TURI.Create(URL); var Host:=LowerCase(U.Host);
+    if not ((Host='youtube.com') or Host.EndsWith('.youtube.com')) then Exit;
+    Result:=SameText(U.Path,'/playlist') and (U.ParameterByName['list']<>'');
+  except Result:=False; end;
+end;
+
+procedure TFrmMain.BrowsePlatformPlaylist(NextPage:Boolean; const GivenURL:string);
 begin
   if FPlatformRenewing or (FPlaybackSession.Phase in [ppResolving,ppRecovering]) then
   begin ShowOSD('Wait for the current online video to finish opening.'); Exit; end;
   var URL:=FPlatformPlaylistURL;
   if not NextPage then
   begin
-    URL:='';
-    if not PlayerInput('Online playlist','Playlist URL:',URL,True) then Exit;
+    URL:=GivenURL;
+    if (URL='') and not PlayerInput('Online playlist','Playlist URL:',URL,True) then Exit;
     FPlatformPlaylistNext:=1;
   end;
   if (URL='') or (NextPage and (FPlatformPlaylistNext<=0)) then
@@ -376,11 +396,23 @@ begin
       if not Success then begin ShowOSD(ErrorText); Exit; end;
       FPlatformPlaylistNext:=Page.NextIndex;
       if not Page.HasMore then FPlatformPlaylistNext:=0;
-      var Labels:TArray<string>;
-      for var Item in Page.Entries do Labels:=Labels+[IntToStr(Item.Index)+'  '+Item.Title];
+      if Length(Page.Entries)=0 then begin ShowOSD('This playlist has no playable entries.'); Exit; end;
+      var Labels:TArray<string>:=[Format(Translate('Play all (%d videos)'),[Length(Page.Entries)])];
+      for var Item in Page.Entries do
+        if Trim(Item.Title)<>'' then Labels:=Labels+[IntToStr(Item.Index)+'  '+Item.Title]
+        else Labels:=Labels+[IntToStr(Item.Index)+'  '+Translate('(title unavailable)')];
       var Selected:=PlayerChooseSubtitle(Labels,'Online playlist (up to 50 entries per page)');
       if (Selected<0) or (Request<>FPlatformRequest) then Exit;
-      PlayFile(Page.Entries[Selected].URL);
+      if Selected>0 then begin PlayFile(Page.Entries[Selected-1].URL); Exit; end;
+      // Play all: queue the whole page; the next item is resolved in the background.
+      var First:=FPlaylistPaths.Count;
+      for var Item in Page.Entries do
+      begin
+        FPlaylistPaths.Add(Item.URL);
+        if Trim(Item.Title)<>'' then lstPlaylist.Items.Add(Item.Title) else lstPlaylist.Items.Add(Item.URL);
+      end;
+      if Page.HasMore then ShowOSD(Translate('Playlist page added. Use Online > Next playlist page for more.'));
+      PlayMediaAtIndex(First);
     end);
 end;
 

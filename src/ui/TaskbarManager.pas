@@ -4,7 +4,7 @@ interface
 
 uses
   Winapi.Windows, Winapi.Messages, Winapi.ShlObj, Winapi.ActiveX, System.SysUtils, System.Classes,
-  Winapi.GDIPAPI, Winapi.GDIPOBJ;
+  Winapi.GDIPAPI, Winapi.GDIPOBJ, CurvedControls;
 
 const
   THBN_CLICKED = $1800;
@@ -95,136 +95,24 @@ end;
 
 procedure TTaskbarManager.CreateIcons;
 
-  function MakeIcon(Kind: Integer): HICON;
+  function MakeIcon(Kind: TIconKind): HICON;
   var
     Bmp: TGPBitmap;
     G: TGPGraphics;
-    Brush: TGPSolidBrush;
-    Pen, WhitePen: TGPPen;
-    Pts: array[0..2] of TGPPointF;
     H: HICON;
-    Sz: Integer;
-    S: Single;
-    Path: TGPGraphicsPath;
   begin
     H := 0;
-    // Render at 32x32 for crystal-clear, anti-aliased high-DPI thumbnail toolbar icons
-    Sz := 32;
-    S := Sz / 16.0;
-
-    Bmp := TGPBitmap.Create(Sz, Sz, PixelFormat32bppPARGB);
+    // 32x32 keeps the thumbnail toolbar icons sharp on high-DPI taskbars.
+    Bmp := TGPBitmap.Create(32, 32, PixelFormat32bppPARGB);
     try
       G := TGPGraphics.Create(Bmp);
       try
         G.SetSmoothingMode(SmoothingModeAntiAlias);
         G.SetPixelOffsetMode(PixelOffsetModeHighQuality);
         G.Clear(0);
-
-        // Neutral glyphs with transparent backgrounds, matching our toolbar.
-        Brush := TGPSolidBrush.Create(MakeColor(255, 245, 248, 250));
-        try
-          Pen := TGPPen.Create(MakeColor(255, 245, 248, 250), 1.6 * S);
-          WhitePen := TGPPen.Create(MakeColor(255, 255, 255, 255), 1.8 * S);
-          try
-            Pen.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
-            WhitePen.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
-
-            case Kind of
-              1: // Previous (|<<)
-                begin
-                  G.FillRectangle(Brush, 2.5 * S, 3.0 * S, 2.0 * S, 10.0 * S);
-                  Pts[0].X := 13.5 * S; Pts[0].Y := 3.2 * S;
-                  Pts[1].X := 5.5 * S;  Pts[1].Y := 8.0 * S;
-                  Pts[2].X := 13.5 * S; Pts[2].Y := 12.8 * S;
-                  G.FillPolygon(Brush, PGPPointF(@Pts[0]), 3);
-                end;
-
-              2: // Rewind 5s (<<)
-                begin
-                  // Left triangle
-                  Pts[0].X := 8.0 * S;  Pts[0].Y := 3.5 * S;
-                  Pts[1].X := 2.2 * S;  Pts[1].Y := 8.0 * S;
-                  Pts[2].X := 8.0 * S;  Pts[2].Y := 12.5 * S;
-                  G.FillPolygon(Brush, PGPPointF(@Pts[0]), 3);
-                  // Right triangle
-                  Pts[0].X := 13.8 * S; Pts[0].Y := 3.5 * S;
-                  Pts[1].X := 8.0 * S;  Pts[1].Y := 8.0 * S;
-                  Pts[2].X := 13.8 * S; Pts[2].Y := 12.5 * S;
-                  G.FillPolygon(Brush, PGPPointF(@Pts[0]), 3);
-                end;
-
-              3: // Stop (■)
-                begin
-                  Path := TGPGraphicsPath.Create;
-                  try
-                    var R: Single := 1.8 * S;
-                    Path.AddArc(3.5 * S, 3.5 * S, R * 2, R * 2, 180, 90);
-                    Path.AddArc(12.5 * S - R * 2, 3.5 * S, R * 2, R * 2, 270, 90);
-                    Path.AddArc(12.5 * S - R * 2, 12.5 * S - R * 2, R * 2, R * 2, 0, 90);
-                    Path.AddArc(3.5 * S, 12.5 * S - R * 2, R * 2, R * 2, 90, 90);
-                    Path.CloseFigure;
-                    G.FillPath(Brush, Path);
-                  finally
-                    Path.Free;
-                  end;
-                end;
-
-              4: // Play (▶)
-                begin
-                  Pts[0].X := 4.8 * S;  Pts[0].Y := 3.2 * S;
-                  Pts[1].X := 13.2 * S; Pts[1].Y := 8.0 * S;
-                  Pts[2].X := 4.8 * S;  Pts[2].Y := 12.8 * S;
-                  G.FillPolygon(Brush, PGPPointF(@Pts[0]), 3);
-                end;
-
-              5: // Pause (||)
-                begin
-                  G.FillRectangle(Brush, 4.0 * S, 3.2 * S, 2.8 * S, 9.6 * S);
-                  G.FillRectangle(Brush, 9.2 * S, 3.2 * S, 2.8 * S, 9.6 * S);
-                end;
-
-              6: // Forward 5s (>>)
-                begin
-                  // Left triangle
-                  Pts[0].X := 2.2 * S;  Pts[0].Y := 3.5 * S;
-                  Pts[1].X := 8.0 * S;  Pts[1].Y := 8.0 * S;
-                  Pts[2].X := 2.2 * S;  Pts[2].Y := 12.5 * S;
-                  G.FillPolygon(Brush, PGPPointF(@Pts[0]), 3);
-                  // Right triangle
-                  Pts[0].X := 8.0 * S;  Pts[0].Y := 3.5 * S;
-                  Pts[1].X := 13.8 * S; Pts[1].Y := 8.0 * S;
-                  Pts[2].X := 8.0 * S;  Pts[2].Y := 12.5 * S;
-                  G.FillPolygon(Brush, PGPPointF(@Pts[0]), 3);
-                end;
-
-              7: // Next (>>|)
-                begin
-                  Pts[0].X := 2.5 * S;  Pts[0].Y := 3.2 * S;
-                  Pts[1].X := 10.5 * S; Pts[1].Y := 8.0 * S;
-                  Pts[2].X := 2.5 * S;  Pts[2].Y := 12.8 * S;
-                  G.FillPolygon(Brush, PGPPointF(@Pts[0]), 3);
-                  G.FillRectangle(Brush, 11.5 * S, 3.0 * S, 2.0 * S, 10.0 * S);
-                end;
-
-              8: // Four-corner fullscreen glyph, matching the main toolbar.
-                begin
-                  G.DrawLine(WhitePen, 3.0 * S, 6.0 * S, 3.0 * S, 3.0 * S);
-                  G.DrawLine(WhitePen, 3.0 * S, 3.0 * S, 6.0 * S, 3.0 * S);
-                  G.DrawLine(WhitePen, 10.0 * S, 3.0 * S, 13.0 * S, 3.0 * S);
-                  G.DrawLine(WhitePen, 13.0 * S, 3.0 * S, 13.0 * S, 6.0 * S);
-                  G.DrawLine(WhitePen, 13.0 * S, 10.0 * S, 13.0 * S, 13.0 * S);
-                  G.DrawLine(WhitePen, 13.0 * S, 13.0 * S, 10.0 * S, 13.0 * S);
-                  G.DrawLine(WhitePen, 6.0 * S, 13.0 * S, 3.0 * S, 13.0 * S);
-                  G.DrawLine(WhitePen, 3.0 * S, 13.0 * S, 3.0 * S, 10.0 * S);
-                end;
-            end;
-          finally
-            Pen.Free;
-            WhitePen.Free;
-          end;
-        finally
-          Brush.Free;
-        end;
+        var IconSize: Single := 36;
+        if Kind = ikFullscreen then IconSize := 30;
+        DrawDockIcon(G, Kind, 16, 16, IconSize, 1.0, MakeColor(255, 245, 248, 250));
       finally
         G.Free;
       end;
@@ -238,14 +126,14 @@ procedure TTaskbarManager.CreateIcons;
   end;
 
 begin
-  FIconPrev       := MakeIcon(1);
-  FIconRewind     := MakeIcon(2);
-  FIconStop       := MakeIcon(3);
-  FIconPlay       := MakeIcon(4);
-  FIconPause      := MakeIcon(5);
-  FIconForward    := MakeIcon(6);
-  FIconNext       := MakeIcon(7);
-  FIconFullscreen := MakeIcon(8);
+  FIconPrev       := MakeIcon(ikPrev);
+  FIconRewind     := MakeIcon(ikJumpBack);
+  FIconStop       := MakeIcon(ikStop);
+  FIconPlay       := MakeIcon(ikPlay);
+  FIconPause      := MakeIcon(ikPause);
+  FIconForward    := MakeIcon(ikJumpFwd);
+  FIconNext       := MakeIcon(ikNext);
+  FIconFullscreen := MakeIcon(ikFullscreen);
 end;
 
 procedure TTaskbarManager.DestroyIcons;

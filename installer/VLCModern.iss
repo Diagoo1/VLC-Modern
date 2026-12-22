@@ -44,7 +44,7 @@ AppVersion={#ReleaseVersion}
 VersionInfoVersion={#BinaryVersion}
 AppVerName={#RegisteredName} {#ReleaseVersion} ({#Edition})
 AppPublisher=Tarek Sadek
-AppCopyright=Copyright (C) 2026 Tarek Sadek. All rights reserved.
+AppCopyright=Copyright (C) 2026 Tarek Sadek. Licensed under GPL-3.0-or-later.
 AppPublisherURL=https://diagoo1.github.io/VLC-Modern/
 AppSupportURL=https://github.com/Diagoo1/VLC-Modern/issues
 AppUpdatesURL=https://github.com/Diagoo1/VLC-Modern/releases
@@ -103,6 +103,8 @@ Root: {#RegRoot}; Subkey: "Software\Classes\{#MediaProgId}"; ValueType: string; 
 Root: {#RegRoot}; Subkey: "Software\Classes\{#MediaProgId}\DefaultIcon"; ValueType: string; ValueData: """{app}\VLCModern.exe"",0"
 Root: {#RegRoot}; Subkey: "Software\Classes\{#MediaProgId}\shell\open"; ValueType: string; ValueData: "Play with VLC Modern"
 Root: {#RegRoot}; Subkey: "Software\Classes\{#MediaProgId}\shell\open\command"; ValueType: string; ValueData: """{app}\VLCModern.exe"" ""%1"""
+Root: {#RegRoot}; Subkey: "Software\Classes\{#MediaProgId}\shell\enqueue"; ValueType: string; ValueData: "Add to VLC Modern playlist"
+Root: {#RegRoot}; Subkey: "Software\Classes\{#MediaProgId}\shell\enqueue\command"; ValueType: string; ValueData: """{app}\VLCModern.exe"" /add ""%1"""
 Root: {#RegRoot}; Subkey: "{#Capabilities}"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#RegisteredName}"; Flags: uninsdeletekey
 Root: {#RegRoot}; Subkey: "{#Capabilities}"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Video and audio player with network streams and IPTV"
 Root: {#RegRoot}; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "{#RegisteredName}"; ValueData: "{#Capabilities}"; Flags: uninsdeletevalue
@@ -170,9 +172,9 @@ Filename: "ms-settings:defaultapps?registeredAppMachine=VLC%20Modern"; Descripti
 Type: filesandordirs; Name: "{app}\plugins"; Check: ReplacePlugins
 Type: filesandordirs; Name: "{app}\plugins.pending"
 Type: filesandordirs; Name: "{app}\maintenance\plugins-rollback"
-Type: files; Name: "{app}	ools\quickjs-ng\qjs.exe"
-Type: files; Name: "{app}	ools\quickjs-ng\LICENSE"
-Type: dirifempty; Name: "{app}	ools\quickjs-ng"
+Type: files; Name: "{app}\tools\quickjs-ng\qjs.exe"
+Type: files; Name: "{app}\tools\quickjs-ng\LICENSE"
+Type: dirifempty; Name: "{app}\tools\quickjs-ng"
 Type: files; Name: "{app}\tools\node\node.exe"
 Type: files; Name: "{app}\tools\node\LICENSE"
 Type: dirifempty; Name: "{app}\tools\node"

@@ -5598,6 +5598,7 @@ end;
 
 procedure TFrmIPTV.FormCreate(Sender: TObject);
 begin
+  LocalizeDialogs(Self);
   FRecentChannels := TStringList.Create;
   var History := TAppSettings.Create(GetIniPath);
   try
@@ -6506,7 +6507,7 @@ procedure TIPTVProfileEditor.ChoosePicture(Sender: TObject);
 begin
   var Dialog := TOpenDialog.Create(Self);
   try
-    Dialog.Filter := 'Images (*.png;*.jpg;*.jpeg;*.bmp)|*.png;*.jpg;*.jpeg;*.bmp';
+    Dialog.Filter := LocalizeFilter('Images (*.png;*.jpg;*.jpeg;*.bmp)|*.png;*.jpg;*.jpeg;*.bmp');
     Dialog.Options := Dialog.Options + [ofFileMustExist, ofPathMustExist];
     // The Windows file dialog (owner request) for choosing a picture.
     if not Dialog.Execute(Handle) then Exit;
@@ -6543,7 +6544,7 @@ procedure TIPTVProfileEditor.BrowseFile(Sender: TObject);
 begin
   var Dialog := TOpenDialog.Create(Self);
   try
-    Dialog.Filter := 'Playlists (*.m3u;*.m3u8)|*.m3u;*.m3u8|All files (*.*)|*.*';
+    Dialog.Filter := LocalizeFilter('Playlists (*.m3u;*.m3u8)|*.m3u;*.m3u8|All files (*.*)|*.*');
     Dialog.Options := Dialog.Options + [ofFileMustExist, ofPathMustExist];
     if Dialog.Execute(Handle) then FServer.Text := Dialog.FileName;
   finally
@@ -12132,8 +12133,8 @@ begin
   end;
   Dialog := TOpenDialog.Create(Self);
   try
-    Dialog.Title := 'Import an XMLTV programme guide';
-    Dialog.Filter := 'XMLTV / gzip|*.xml;*.xmltv;*.gz|All files|*.*';
+    Dialog.Title := Translate('Import an XMLTV programme guide');
+    Dialog.Filter := LocalizeFilter('XMLTV / gzip|*.xml;*.xmltv;*.gz|All files|*.*');
     if not ExecutePlayerFileDialog(Dialog) then Exit;
     LoadGuideAsync(Dialog.FileName,True);
   finally Dialog.Free; end;

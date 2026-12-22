@@ -390,6 +390,16 @@ begin
   Ink.Font.Color := DP_COLOR_TEXT;
   var Flags := DT_SINGLELINE or DT_VCENTER or DT_END_ELLIPSIS or DT_NOPREFIX;
   if PlayerIsArabic then Flags := Flags or DT_RIGHT or DT_RTLREADING;
+  // A row carrying its own direction mark (subtitle lines) is shortened here,
+  // so the ellipsis stays inside that run instead of the paragraph's far end.
+  var Last := Length(Text);
+  if PlayerIsArabic and (Last > 1) and ((Text[Last] = #$200E) or (Text[Last] = #$200F)) and
+    (Ink.TextWidth(Text) > TextRect.Width) then
+  begin
+    var Mark := Text[Last]; var Body := Copy(Text, 1, Last - 1);
+    while (Body <> '') and (Ink.TextWidth(Body + #$2026 + Mark) > TextRect.Width) do Delete(Body, Length(Body), 1);
+    Text := Body + #$2026 + Mark;
+  end;
   DrawText(Ink.Handle, PChar(Text), Length(Text), TextRect, Flags);
   Ink.Brush.Style := bsSolid;
 end;

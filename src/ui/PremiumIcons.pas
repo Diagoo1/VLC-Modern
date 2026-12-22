@@ -45,7 +45,7 @@ type
     pgMinus, pgPlay, pgPause, pgStop, pgSkipBack, pgSkipForward, pgRewind, pgFastForward);
 
 procedure DrawPremiumGlyph(G: TGPGraphics; Glyph: TPremiumGlyph;
-  CX, CY, Size: Single; Ink: TGPColor; Filled: Boolean = False);
+  CX, CY, Size: Single; Ink: TGPColor; Filled: Boolean = False; Stroke: Single = 2.0);
 
 implementation
 
@@ -534,7 +534,7 @@ begin
 end;
 
 procedure DrawPremiumGlyph(G: TGPGraphics; Glyph: TPremiumGlyph;
-  CX, CY, Size: Single; Ink: TGPColor; Filled: Boolean);
+  CX, CY, Size: Single; Ink: TGPColor; Filled: Boolean; Stroke: Single);
 var
   State: GraphicsState;
   Pen: TGPPen;
@@ -551,7 +551,7 @@ begin
       Brush := TGPSolidBrush.Create(Ink);
       try G.FillPath(Brush, GPaths[Glyph]); finally Brush.Free; end;
     end;
-    Pen := TGPPen.Create(Ink, 2.0);
+    Pen := TGPPen.Create(Ink, Stroke);
     try
       Pen.SetStartCap(LineCapRound);
       Pen.SetEndCap(LineCapRound);

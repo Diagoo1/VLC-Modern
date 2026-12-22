@@ -57,7 +57,23 @@ if (Test-Path $stage) { if (Test-StageInUse $stage) { throw "$stage holds files 
 robocopy $bin $stage /E /XD recovery Cache /XF *.lock *.ini *.log /NFL /NDL /NJH /NJS | Out-Null
 if ($LASTEXITCODE -ge 8) { throw 'robocopy failed' }
 python -I $tree install $runtimeDir $pinFile $stage $Runtime; if ($LASTEXITCODE) { throw 'runtime install/verify failed' }
+# The pinned plugins.dat predates the plugin files' timestamps, so LibVLC found every
+# entry stale and loaded all plugins at each start. Regenerate it for the staged files
+# (cache-gen must sit beside the staged libvlccore.dll; it is removed again).
+$cacheGen = 'D:\VLCModern\Build\libvlc-3.0.24\out\vlc-cache-gen.exe'
+if (-not (Test-Path $cacheGen)) { throw "vlc-cache-gen.exe not found: $cacheGen" }
+# ZIP stores times in 2-second steps: give every plugin an even-second time first, or
+# an extracted portable copy sees odd-second plugins as modified (stale cache again).
+foreach ($p in Get-ChildItem (Join-Path $stage 'plugins') -Recurse -File -Filter *.dll) {
+  $t = $p.LastWriteTime; $p.LastWriteTime = $t.Date.AddSeconds([math]::Floor($t.TimeOfDay.TotalSeconds / 2) * 2) }
+$stagedGen = Join-Path $stage 'vlc-cache-gen.exe'; Copy-Item $cacheGen $stagedGen -Force
+try { & $stagedGen (Join-Path $stage 'plugins'); if ($LASTEXITCODE) { throw 'vlc-cache-gen failed' } } finally { Remove-Item $stagedGen -Force }
 New-Item -ItemType Directory -Force (Join-Path $stage 'licenses') | Out-Null
+Copy-Item (Join-Path $src 'LICENSE') (Join-Path $stage 'licenses\VLCModern-GPL-3.0.txt') -Force
+Copy-Item (Join-Path $src 'COPYRIGHT.md') (Join-Path $stage 'licenses\VLCModern-COPYRIGHT.txt') -Force
+Copy-Item (Join-Path $src 'res\fonts\SidraPro-OFL.txt') (Join-Path $stage 'licenses\SidraPro-OFL.txt') -Force
+Copy-Item (Join-Path $src 'third_party\LUCIDE_LICENSE.txt') (Join-Path $stage 'licenses\LUCIDE_LICENSE.txt') -Force
+Copy-Item (Join-Path $src 'THIRD_PARTY_NOTICES.md') (Join-Path $stage 'licenses\THIRD_PARTY_NOTICES.md') -Force
 foreach ($n in 'LibVLC-COPYING.txt', 'RUNTIME_PROVENANCE.json') { $p = Join-Path $runtimeDir $n; if (Test-Path $p) { Copy-Item $p (Join-Path $stage "licenses\$n") -Force } }
 @"
 LibVLC $($pin.version) runtime shipped with VLC Modern.

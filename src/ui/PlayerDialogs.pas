@@ -19,6 +19,8 @@ procedure ArrangePlayerActionBar(Bar: TWinControl; Host: TCustomForm; EdgeMargin
 procedure PreparePlayerEdit(Edit: TEdit);
 function PlayerConfirm(const Title, Text: string): Boolean;
 function PlayerInput(const Title, Prompt: string; var Value: string; LeftToRightValue: Boolean = False; SecretValue: Boolean = False): Boolean;
+// Several labelled single-line fields in one player-styled dialog (e.g. track tags).
+function PlayerInputFields(const Title: string; const Labels: TArray<string>; var Values: TArray<string>): Boolean;
 function ExecutePlayerFileDialog(Dialog: TOpenDialog): Boolean;
 function PlayerChooseFolder(const Title: string; var Folder: string): Boolean;
 // Video saves (owner: the standard Windows browser, not the player's picker).
@@ -603,6 +605,7 @@ begin
             FillRect(DC, R, GDarkSurfaceBrush);
             GroupCanvas.Font.Assign(TGroupBox(C).Font);
             GroupCanvas.Font.Color := DP_COLOR_TEXT;
+            GroupCanvas.Font.Style := [fsBold]; // section title, not a field label
             GroupCanvas.Brush.Color := DP_COLOR_SURFACE;
             GroupCanvas.Pen.Color := DP_COLOR_BORDER;
             R.Top := GroupCanvas.TextHeight('Ag') div 2;
@@ -2146,6 +2149,73 @@ begin
     AddDialogActions(Dialog, BtnOk, BtnCancel, Edt);
     Result := Dialog.ShowModal = mrOk;
     if Result then Value := Edt.Text;
+  finally
+    Dialog.Free;
+  end;
+end;
+
+
+function PlayerInputFields(const Title: string; const Labels: TArray<string>; var Values: TArray<string>): Boolean;
+var
+  Dialog: TForm;
+  Edits: TArray<TEdit>;
+  BtnOk, BtnCancel: TPlayerTextButton;
+  Scale, Y: Integer;
+begin
+  Dialog := TPlayerWindow.CreateNew(Application);
+  try
+    Dialog.Caption := Title;
+    Dialog.BorderStyle := bsDialog;
+    Dialog.Position := poMainFormCenter;
+    Dialog.Font.Name := PlayerUIFont;
+    Dialog.Font.Size := 10;
+    Dialog.Color := DP_COLOR_SURFACE;
+    Scale := Dialog.CurrentPPI;
+    Dialog.ClientWidth := MulDiv(460, Scale, 96);
+    Y := MulDiv(14, Scale, 96);
+    SetLength(Edits, Length(Labels));
+    SetLength(Values, Length(Labels));
+    for var I := 0 to High(Labels) do
+    begin
+      var Lbl := TLabel.Create(Dialog);
+      Lbl.Parent := Dialog;
+      Lbl.Caption := Labels[I];
+      Lbl.AutoSize := False;
+      Lbl.SetBounds(MulDiv(16, Scale, 96), Y + MulDiv(8, Scale, 96), MulDiv(110, Scale, 96), MulDiv(22, Scale, 96));
+      var Edt := TEdit.Create(Dialog);
+      Edt.Parent := Dialog;
+      Edt.Text := Values[I];
+      Edt.AutoSize := False;
+      Edt.SetBounds(MulDiv(132, Scale, 96), Y, Dialog.ClientWidth - MulDiv(148, Scale, 96), MulDiv(34, Scale, 96));
+      if PlayerIsArabic then
+      begin
+        Lbl.Left := Dialog.ClientWidth - Lbl.Left - Lbl.Width;
+        Lbl.Alignment := taRightJustify;
+        Edt.Left := MulDiv(16, Scale, 96);
+      end;
+      Edits[I] := Edt;
+      Inc(Y, MulDiv(42, Scale, 96));
+    end;
+    Dialog.ClientHeight := Y + MulDiv(64, Scale, 96);
+
+    BtnOk := TPlayerTextButton.Create(Dialog);
+    BtnOk.Parent := Dialog;
+    BtnOk.Caption := Translate('OK');
+    BtnOk.IsAccent := True;
+    BtnOk.Default := True;
+    BtnOk.ModalResult := mrOk;
+
+    BtnCancel := TPlayerTextButton.Create(Dialog);
+    BtnCancel.Parent := Dialog;
+    BtnCancel.Caption := Translate('Cancel');
+    BtnCancel.Cancel := True;
+    BtnCancel.ModalResult := mrCancel;
+
+    if Length(Edits) = 0 then Exit(False);
+    AddDialogActions(Dialog, BtnOk, BtnCancel, Edits[High(Edits)]); // footer goes under the last field
+    Result := Dialog.ShowModal = mrOk;
+    if Result then
+      for var I := 0 to High(Edits) do Values[I] := Edits[I].Text;
   finally
     Dialog.Free;
   end;

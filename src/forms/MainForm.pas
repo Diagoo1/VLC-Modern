@@ -2,11 +2,11 @@
 
 interface
 
-uses PlayerChrome, FloatingIconLayer, SettingsStore, PlayerLanguage, PlaylistSource, UiTween, IPTVPlaybackCore, IPTVMediaJobs, IPTVRecordingRuntime, IPTVTaskScheduler, MediaExportJobs, PlaybackSession, PlatformMediaCatalog, VideoPlaybackPolicy, LocalMediaLibrary, IPTVTimeShift, IPTVMultiviewForm, RendererEventLease, MediaWorkCoordinator, SafeStartup, AudioDeviceService, AudioPolicy, PlaybackPerformance, IPTVFailover, IPTVLibraryDB, SeriesPlaybackPolicy, ProgrammeGuide, LibraryWatchService, NetworkLibraryDiscovery, SeriesSegmentDetection, AudioContinuity, SystemMediaControls, VideoDecoderCapabilities, VideoReverseFrames, IsolatedPlayerForm, PlatformMediaDownload, MediaToolClip, SeekPreviewModel, SeekPreviewManifest,
+uses PlayerChrome, FloatingIconLayer, SettingsStore, PlayerLanguage, PlaylistSource, UiTween, IPTVPlaybackCore, IPTVMediaJobs, IPTVRecordingRuntime, IPTVTaskScheduler, MediaExportJobs, PlaybackSession, PlatformMediaCatalog, VideoPlaybackPolicy, LocalMediaLibrary, IPTVTimeShift, IPTVMultiviewForm, RendererEventLease, MediaWorkCoordinator, SafeStartup, AudioDeviceService, AudioPolicy, PlaybackPerformance, IPTVFailover, IPTVLibraryDB, SeriesPlaybackPolicy, ProgrammeGuide, LibraryWatchService, NetworkLibraryDiscovery, SeriesSegmentDetection, AudioContinuity, SystemMediaControls, VideoDecoderCapabilities, VideoReverseFrames, IsolatedPlayerForm, PlatformMediaDownload, MediaToolClip, SeekPreviewModel, SeekPreviewManifest, NetworkBrowse, DiscordPresence, TrayController, LrcLyrics, ListenBrainz, EmbeddedArt, PlatformStreamBridge,
   Winapi.Windows, Winapi.Messages, Winapi.UxTheme, System.SysUtils, System.Classes, System.Types, System.Math,
   System.UITypes, System.Generics.Collections, Vcl.Graphics, Vcl.Controls, Vcl.Forms, Vcl.Dialogs, Vcl.ExtCtrls,
   Vcl.StdCtrls, Vcl.ComCtrls, Vcl.Menus, Vcl.Themes, Vcl.FileCtrl, Vcl.AppEvnts,
-  Winapi.ShellAPI, Winapi.ActiveX, Winapi.GDIPAPI, Winapi.GDIPOBJ, LibVLC, Lut3D, D3D11ShaderRenderer, CurvedControls, TaskbarManager, SeekPreview, PlayerSettings, PlayerFlyout, AudioMeter, MediaImport, OpenSubtitlesDownloader, PlaybackResumeStore, WebRemoteServer, YtDlpResolver, VideoSaveProgress;
+  Winapi.ShellAPI, Winapi.ActiveX, Winapi.GDIPAPI, Winapi.GDIPOBJ, LibVLC, Lut3D, D3D11ShaderRenderer, CurvedControls, TaskbarManager, SeekPreview, PlayerSettings, PlayerFlyout, AudioMeter, MediaImport, OpenSubtitlesDownloader, PlaybackResumeStore, WebRemoteServer, YtDlpResolver, VideoSaveProgress, SrtTools;
 
 const
   WM_USER_VIDEO_RIGHTCLICK = WM_USER + 101;
@@ -418,6 +418,8 @@ type
 
     procedure mnuFullscreenClick(Sender: TObject);
     procedure mnuAlwaysOnTopClick(Sender: TObject);
+    procedure RestoreAlwaysOnTop;
+    procedure ShowComponentDownload(Percent: Integer);
     procedure mnuAspectItemClick(Sender: TObject);
     procedure mnuCropClick(Sender: TObject);
     procedure mnuDeinterlaceClick(Sender: TObject);
@@ -643,6 +645,7 @@ type
     FOnlineVideoURL, FOnlineVideoAgent, FOnlineVideoTitle: string;
     FOnlineVideoSaveProgress: TVideoSaveProgress;
     FCloseAfterOnlineSave: Boolean;
+    FComponentNotice: Boolean;
     FPlaylistOptions: TObjectDictionary<string, TStringList>;
     FIPTVResumeKey, FStalkerResumeKey, FActiveIPTVPolicyKey: string;
     FIPTVResumeKeys: TDictionary<string, string>;
@@ -910,6 +913,7 @@ type
     FPreferencesStamp:string;
     FSeekGestureActive: Boolean;
     FSeekGestureStart: Int64;
+    FDragSeekTarget: Int64; // last local target sent while dragging, -1 = none
     FClickWasPlaying, FClickWasFullscreen: Boolean;
     procedure SeekRevealTick(Sender: TObject);
     function PlaylistMediaPath(const Key:string):string;
@@ -1043,6 +1047,7 @@ type
     procedure SwitchToAudioMode(const AFilePath: string);
     procedure SwitchToVideoMode;
     procedure RenderVectorMusicArt;
+    procedure RoundAlbumArt(Src: TGraphic);
     procedure OnVisualizerPaint(Sender: TObject);
     procedure WMCommand(var Msg: TWMCommand); message WM_COMMAND;
     procedure WMCopyData(var Msg: TWMCopyData); message WM_COPYDATA;
@@ -1139,10 +1144,13 @@ type
     procedure RestoreRecoverySession;
     procedure ShowStorageMode;
     procedure SelectPlatformFormat;
-    procedure BrowsePlatformPlaylist(NextPage: Boolean);
+    procedure BrowsePlatformPlaylist(NextPage: Boolean; const GivenURL: string = '');
     procedure SelectPlatformChapter;
     procedure SelectPlatformCaption;
     procedure PlayResolvedPlatform(const Media: TPlatformResolvedMedia);
+    procedure PrefetchNextPlatformItem;
+    procedure SaveFloatingBounds;
+    function LoadFloatingBounds(out R: TRect): Boolean;
     function TryRenewPlatform: Boolean;
     procedure PremiumPlaybackTick(State: libvlc_state_t);
     procedure SavePremiumPlaybackState;
@@ -1254,6 +1262,114 @@ type
     procedure ShowPreferences(CheckUpdates: Boolean);
     function PlaybackPositionMS:Int64;
     function PlaybackDurationMS:Int64;
+  private
+    // Feature pack (FeaturePackActions.inc)
+    FAfterPlaybackMenu, FBurstMenu, FMouseButtonsMenu, FGlobalKeysItem, FGamepadItem, FCancelScheduleItem: TMenuItem;
+    FScheduledAction: Integer;
+    FScheduledAt: TDateTime;
+    FShutdownPending: Boolean;
+    FBurstSeconds: Integer;
+    FBurstNextTick: UInt64;
+    FMarkerFile: string;
+    FGlobalKeysWanted: Boolean;
+    FGlobalKeysHandle: HWND;
+    FMouseButtonMode: Integer;
+    FGamepadWanted: Boolean;
+    FGamepadTimer: TTimer;
+    FGamepadButtons: Word;
+    FGamepadRepeatAt: UInt64;
+    FPlaylistFind: string;
+    procedure InstallFeaturePack;
+    procedure UpdateFeatureChecks;
+    procedure FeaturePackTick;
+    procedure RunPowerAction(Action: Integer);
+    procedure FeatureAfterPlaybackClick(Sender: TObject);
+    procedure FeatureSchedulePowerClick(Sender: TObject);
+    procedure FeatureCancelScheduleClick(Sender: TObject);
+    procedure FeatureDiscNavigateClick(Sender: TObject);
+    procedure FeatureBurstClick(Sender: TObject);
+    procedure RefreshChapterMarkers;
+    procedure RegisterGlobalMediaKeys;
+    procedure UnregisterGlobalMediaKeys;
+    procedure WMHotKey(var Msg: TWMHotKey); message WM_HOTKEY;
+    procedure FeatureGlobalKeysClick(Sender: TObject);
+    function HandleExtraMouseButton(Forward: Boolean): Boolean;
+    procedure FeatureMouseButtonsClick(Sender: TObject);
+    procedure StartGamepadPolling;
+    procedure GamepadTimerTick(Sender: TObject);
+    procedure FeatureGamepadClick(Sender: TObject);
+    procedure ApplyPlaylistOrder(const Order: TArray<Integer>);
+    procedure AddPlaylistOrganizeItems(Root: TMenuItem);
+    procedure FeaturePlaylistSortClick(Sender: TObject);
+    procedure FeaturePlaylistFindClick(Sender: TObject);
+    procedure FeaturePlaylistDedupeClick(Sender: TObject);
+  private
+    FFeatureLastSmb, FFeatureLastFtp: string;
+    FDiscord: TDiscordPresence;
+    FDiscordWanted: Boolean;
+    FDiscordItem: TMenuItem;
+    FDiscordTick: Integer;
+    FDiscordStart: Int64;
+    FTrayCtl: TTrayController;
+    FTrayCtlMenu: TPopupMenu;
+    FTrayWanted, FTrayMinimize, FLyricsWanted: Boolean;
+    FTrayItem, FTrayMinItem, FLyricsItem: TMenuItem;
+    FMiniMode: Integer;
+    FMiniModeItems: TArray<TMenuItem>;
+    FTrayRepeatItem: TMenuItem;
+    FBarsLightItem, FBarsRealItem: TMenuItem;
+    FMiniBarsReal: Boolean;
+    FTrayArtFor, FTrayFolderArt, FTrayEmbFor, FTrayEmbArt: string;
+    FPlatformBridgeVideo, FPlatformBridgeAudio: IPlatformStreamBridge;
+    FTrayTick, FLyricIndex: Integer;
+    FLyrics: TLrcLyrics;
+    FLyricsFor: string;
+    FAudioMetaTicks: Integer;
+    FAudioMetaSeen: string;
+    FLB: TListenBrainz;
+    FLBItem, FLBDisconnectItem, FLBMenu: TMenuItem;
+    FLBWanted, FLBWarned, FLBDone, FLBNowSent: Boolean;
+    FLBTokenStored, FLBFile: string;
+    FLBPlayed, FLBStart: Int64;
+    FLBLastTick: UInt64;
+    procedure InstallListenBrainz;
+    function ListenBrainzToken: string;
+    procedure ApplyListenBrainz;
+    procedure SaveListenBrainzSettings;
+    procedure FeatureLBConnectClick(Sender: TObject);
+    procedure FeatureLBToggleClick(Sender: TObject);
+    procedure FeatureLBDisconnectClick(Sender: TObject);
+    procedure ListenBrainzTick;
+  private
+    lblAudioLyric: TLabel;
+    procedure InstallAudioExtras;
+    procedure UpdateAudioExtrasChecks;
+    procedure RestoreFromMiniController;
+    procedure StartTrayController;
+    procedure StopTrayController;
+    procedure TrayOpenPlayerClick(Sender: TObject);
+    procedure FeatureMiniModeClick(Sender: TObject);
+    procedure FeatureBarsModeClick(Sender: TObject);
+    procedure FeatureTrayMinClick(Sender: TObject);
+    function TrayNowPlaying: TTrayNowPlaying;
+    procedure LoadLyricsFrom(const FileName: string);
+    procedure ApplyLyricsLayout;
+    procedure FeatureLyricsToggleClick(Sender: TObject);
+    procedure FeatureLyricsLoadClick(Sender: TObject);
+    procedure AudioExtrasTick;
+    procedure FeatureEditTagsClick(Sender: TObject);
+    procedure FeatureDiscordClick(Sender: TObject);
+    procedure DownloadFullPluginsInBackground;
+    procedure UpdateDiscordPresence;
+    procedure FeatureBrowseNetworkClick(Sender: TObject);
+    procedure BrowseNetworkFolder(const Folder: string; const Ftp: TFtpLocation; IsFtp: Boolean; const User, Password: string);
+    function LoadedSrtPath: string;
+    function SubtitleDelayMs: Int64;
+    procedure LoadEditedSubtitle(const Source: string; const Cues: TSrtCues);
+    procedure FeatureSubtitleToolClick(Sender: TObject);
+    function ChooseTranslationTarget(var Code: string): Boolean;
+    procedure FeatureProfilesClick(Sender: TObject);
+  public
     property MediaPlayer: Plibvlc_media_player_t read FMediaPlayer;
     property CurrentMedia: Plibvlc_media_t read FCurrentMedia;
     property CurrentFile: string read FCurrentFile;
@@ -1270,7 +1386,7 @@ var
 implementation
 
 uses
-  EffectsForm, MediaInfoForm, JumpTimeForm, PreferencesForm, BookmarksForm, OpenMediaForm, ConvertForm, IPTVForm, MessagesForm, CustomizeForm, AboutForm, System.IniFiles, System.StrUtils, PlayerDialogs, VideoInput, PlayerMenu, CommandPalette, Vcl.Clipbrd, Vcl.Imaging.pngimage, Winapi.Dwmapi, WatermarkOSD, InstanceBroker, DualSubtitles, System.IOUtils, ThumbnailSheet, GifMaker, RuntimeComponents, PlayerPaths, OnlineVideoSave, System.Net.URLClient, System.Hash, Winapi.CommCtrl, IPTVChannelPolicy, IPTVLibraryServices, IPTVLibraryRuntime, System.DateUtils, System.NetEncoding, IPTVUserStateQueue, IPTVCatalogSupport, IPTVSubsystem, MediaIdentity, MediaServiceSettings, IPTVMetadata, GeneratedMediaFile, System.JSON, IPTVEPGStore, IPTVBackgroundRecording, MediaToolRuntime, MediaToolProbe, PlatformRuntimeCatalog, PlaybackRuntimeCatalog, IPTVMuxProducer, IPTVDVRService, IPTVDVRServiceConfig;
+  EffectsForm, MediaInfoForm, JumpTimeForm, PreferencesForm, BookmarksForm, OpenMediaForm, ConvertForm, IPTVForm, MessagesForm, CustomizeForm, AboutForm, System.IniFiles, System.StrUtils, PlayerDialogs, VideoInput, PlayerMenu, CommandPalette, Vcl.Clipbrd, Vcl.Imaging.pngimage, Vcl.Imaging.jpeg, Winapi.Dwmapi, WatermarkOSD, InstanceBroker, DualSubtitles, System.IOUtils, ThumbnailSheet, GifMaker, RuntimeComponents, PlayerPaths, OnlineVideoSave, System.Net.URLClient, System.Hash, Winapi.CommCtrl, IPTVChannelPolicy, IPTVLibraryServices, IPTVLibraryRuntime, System.DateUtils, System.NetEncoding, IPTVUserStateQueue, IPTVCatalogSupport, IPTVSubsystem, MediaIdentity, MediaServiceSettings, IPTVMetadata, GeneratedMediaFile, System.JSON, IPTVEPGStore, IPTVBackgroundRecording, MediaToolRuntime, MediaToolProbe, PlatformRuntimeCatalog, PlaybackRuntimeCatalog, IPTVMuxProducer, IPTVDVRService, IPTVDVRServiceConfig, PowerActions, System.Generics.Defaults, JumpList, IPTVSecrets;
 
 {$R *.dfm}
 // ExtractFileName splits at the scheme colon ("//host/..."); for URLs show
@@ -1418,7 +1534,8 @@ var Sources: TStringList; Text: string; First: Integer;
 begin
   Msg.Result := 0;
   if FClosing or not FUIReady or (Msg.CopyDataStruct = nil) then Exit;
-  if Msg.CopyDataStruct.dwData <> PLAYER_OPEN_REQUEST then Exit;
+  var AddOnly := Msg.CopyDataStruct.dwData = PLAYER_ADD_REQUEST;
+  if (Msg.CopyDataStruct.dwData <> PLAYER_OPEN_REQUEST) and not AddOnly then Exit;
   if (Msg.CopyDataStruct.lpData = nil) or (Msg.CopyDataStruct.cbData < 2) or
      (Msg.CopyDataStruct.cbData > 1024 * 1024) or (Msg.CopyDataStruct.cbData mod 2 <> 0) then Exit;
   SetString(Text, PChar(Msg.CopyDataStruct.lpData), Msg.CopyDataStruct.cbData div SizeOf(Char) - 1);
@@ -1432,6 +1549,17 @@ begin
         FPlaylistPaths.Add(Source);
         lstPlaylist.Items.Add(ExtractFileName(Source));
       end;
+    if AddOnly then
+    begin
+      // Explorer "Add to VLC Modern playlist": queue quietly; start only an idle player.
+      if FPlaylistPaths.Count > First then
+      begin
+        ShowOSD(Format(Translate('Queued %d items'), [FPlaylistPaths.Count - First]));
+        if (FCurrentPlaylistIndex < 0) or (FMediaPlayer = nil) then PlayMediaAtIndex(First);
+      end;
+      Msg.Result := 1;
+      Exit;
+    end;
     if FIsBossHidden then ToggleBossKey;
     Show;
     if IsIconic(Handle) then ShowWindow(Handle, SW_RESTORE);
@@ -2346,7 +2474,7 @@ begin
   if (cardPlaylist <> nil) and (pnlPlaylist.Visible or FPlaylistAnimating) then
   begin
     Place(cardPlaylist, 0, 0, Logical(pnlPlaylist.ClientWidth), Logical(pnlPlaylist.ClientHeight));
-    PlaceMirrored(lblPlaylistHeading, 16, 12, 120, 20);
+    PlaceMirrored(lblPlaylistHeading, 16, 10, 140, 24); // room for Arabic descenders
     PlaceMirrored(btnClosePlaylist, Logical(cardPlaylist.Width) - 34, 10, 24, 24);
     PlaceMirrored(lstPlaylist, 10, 42, Logical(cardPlaylist.Width) - 34, Logical(cardPlaylist.Height) - 88);
 
@@ -2368,6 +2496,7 @@ begin
     lblAudioArtist.Width:=cardAudioMode.Width-40;
     lblAudioAlbum.Width:=cardAudioMode.Width-40;
     pbVisualizer.Width:=cardAudioMode.Width-40;
+    if Assigned(lblAudioLyric) then lblAudioLyric.Width:=cardAudioMode.Width-40;
   end;
   finally
     if DeferCount > 0 then
@@ -2546,15 +2675,20 @@ begin
     else PreviousTime:=Max(Int64(0),libvlc_media_player_get_time(FMediaPlayer));
     if not FSeekGestureActive then FSeekGestureStart:=PreviousTime;
     PreviousTime:=FSeekGestureStart;
+    var WasDragging:=FSeekGestureActive;
     FSeekGestureActive:=(Sender is TModernSeekBar) and TModernSeekBar(Sender).IsDragging;
+    if not WasDragging then FDragSeekTarget:=-1;
     if FSeekGestureActive then
     begin
       // Local files follow the thumb while dragging (SeekTo coalesces, so the
       // picture tracks the newest position); network sources seek on release.
-      if not FCurrentFile.Contains('://') and (FTimeShiftSession = nil) then SeekTo(TargetTime);
+      if not FCurrentFile.Contains('://') and (FTimeShiftSession = nil) then
+      begin SeekTo(TargetTime);FDragSeekTarget:=TargetTime;end;
       Exit;
     end;
-    SeekTo(TargetTime);
+    // Releasing where the drag already seeked: no second seek to the same point.
+    if not (WasDragging and (FDragSeekTarget=TargetTime)) then SeekTo(TargetTime);
+    FDragSeekTarget:=-1;
     ShowOSD(Format('%s%d s   %s   (%d%%)', [IfThen(TargetTime>=PreviousTime,'+',''),
       (TargetTime-PreviousTime) div 1000,FormatTime(TargetTime),Pct]));
   end
@@ -2633,7 +2767,7 @@ begin
   lblAudioTitle.EllipsisPosition := epEndEllipsis;
   lblAudioTitle.Layout := tlCenter;
   lblAudioTitle.ShowAccelChar := False;
-  lblAudioTitle.Font.Name := 'Segoe UI';
+  lblAudioTitle.Font.Name := PlayerUIFont;
   lblAudioTitle.Font.Size := 13;
   lblAudioTitle.Font.Style := [fsBold];
   lblAudioTitle.Font.Color := clWhite;
@@ -2644,33 +2778,33 @@ begin
   lblAudioArtist := TLabel.Create(cardAudioMode);
   lblAudioArtist.Parent := cardAudioMode;
   lblAudioArtist.Left := 20;
-  lblAudioArtist.Top := 254;
+  lblAudioArtist.Top := 252;
   lblAudioArtist.Width := cardAudioMode.Width - 40;
-  lblAudioArtist.Height := 20;
+  lblAudioArtist.Height := 28; // Cairo (Arabic UI font) needs more line height than Segoe UI
   lblAudioArtist.Alignment := taCenter;
   lblAudioArtist.AutoSize := False;
   lblAudioArtist.ShowAccelChar := False;
-  lblAudioArtist.Font.Name := 'Segoe UI';
+  lblAudioArtist.Font.Name := PlayerUIFont;
   lblAudioArtist.Font.Size := 11;
   lblAudioArtist.Font.Style := [fsBold];
   lblAudioArtist.Font.Color := DP_COLOR_ACCENT;
-  lblAudioArtist.Caption := 'Audio Track';
+  lblAudioArtist.Caption := Translate('Audio Track');
   lblAudioArtist.Transparent := True;
 
   // Album Label
   lblAudioAlbum := TLabel.Create(cardAudioMode);
   lblAudioAlbum.Parent := cardAudioMode;
   lblAudioAlbum.Left := 20;
-  lblAudioAlbum.Top := 276;
+  lblAudioAlbum.Top := 280;
   lblAudioAlbum.Width := cardAudioMode.Width - 40;
-  lblAudioAlbum.Height := 20;
+  lblAudioAlbum.Height := 29;
   lblAudioAlbum.Alignment := taCenter;
   lblAudioAlbum.AutoSize := False;
   lblAudioAlbum.ShowAccelChar := False;
-  lblAudioAlbum.Font.Name := 'Segoe UI';
+  lblAudioAlbum.Font.Name := PlayerUIFont;
   lblAudioAlbum.Font.Size := 10;
   lblAudioAlbum.Font.Color := clMedGray;
-  lblAudioAlbum.Caption := 'Music Collection';
+  lblAudioAlbum.Caption := Translate('Music Collection');
   lblAudioAlbum.Transparent := True;
 
   // Modern Audio Spectrum Visualizer
@@ -2683,62 +2817,90 @@ begin
   pbVisualizer.OnPaint := OnVisualizerPaint;
 end;
 
+function AlbumArtRoundPath(X, Y, W, H, R: Single): TGPGraphicsPath;
+begin
+  Result := TGPGraphicsPath.Create;
+  Result.AddArc(X, Y, R * 2, R * 2, 180, 90);
+  Result.AddArc(X + W - R * 2, Y, R * 2, R * 2, 270, 90);
+  Result.AddArc(X + W - R * 2, Y + H - R * 2, R * 2, R * 2, 0, 90);
+  Result.AddArc(X, Y + H - R * 2, R * 2, R * 2, 90, 90);
+  Result.CloseFigure;
+end;
+
+procedure TFrmMain.RoundAlbumArt(Src: TGraphic);
+// Cover drawn with anti-aliased rounded corners (radius of the card) on the card colour.
+var
+  Bmp, Tmp: TBitmap;
+  G: TGPGraphics;
+begin
+  var Size := cardAlbumArt.ClientWidth;
+  Tmp := TBitmap.Create;
+  Bmp := TBitmap.Create;
+  try
+    Tmp.SetSize(Src.Width, Src.Height);
+    Tmp.PixelFormat := pf24bit;
+    Tmp.Canvas.Draw(0, 0, Src);
+    Bmp.SetSize(Size, Size);
+    Bmp.PixelFormat := pf32bit;
+    Bmp.Canvas.Brush.Color := DP_COLOR_SURFACE;
+    Bmp.Canvas.FillRect(Rect(0, 0, Size, Size));
+    G := TGPGraphics.Create(Bmp.Canvas.Handle);
+    var Img := TGPBitmap.Create(Tmp.Handle, Tmp.Palette);
+    var Br := TGPTextureBrush.Create(Img, WrapModeClamp);
+    var P := AlbumArtRoundPath(0, 0, Size, Size, 16);
+    try
+      G.SetSmoothingMode(SmoothingModeAntiAlias);
+      G.SetPixelOffsetMode(PixelOffsetModeHighQuality);
+      var Sc := Max(Size / Tmp.Width, Size / Tmp.Height);
+      Br.TranslateTransform((Size - Tmp.Width * Sc) / 2, (Size - Tmp.Height * Sc) / 2);
+      Br.ScaleTransform(Sc, Sc);
+      G.FillPath(Br, P);
+    finally P.Free; Br.Free; Img.Free; G.Free; end;
+    imgAlbumArt.Picture.Assign(Bmp);
+  finally
+    Bmp.Free; Tmp.Free;
+  end;
+end;
+
 procedure TFrmMain.RenderVectorMusicArt;
+// No cover: a soft rounded card in the palette with a single music note.
 var
   Bmp: TBitmap;
   G: TGPGraphics;
-  Brush: TGPSolidBrush;
-  Pen: TGPPen;
-  Size: Integer;
 begin
-  Size := 170;
+  var Size := cardAlbumArt.ClientWidth;
   Bmp := TBitmap.Create;
   try
     Bmp.SetSize(Size, Size);
     Bmp.PixelFormat := pf32bit;
-
+    Bmp.Canvas.Brush.Color := DP_COLOR_SURFACE;
+    Bmp.Canvas.FillRect(Rect(0, 0, Size, Size));
     G := TGPGraphics.Create(Bmp.Canvas.Handle);
     try
       G.SetSmoothingMode(SmoothingModeAntiAlias);
       G.SetPixelOffsetMode(PixelOffsetModeHighQuality);
-
-      Brush := TGPSolidBrush.Create(MakeColor(255, 20, 24, 32));
+      var C := DP_COLOR_TEXT; // see-through glass tile, like the round glass buttons
+      var P := AlbumArtRoundPath(0, 0, Size, Size, 16);
+      var Br := TGPSolidBrush.Create(MakeColor(20, GetRValue(C), GetGValue(C), GetBValue(C)));
+      try G.FillPath(Br, P); finally Br.Free; P.Free; end;
+      // music note, muted text colour
+      var M := DP_COLOR_MUTED;
+      var NC := MakeColor(200, GetRValue(M), GetGValue(M), GetBValue(M));
+      var K := Size / 170;
+      var NB := TGPSolidBrush.Create(NC);
+      var Pen := TGPPen.Create(NC, 5 * K);
       try
-        G.FillRectangle(Brush, 0, 0, Size, Size);
-      finally
-        Brush.Free;
-      end;
-
-      Brush := TGPSolidBrush.Create(MakeColor(35, 0, 162, 237));
-      try
-        G.FillEllipse(Brush, 25.0, 25.0, 120.0, 120.0);
-      finally
-        Brush.Free;
-      end;
-
-      Brush := TGPSolidBrush.Create(MakeColor(240, 0, 162, 237));
-      try
-        Pen := TGPPen.Create(MakeColor(240, 0, 162, 237), 6.0);
-        try
-          Pen.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
-
-          G.FillEllipse(Brush, 45.0, 105.0, 28.0, 22.0);
-          G.FillEllipse(Brush, 98.0, 92.0, 28.0, 22.0);
-          G.DrawLine(Pen, 70.0, 114.0, 70.0, 52.0);
-          G.DrawLine(Pen, 123.0, 101.0, 123.0, 39.0);
-
-          Pen.SetWidth(9.0);
-          G.DrawLine(Pen, 68.0, 50.0, 125.0, 37.0);
-        finally
-          Pen.Free;
-        end;
-      finally
-        Brush.Free;
-      end;
+        Pen.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
+        G.FillEllipse(NB, 58 * K, 100 * K, 24 * K, 19 * K);
+        G.FillEllipse(NB, 96 * K, 90 * K, 24 * K, 19 * K);
+        G.DrawLine(Pen, 79.5 * K, 108 * K, 79.5 * K, 58 * K);
+        G.DrawLine(Pen, 117.5 * K, 98 * K, 117.5 * K, 48 * K);
+        Pen.SetWidth(8 * K);
+        G.DrawLine(Pen, 79.5 * K, 57 * K, 117.5 * K, 47 * K);
+      finally Pen.Free; NB.Free; end;
     finally
       G.Free;
     end;
-
     imgAlbumArt.Picture.Assign(Bmp);
   finally
     Bmp.Free;
@@ -2854,9 +3016,10 @@ begin
   if LowTitle.EndsWith('.mp3') or LowTitle.EndsWith('.flac') or LowTitle.EndsWith('.wav') or
      LowTitle.EndsWith('.m4a') or LowTitle.EndsWith('.aac') or LowTitle.EndsWith('.ogg') then
     Title := ChangeFileExt(Title, '');
-  if Artist = '' then Artist := 'Audio Track';
-  if Album = '' then Album := 'Music Collection';
+  if Artist = '' then Artist := Translate('Audio Track');
+  if Album = '' then Album := Translate('Music Collection');
 
+  lblAudioTitle.Font.Color := DP_COLOR_TEXT; // was fixed white: invisible on the light theme card
   lblAudioTitle.Caption := Title;
   lblAudioTitle.Hint := Title;
   lblAudioTitle.ShowHint := True;
@@ -2874,11 +3037,15 @@ begin
   // Native metadata can supply a remote artwork URL. Never probe/load that
   // path synchronously; the vector artwork remains available immediately.
   if ArtPath.Contains('://') or MediaPathNeedsBackgroundIO(ArtPath) then ArtPath:='';
+  // LibVLC reports covers embedded in the file as attachment://: read them ourselves.
+  if ((ArtPath = '') or not FileExists(ArtPath)) and not AFilePath.Contains('://') and
+    not MediaPathNeedsBackgroundIO(AFilePath) then ArtPath := ExtractEmbeddedArt(AFilePath);
 
   if (ArtPath <> '') and FileExists(ArtPath) then
   begin
     try
       imgAlbumArt.Picture.LoadFromFile(ArtPath);
+      RoundAlbumArt(imgAlbumArt.Picture.Graphic);
       ArtLoaded := True;
     except
     end;
@@ -2898,6 +3065,7 @@ begin
     begin
       try
         imgAlbumArt.Picture.LoadFromFile(ArtPath);
+        RoundAlbumArt(imgAlbumArt.Picture.Graphic);
         ArtLoaded := True;
       except
       end;
@@ -3362,6 +3530,14 @@ begin
   finally
     Store.Free;
   end;
+  if FTrayCtl <> nil then
+  begin
+    // The mini controller already lives in the notification area: no second icon.
+    ClosePlayerMenus;
+    Hide;
+    UpdateFloatingControls(nil);
+    Exit(True);
+  end;
   if FTrayIcon = nil then
   begin
     FTrayIcon := TTrayIcon.Create(Self);
@@ -3440,6 +3616,21 @@ begin
   cardSeekPreview.Invalidate;
 end;
 
+// Release builds read the real cursor. The isolated QA build (-DQA_HOOK) can
+// take it from VLCQA_CURSOR=x,y because a private desktop has no cursor.
+function FloatingCursorPos(out P: TPoint): Boolean;
+begin
+{$IFDEF QA_HOOK}
+  var Fake := GetEnvironmentVariable('VLCQA_CURSOR').Split([',']);
+  if Length(Fake) = 2 then
+  begin
+    P := Point(StrToIntDef(Fake[0], 0), StrToIntDef(Fake[1], 0));
+    Exit(True);
+  end;
+{$ENDIF}
+  Result := GetCursorPos(P);
+end;
+
 procedure TFrmMain.UpdateFloatingControls(Sender: TObject);
 const
   TimelineColor = $00202020;
@@ -3457,7 +3648,7 @@ begin
   // While the window is dragged or resized the layers stay hidden; they
   // return at the new bounds when the move ends, so nothing trails behind.
   if not FFloatingPlayback or not Visible or FInteractiveSizing or (FResizeHit <> 0) or
-     not GetCursorPos(CursorPos) or not PtInRect(BoundsRect, CursorPos) then
+     not FloatingCursorPos(CursorPos) or not PtInRect(BoundsRect, CursorPos) then
   begin
     HideFloatingLayers;
     Exit;
@@ -3580,6 +3771,47 @@ begin
   end;
 end;
 
+procedure TFrmMain.SaveFloatingBounds;
+begin
+  if WindowState <> wsNormal then Exit;
+  try
+    var Settings := TAppSettings.Create(PlayerDataPath('VLCModern.ini'));
+    try
+      var R := BoundsRect;
+      Settings.WriteInteger('FloatingPlayer', 'Left', R.Left);
+      Settings.WriteInteger('FloatingPlayer', 'Top', R.Top);
+      Settings.WriteInteger('FloatingPlayer', 'Width', R.Width);
+      Settings.WriteInteger('FloatingPlayer', 'Height', R.Height);
+    finally Settings.Free; end;
+  except end;
+end;
+
+function TFrmMain.LoadFloatingBounds(out R: TRect): Boolean;
+var W, H, L, T: Integer;
+begin
+  Result := False; R := TRect.Empty;
+  try
+    var Settings := TAppSettings.Create(PlayerDataPath('VLCModern.ini'));
+    try
+      W := Settings.ReadInteger('FloatingPlayer', 'Width', 0);
+      H := Settings.ReadInteger('FloatingPlayer', 'Height', 0);
+      L := Settings.ReadInteger('FloatingPlayer', 'Left', 0);
+      T := Settings.ReadInteger('FloatingPlayer', 'Top', 0);
+    finally Settings.Free; end;
+    if (W < Constraints.MinWidth) or (H < Constraints.MinHeight) then Exit;
+    R := Rect(L, T, L + W, T + H);
+    // at least a usable part must lie on a monitor that still exists
+    var M := Screen.MonitorFromRect(R, mdNull);
+    if M = nil then Exit;
+    var Area := M.WorkareaRect;
+    var Visible: TRect;
+    if not IntersectRect(Visible, R, Area) then Exit;
+    if (Visible.Width < MulDiv(120, CurrentPPI, 96)) or (Visible.Height < MulDiv(80, CurrentPPI, 96)) then Exit;
+    if (W > Area.Width) or (H > Area.Height) then Exit;
+    Result := True;
+  except Result := False; end;
+end;
+
 procedure TFrmMain.ToggleFloatingPlayback(Sender: TObject);
 const
   PositionFlags = SWP_NOMOVE or SWP_NOSIZE or SWP_NOACTIVATE;
@@ -3587,6 +3819,7 @@ begin
   if FFloatingPlayback then
   begin
     FFloatingPlayback := False;
+    SaveFloatingBounds;
     Color := FFloatingWindowColor;
     var DefaultBorder: DWORD := $FFFFFFFF;
     DwmSetWindowAttribute(Handle, 34, @DefaultBorder, SizeOf(DefaultBorder));
@@ -3639,7 +3872,10 @@ begin
     var Gap := MulDiv(16, CurrentPPI, 96);
     var W := Min(Area.Width, MulDiv(420, CurrentPPI, 96));
     var H := Min(Area.Height, MulDiv(270, CurrentPPI, 96));
-    SetBounds(Max(Area.Left, Area.Right - W - Gap),
+    // Reopen where the user last left the floating window (if still on a screen).
+    var Saved: TRect;
+    if LoadFloatingBounds(Saved) then SetBounds(Saved.Left, Saved.Top, Saved.Width, Saved.Height)
+    else SetBounds(Max(Area.Left, Area.Right - W - Gap),
       Max(Area.Top, Area.Bottom - H - Gap), W, H);
     SetWindowPos(Handle, HWND_TOPMOST, 0, 0, 0, 0, PositionFlags);
   end;
@@ -3779,6 +4015,7 @@ procedure TFrmMain.FormCreate(Sender: TObject);
 begin
   GAppClosing:=False;
   ReloadPlayerPreferences;
+  LocalizeDialogs(Self);
   InitializePremiumCore;
   InitializeAudioRouting;
   EnableDwmRoundedCorners(Handle);
@@ -3964,6 +4201,7 @@ begin
   end;
 
   UpdateRendererMenu(mnuRenderer); // gives Renderer its submenu before the first open
+  InstallFeaturePack;
   tmrUpdate.Enabled := True;
 end;
 
@@ -3978,6 +4216,7 @@ begin
   if not FShownOnce then
   begin
     FShownOnce := True;
+    RestoreAlwaysOnTop;
     if not PlayerSafeMode then StartScheduledUpdateChecks(Self);
     if PlayerSafeMode then
       TThread.ForceQueue(nil,TThreadProcedure(procedure
@@ -4445,9 +4684,15 @@ end;
 
 procedure TFrmMain.FormDestroy(Sender: TObject);
 begin
+  PlatformRuntimeNotice := nil;
   FClosing := True;
   GAppClosing := True;
   FUIReady := False;
+  UnregisterGlobalMediaKeys;
+  FreeAndNil(FDiscord); // clears the Discord status
+  FreeAndNil(FTrayCtl);
+  FreeAndNil(FLB);
+  SetPlaybackPowerRequest(0);
   if FAudioDevices<>nil then FAudioDevices.Cancel;
   FAudioDevices:=nil;
   ClosePremiumCore;
@@ -5474,6 +5719,15 @@ begin
     finally Dump.Free; end;
   end;
   {$ENDIF}
+  // Opt-in diagnostics: VLCM_PLATFORM_TRACE=<file> also writes the engine log beside it.
+  var EngineTrace := GetEnvironmentVariable('VLCM_PLATFORM_TRACE');
+  if EngineTrace <> '' then
+  begin
+    for var I := High(Options) downto 0 do
+      if Options[I] = '--quiet' then Delete(Options, I, 1);
+    Options := Options + [UTF8String('--file-logging'), UTF8String('--logfile=' + EngineTrace + '.vlc.log'),
+      UTF8String('--log-verbose=2'), UTF8String('--verbose=2')];
+  end;
   Key := '';
   SetLength(Args, Length(Options));
   for var I := 0 to High(Options) do
@@ -5731,6 +5985,12 @@ begin
   if FSubtitleMergeTask<>nil then FSubtitleMergeTask.Cancel;
   EndStalkerPulse;
   if FIPTVStateTask <> nil then FIPTVStateTask.Cancel;
+  if (SourceURL = '') and IsPlatformPlaylistURL(AFilePath) then
+  begin
+    // a playlist page opens the chooser (play one or queue all) instead of failing as a video
+    TThread.ForceQueue(nil, procedure begin if not FClosing then BrowsePlatformPlaylist(False, AFilePath); end);
+    Exit;
+  end;
   if (SourceURL = '') and TYtDlpResolver.IsSupportedSiteUrl(AFilePath) then
   begin
     // Save the old identity before replacing it. Do not let old native frames
@@ -5742,17 +6002,37 @@ begin
     FPlatformRenewUsed:=False; FPlatformRenewing:=False; FPlatformLastMS:=0;
     FPlaybackSession.BeginRequest(Descriptor,True);
     var Request := FPlatformRequest;
-    ShowOSD('Preparing video via yt-dlp...');
     var OrigUrl := AFilePath;
     var Alive: TFunc<Boolean> := FPremiumAlive;
+    // The next queue item may already be resolved in the background.
+    var Ready: TPlatformResolvedMedia;
+    if TYtDlpResolver.TakePrefetched(OrigUrl, CurrentPlatformPolicy(OrigUrl), Ready) then
+    begin
+      if GetEnvironmentVariable('VLCM_PLATFORM_TRACE')<>'' then
+        try TFile.AppendAllText(GetEnvironmentVariable('VLCM_PLATFORM_TRACE'),
+          FormatDateTime('hh:nn:ss.zzz',Now)+' prefetch hit'+sLineBreak,TEncoding.UTF8); except end;
+      TThread.ForceQueue(nil, procedure
+        begin
+          if Alive() and (Request=FPlatformRequest) then PlayResolvedPlatform(Ready);
+        end);
+      Exit;
+    end;
+    ShowOSD('Preparing video via yt-dlp...');
+    PlatformRuntimeNotice := ShowComponentDownload;
     TYtDlpResolver.ResolvePlaybackAsync(OrigUrl, CurrentPlatformPolicy(OrigUrl),
       TPlatformPlaybackComplete(procedure(const Resolved: TPlatformResolvedMedia; const ErrorMsg: string; Success: Boolean)
       begin
         if not Alive() or (Request<>FPlatformRequest) then Exit;
+        if FComponentNotice then begin FComponentNotice := False; HidePlaybackOSD; end;
         if Success then PlayResolvedPlatform(Resolved)
         else begin
           FPlaybackSession.Fail(FPlaybackSession.Ticket,'platform_resolve_failed');
-          ShowOSD('Online video: '+ErrorMsg);
+          // A short OSD line was missed by users; keep the failure on screen.
+          var Failure := Translate('Online video')+': '+Translate(ErrorMsg);
+          TThread.ForceQueue(nil, procedure
+            begin
+              if Alive() and (Request=FPlatformRequest) then PlayerMessage(Failure);
+            end);
         end;
       end));
     Exit;
@@ -5910,6 +6190,21 @@ begin
   FBTime := -1;
 
   Utf8Path := UTF8Encode(AFilePath);
+  // YouTube throttles VLC's open-ended range reads; carry finite googlevideo
+  // files through a local chunked bridge. Any failure keeps the direct URL.
+  FPlatformBridgeVideo := nil; FPlatformBridgeAudio := nil;
+  if FPreparedPlatformValid and (GetEnvironmentVariable('VLCM_NO_STREAM_BRIDGE') = '') then
+  begin
+    if PlatformStreamNeedsBridge(AFilePath, FPreparedPlatformMedia.Protocol, FPreparedPlatformMedia.IsLive,
+        FPreparedPlatformMedia.Cookie) and
+      StartPlatformStreamBridge(AFilePath, FPreparedPlatformMedia.UserAgent, FPreparedPlatformMedia.Referrer,
+        FPlatformBridgeVideo, FPreparedPlatformMedia.Cookie) then
+      Utf8Path := UTF8Encode(FPlatformBridgeVideo.URL);
+    if (FPreparedPlatformMedia.AudioURL <> '') and
+      PlatformStreamNeedsBridge(FPreparedPlatformMedia.AudioURL, FPreparedPlatformMedia.AudioProtocol, FPreparedPlatformMedia.IsLive) then
+      StartPlatformStreamBridge(FPreparedPlatformMedia.AudioURL, FPreparedPlatformMedia.UserAgent,
+        FPreparedPlatformMedia.Referrer, FPlatformBridgeAudio);
+  end;
 
   if Pos('://', AFilePath) > 0 then
     FCurrentMedia := libvlc_media_new_location(FVlcInstance, PAnsiChar(Utf8Path))
@@ -5970,6 +6265,7 @@ begin
         if not Assigned(libvlc_media_slaves_add) then
         begin FPlaybackFailed:=True; ShowOSD('The installed VLC runtime cannot attach separate audio before playback.'); Exit; end;
         var AudioURI:=UTF8Encode(FPreparedPlatformMedia.AudioURL);
+        if FPlatformBridgeAudio<>nil then AudioURI:=UTF8Encode(FPlatformBridgeAudio.URL);
         if libvlc_media_slaves_add(FCurrentMedia,1,4,PAnsiChar(AudioURI))<>0 then
         begin FPlaybackFailed:=True; ShowOSD('The selected audio stream could not be attached.'); Exit; end;
       end;
@@ -6295,12 +6591,11 @@ begin
       Options.Add(':avcodec-threads=1');
     end
     else
-    begin
-      Options.Add(':network-caching=200');
-      Options.Add(':live-caching=200');
-      Options.Add(':clock-jitter=0');
-      Options.Add(':clock-synchro=0');
-    end;
+      // Live channels: the same buffer as the other live sources, with LibVLC's
+      // clock recovery left on. 200 ms with clock-jitter/clock-synchro off made
+      // every late burst from the provider a dropped stretch (a freeze every few
+      // seconds on servers that send in chunks).
+      Options.Add(':network-caching=1500');
     var Agent := StalkerStreamUserAgent;
     var Source: TStalkerPlaylistSource;
     if FStalkerSources.TryGetValue(FStalkerPlaylistKey, Source) then
@@ -6377,16 +6672,16 @@ var
 begin
   Dialog := TFileOpenDialog.Create(Self);
   try
-    Dialog.Title := 'Open media';
+    Dialog.Title := Translate('Open media');
     Dialog.Options := [fdoFileMustExist, fdoPathMustExist, fdoAllowMultiSelect];
     with Dialog.FileTypes.Add do
     begin
-      DisplayName := 'Media files';
+      DisplayName := Translate('Media files');
       FileMask := '*.mp4;*.mkv;*.avi;*.mov;*.webm;*.mp3;*.flac;*.wav;*.ogg;*.m4a;*.ts;*.m4v';
     end;
     with Dialog.FileTypes.Add do
     begin
-      DisplayName := 'All files';
+      DisplayName := Translate('All files');
       FileMask := '*.*';
     end;
     if Dialog.Execute(Handle) then
@@ -6414,6 +6709,7 @@ var
   ClipText: string;
 begin
   ClipText := Trim(Vcl.Clipbrd.Clipboard.AsText);
+  if IsPlatformPlaylistURL(ClipText) then begin BrowsePlatformPlaylist(False, ClipText); Exit; end;
   if ClipText <> '' then
   begin
     FPlaylistPaths.Add(ClipText);
@@ -6738,6 +7034,8 @@ begin
           Exit;
         end;
       end;
+      if IsPlatformPlaylistURL(Dlg.SelectedMRL) then
+      begin BrowsePlatformPlaylist(False, Dlg.SelectedMRL); Exit; end;
       FPlaylistPaths.Add(Dlg.SelectedMRL);
       lstPlaylist.Items.Add(Dlg.SelectedMRL);
       PlayMediaAtIndex(FPlaylistPaths.Count - 1, Dlg.Options);
@@ -6905,6 +7203,8 @@ begin
           Exit;
         end;
       end;
+      if IsPlatformPlaylistURL(Dlg.SelectedMRL) then
+      begin BrowsePlatformPlaylist(False, Dlg.SelectedMRL); Exit; end;
       FPlaylistPaths.Add(Dlg.SelectedMRL);
       lstPlaylist.Items.Add(Dlg.SelectedMRL);
       PlayMediaAtIndex(FPlaylistPaths.Count - 1, Dlg.Options);
@@ -6950,6 +7250,8 @@ begin
           Exit;
         end;
       end;
+      if IsPlatformPlaylistURL(Dlg.SelectedMRL) then
+      begin BrowsePlatformPlaylist(False, Dlg.SelectedMRL); Exit; end;
       FPlaylistPaths.Add(Dlg.SelectedMRL);
       lstPlaylist.Items.Add(Dlg.SelectedMRL);
       PlayMediaAtIndex(FPlaylistPaths.Count - 1, Dlg.Options);
@@ -7065,6 +7367,7 @@ begin
     var PrevLang := PlayerLanguageChoice;
     if Dlg.ShowModal = mrOk then
     begin
+      ApplyListenBrainz; // Preferences > Audio shows/hides the ListenBrainz menu
       var Ini := TAppSettings.Create(ExtractFilePath(ParamStr(0)) + 'VLCModern.ini');
       var NewLang: string;
       try
@@ -7424,6 +7727,18 @@ begin
     PlayMediaAtIndex(FCurrentPlaylistIndex - 1)
   else
     PlayMediaAtIndex(FPlaylistPaths.Count - 1);
+end;
+
+procedure TFrmMain.PrefetchNextPlatformItem;
+// Resolve the next online queue item while this one plays, so it starts at once.
+begin
+  if (FPlaylistPaths = nil) or (FPlaylistPaths.Count < 2) or (FCurrentPlaylistIndex < 0) then Exit;
+  var Next := FCurrentPlaylistIndex + 1;
+  if Next >= FPlaylistPaths.Count then
+    if FLoopMode = lmLoopAll then Next := 0 else Exit;
+  var URL := FPlaylistPaths[Next];
+  if (URL = '') or not TYtDlpResolver.IsSupportedSiteUrl(URL) then Exit;
+  try TYtDlpResolver.PrefetchPlayback(URL, CurrentPlatformPolicy(URL)); except end;
 end;
 
 procedure TFrmMain.mnuNextClick(Sender: TObject);
@@ -7954,8 +8269,8 @@ begin
   var Agent := FOnlineVideoAgent;
   var Dialog := TSaveDialog.Create(Self);
   try
-    Dialog.Title := 'Save YouTube Video';
-    Dialog.Filter := 'MP4 video (*.mp4)|*.mp4';
+    Dialog.Title := Translate('Save YouTube Video');
+    Dialog.Filter := LocalizeFilter('MP4 video (*.mp4)|*.mp4');
     Dialog.DefaultExt := 'mp4';
     Dialog.Options := [ofPathMustExist, ofNoChangeDir];
     var Title := Trim(FOnlineVideoTitle);
@@ -9165,6 +9480,32 @@ begin
     SetWindowPos(Handle, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE or SWP_NOSIZE or SWP_NOACTIVATE);
     ShowOSD('Always on Top: OFF');
   end;
+  var Store := TAppSettings.Create(ExtractFilePath(ParamStr(0)) + 'VLCModern.ini');
+  try Store.WriteBool('Window', 'AlwaysOnTop', mnuAlwaysOnTop.Checked);
+  finally Store.Free; end;
+end;
+
+procedure TFrmMain.ShowComponentDownload(Percent: Integer);
+begin
+  if FClosing or GAppClosing then Exit;
+  FComponentNotice := True;
+  var Text := Translate('Downloading YouTube components (first time only):') + ' ' + IntToStr(Percent) + '%';
+  // Stays up until the download result replaces it (downloads are capped at 120 s).
+  ConfigureTextOSD(130000, FSettings.OSDFontSize);
+  ShowOSD(Text);
+  ConfigureTextOSD(FSettings.OSDDuration, FSettings.OSDFontSize);
+end;
+
+procedure TFrmMain.RestoreAlwaysOnTop;
+begin
+  var Store := TAppSettings.Create(ExtractFilePath(ParamStr(0)) + 'VLCModern.ini');
+  try
+    if not Store.ReadBool('Window', 'AlwaysOnTop', False) then Exit;
+  finally Store.Free; end;
+  mnuAlwaysOnTop.Checked := True;
+  if Assigned(popAlwaysOnTop) then popAlwaysOnTop.Checked := True;
+  if Assigned(mnuViewAlwaysOnTop) then mnuViewAlwaysOnTop.Checked := True;
+  SetWindowPos(Handle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE or SWP_NOSIZE or SWP_NOACTIVATE);
 end;
 
 procedure TFrmMain.ApplyAspectRatio(const ARatio: string);
@@ -9346,6 +9687,14 @@ begin
     Exit;
   end;
 
+  if ReadMediaServiceSecret('OpenSubtitlesKey') = '' then
+  begin
+    var Key := '';
+    if not PlayerInput(Translate('OpenSubtitles API key'), Translate('Downloading subtitles needs a free API key from opensubtitles.com (Profile > API consumers). Paste your key here:'),
+      Key, True, True) or (Trim(Key) = '') then Exit;
+    WriteMediaServiceSecret('OpenSubtitlesKey', Trim(Key));
+  end;
+
   TOpenSubtitlesDownloader.CancelPending;
   var RequestedGeneration := FPlatformRequest;
   ShowOSD('Searching OpenSubtitles...');
@@ -9409,8 +9758,8 @@ var
   TargetSRT: string;
 begin
   var RequestedGeneration:=FPlatformRequest;
-  TargetSRT := '';
-  if (FCurrentFile <> '') and (Pos('://', FCurrentFile) = 0) and
+  TargetSRT := LoadedSrtPath; // the subtitle on screen first
+  if (TargetSRT = '') and (FCurrentFile <> '') and (Pos('://', FCurrentFile) = 0) and
     not MediaPathNeedsBackgroundIO(FCurrentFile) then
   begin
     var Base := TPath.Combine(TPath.GetDirectoryName(FCurrentFile), TPath.GetFileNameWithoutExtension(FCurrentFile));
@@ -9432,8 +9781,8 @@ begin
     Exit;
   end;
 
-  var Target:='ar';
-  if not PlayerInput('Translate subtitles','Target language code, for example ar or en:',Target,True) then Exit;
+  var Target:='';
+  if not ChooseTranslationTarget(Target) then Exit;
   if not PlayerConfirm('Translate subtitles',
     'Send the subtitle text to Google Cloud Translation using your configured key? This service may charge your account. The original subtitle file is retained.') then Exit;
   if FClosing or (RequestedGeneration<>FPlatformRequest) then Exit;
@@ -9478,8 +9827,8 @@ var
 begin
   OpenDlg := TOpenDialog.Create(Self);
   try
-    OpenDlg.Title := 'Select 3D LUT Color Profile';
-    OpenDlg.Filter := '3D LUT Files (*.cube;*.3dl;*.lut)|*.cube;*.3dl;*.lut|All Files (*.*)|*.*';
+    OpenDlg.Title := Translate('Select 3D LUT Color Profile');
+    OpenDlg.Filter := LocalizeFilter('3D LUT Files (*.cube;*.3dl;*.lut)|*.cube;*.3dl;*.lut|All Files (*.*)|*.*');
     if ExecutePlayerFileDialog(OpenDlg) then
       Load3DLUTFile(OpenDlg.FileName);
   finally
@@ -9657,8 +10006,8 @@ var
 begin
   OpenDlg := TOpenDialog.Create(Self);
   try
-    OpenDlg.Title := 'Load Custom HLSL / PotPlayer PxShader (.hlsl, .txt)';
-    OpenDlg.Filter := 'HLSL / PotPlayer Shaders (*.hlsl;*.fx;*.txt)|*.hlsl;*.fx;*.txt|All Files (*.*)|*.*';
+    OpenDlg.Title := Translate('Load Custom HLSL / PotPlayer PxShader (.hlsl, .txt)');
+    OpenDlg.Filter := LocalizeFilter('HLSL / PotPlayer Shaders (*.hlsl;*.fx;*.txt)|*.hlsl;*.fx;*.txt|All Files (*.*)|*.*');
     if ExecutePlayerFileDialog(OpenDlg) then
       LoadCustomHLSLShader(OpenDlg.FileName);
   finally
@@ -10611,7 +10960,7 @@ begin
     ShowOSD('Please open a video first');
     Exit;
   end;
-  OpenDialogSub.Title := 'Select Secondary Subtitle (Displays at Top)';
+  OpenDialogSub.Title := Translate('Select Secondary Subtitle (Displays at Top)');
   if ExecutePlayerFileDialog(OpenDialogSub) then
   begin
     if LoadSecondarySubtitleFile(OpenDialogSub.FileName) then
@@ -11779,6 +12128,7 @@ begin
     Item.OnClick := PlaylistMenuClick;
     FPlaylistMenu.Items.Add(Item);
   end;
+  AddPlaylistOrganizeItems(FPlaylistMenu.Items);
   ClosePlayerMenus;
   ShowPlayerMenu(Self, FPlaylistMenu.Items, lstPlaylist.ClientToScreen(Point(X, Y)));
 end;
@@ -11823,22 +12173,20 @@ end;
 
 procedure TFrmMain.btnShuffleClick(Sender: TObject);
 var
-  I, J: Integer;
-  Tmp: string;
+  I, J, Tmp: Integer;
+  Order: TArray<Integer>;
 begin
   if FPlaylistPaths.Count < 2 then Exit;
   Randomize;
-  for I := FPlaylistPaths.Count - 1 downto 1 do
+  SetLength(Order, FPlaylistPaths.Count);
+  for I := 0 to High(Order) do Order[I] := I;
+  for I := High(Order) downto 1 do
   begin
     J := Random(I + 1);
-    Tmp := FPlaylistPaths[I];
-    FPlaylistPaths[I] := FPlaylistPaths[J];
-    FPlaylistPaths[J] := Tmp;
-
-    Tmp := lstPlaylist.Items[I];
-    lstPlaylist.Items[I] := lstPlaylist.Items[J];
-    lstPlaylist.Items[J] := Tmp;
+    Tmp := Order[I]; Order[I] := Order[J]; Order[J] := Tmp;
   end;
+  // Through the order helper so the playing item keeps its index/highlight.
+  ApplyPlaylistOrder(Order);
   ShowOSD('Playlist Shuffled');
 end;
 
@@ -11873,6 +12221,7 @@ begin
     // engine verification runs, but no recorder borrows unloaded bindings.
     PollClosureCore;PollClosureOnline;Exit;
   end;
+  FeaturePackTick;
   PollClosureCore;
   PollClosureOnline;
   PollClosurePlayback;
@@ -12003,8 +12352,7 @@ begin
           1: mnuNextClick(nil); // Play Next File
           2: PlayMediaAtIndex(FCurrentPlaylistIndex); // Loop
           3: Close; // Close Player
-          4: SetSystemPowerState(True, False); // Sleep / Standby
-          5: ExitWindowsEx(EWX_SHUTDOWN or EWX_FORCE, 0); // Shutdown PC
+          4..6: RunPowerAction(FAfterPlayback);
         end;
         Exit;
       end;
@@ -12070,6 +12418,10 @@ begin
       if not FAudioPreferencesApplied then
       begin
         if FSettings.ChannelMode = 0 then FAudioPreferencesApplied := True
+        // Already opened in this mode (engine option): setting it again would
+        // restart the audio output.
+        else if libvlc_audio_get_channel(FMediaPlayer) = FSettings.ChannelMode then
+          FAudioPreferencesApplied := True
         else if libvlc_media_player_get_time(FMediaPlayer) >= 500 then
           FAudioPreferencesApplied := (libvlc_audio_set_channel(FMediaPlayer, FSettings.ChannelMode) = 0) and
             (libvlc_audio_get_channel(FMediaPlayer) = FSettings.ChannelMode);
@@ -12079,6 +12431,10 @@ begin
         for var SubtitlePath in FManualSubtitles do LoadSubtitleFile(SubtitlePath);
         FManualSubtitles.Clear;
       end;
+      if not FPlaybackStarted and (GetEnvironmentVariable('VLCM_PLATFORM_TRACE')<>'') then
+        try TFile.AppendAllText(GetEnvironmentVariable('VLCM_PLATFORM_TRACE'),
+          FormatDateTime('hh:nn:ss.zzz',Now)+' playing'+sLineBreak,TEncoding.UTF8); except end;
+      if not FPlaybackStarted then PrefetchNextPlatformItem;
       FPlaybackStarted := True;
       if Assigned(FClosureDeferredAction) and (FClosureDeferredRequest=FPlatformRequest) then
       begin
@@ -12405,6 +12761,11 @@ begin
       Mi.OnClick := OnClearRecentMediaClick;
       mnuRecentMedia.Add(Mi);
     end;
+    // Taskbar jump list mirrors the local files of this list (never URLs).
+    var JumpFiles: TArray<string>;
+    if FSettings.SaveHistory then
+      for I := 0 to List.Count - 1 do JumpFiles := JumpFiles + [List.ValueFromIndex[I]];
+    UpdatePlayerJumpList(JumpFiles, Translate('Recent'));
   finally
     List.Free;
     Ini.Free;
@@ -13424,6 +13785,10 @@ begin
     end;
   end;
 end;
+
+{$I FeaturePackActions.inc}
+{$I AudioExtrasActions.inc}
+{$I ListenBrainzActions.inc}
 
 initialization
   RegisterClass(TPlayerDockPanel);

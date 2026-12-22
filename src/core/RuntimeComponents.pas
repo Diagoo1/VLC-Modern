@@ -10,6 +10,11 @@ procedure ApplyPendingComponents;
 // UI-thread registration: all legacy entry points open the approved manager.
 procedure SetRuntimeComponentsManager(const Handler:TProc);
 procedure ShowRuntimeComponents(Owner: TForm);
+// Lite: downloads the full LibVLC plugin pack pinned to the bundled libvlc.dll from
+// GitHub (components-v1), verifies size + SHA-256 and stages plugins.pending; it is
+// applied at the next start. Worker thread only. Returns a status text; raises on failure.
+function DownloadFullPlaybackPlugins(const Progress: TProc<string, Integer>): string;
+function FullPlaybackPluginsInstalled: Boolean;
 
 implementation
 
@@ -262,6 +267,32 @@ begin
   finally
     TDirectory.Delete(Stage, True);
   end;
+end;
+
+function DownloadFullPlaybackPlugins(const Progress: TProc<string, Integer>): string;
+begin
+  var Client := THTTPClient.Create;
+  try
+    Client.UserAgent := 'VLCModern';
+    Client.ConnectionTimeout := 10000;
+    Client.ResponseTimeout := 30000;
+    var Response := Client.Get(ReleaseAPI);
+    if Response.StatusCode <> 200 then raise Exception.Create('GitHub is currently unavailable.');
+    var Catalog := TJSONObject.ParseJSONValue(Response.ContentAsString);
+    try
+      if not (Catalog is TJSONObject) then raise Exception.Create('Invalid release information.');
+      var Assets := TJSONObject(Catalog).GetValue<TJSONArray>('assets');
+      if Assets = nil then raise Exception.Create('The release contains no packages.');
+      Result := StageComponent(Client, Assets, True,
+        procedure(const Message: string; Percent: Integer)
+        begin if Assigned(Progress) then Progress(Message, Percent); end);
+    finally Catalog.Free; end;
+  finally Client.Free; end;
+end;
+
+function FullPlaybackPluginsInstalled: Boolean;
+begin
+  Result := HasFullPlaybackPlugins;
 end;
 
 function InstallJavaScriptRuntime(Client: THTTPClient; const Progress: TComponentProgress): string;

@@ -141,6 +141,7 @@ end;
 procedure TFrmConvert.FormCreate(Sender: TObject);
 var Profile: TConversionProfile;
 begin
+  LocalizeDialogs(Self);
   FIsConverting := False;
   cboProfile.Items.BeginUpdate;
   try
@@ -278,7 +279,7 @@ procedure TFrmConvert.btnBrowseDestClick(Sender: TObject);
 var Profile: TConversionProfile;
 begin
   if not ConversionProfile(cboProfile.ItemIndex, Profile) then Exit;
-  SaveDialogDest.Filter := 'Output file (*' + Profile.Extension + ')|*' + Profile.Extension;
+  SaveDialogDest.Filter := LocalizeFilter('Output file (*' + Profile.Extension + ')|*' + Profile.Extension);
   SaveDialogDest.DefaultExt := Copy(Profile.Extension, 2, MaxInt);
   SaveDialogDest.FileName := edtDestination.Text;
   if ExecutePlayerFileDialog(SaveDialogDest) then edtDestination.Text := SaveDialogDest.FileName;

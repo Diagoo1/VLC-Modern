@@ -46,6 +46,12 @@ foreach ($f in $stageManifest.files) {
   }
 }
 & (Join-Path $src 'installer\prepare-lite.ps1') -FullPlugins (Join-Path $full 'plugins') -LitePackage $lite
+# Lite keeps only some plugins: give it its own plugin cache (otherwise LibVLC loads
+# every plugin at each start). cache-gen must sit beside libvlccore.dll; it is removed.
+$cacheGen = 'D:\VLCModern\Build\libvlc-3.0.24\out\vlc-cache-gen.exe'
+if (-not (Test-Path $cacheGen)) { throw "vlc-cache-gen.exe not found: $cacheGen" }
+$liteGen = Join-Path $lite 'vlc-cache-gen.exe'; Copy-Item $cacheGen $liteGen -Force
+try { & $liteGen (Join-Path $lite 'plugins'); if ($LASTEXITCODE) { throw 'vlc-cache-gen failed (Lite)' } } finally { Remove-Item $liteGen -Force }
 
 function Write-Manifest([string]$Root, [string]$Edition) {
   $files = Get-ChildItem $Root -Recurse -File | Where-Object Name -ne 'BUILD_MANIFEST.json' | ForEach-Object {
@@ -58,19 +64,27 @@ function Write-Manifest([string]$Root, [string]$Edition) {
 }
 Write-Manifest $full 'Full'; Write-Manifest $lite 'Lite'
 
-function New-Zip([string]$Zip, [string]$Root, [string]$Prefix) {
+function New-Zip([string]$Zip, [string]$Root, [string]$Prefix, [hashtable]$Extra = @{}) {
   $z = [IO.Compression.ZipFile]::Open($Zip, 'Create')
   try {
     foreach ($f in Get-ChildItem $Root -Recurse -File -Force) {
       $name = $Prefix + $f.FullName.Substring($Root.Length + 1).Replace('\', '/')
       [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($z, $f.FullName, $name, 'Optimal')
     }
+    foreach ($k in $Extra.Keys) {
+      $w = New-Object IO.StreamWriter(($z.CreateEntry($Prefix + $k, 'Optimal')).Open(), (New-Object Text.UTF8Encoding $false))
+      try { $w.Write($Extra[$k]) } finally { $w.Dispose() }
+    }
   } finally { $z.Dispose() }
 }
 
 Step 'portable ZIPs'
+# Portable marker: settings, data and cache live beside VLCModern.exe (PlayerPaths.pas).
+# ZIP only: not in the payload (Setup writes VLCModern.installed.ini instead) and not in
+# BUILD_MANIFEST.json, so the in-app updater never adds or removes it on existing copies.
+$portableMarker = @{ 'VLCModern.portable.ini' = "; VLC Modern portable mode: settings, data and cache are kept in this folder.`r`n; Delete this file to use the per-user Windows profile instead.`r`n" }
 foreach ($e in 'Full', 'Lite') {
-  New-Zip (Join-Path $pub "VLC-Modern-v$ver-Portable-$e-Windows.zip") (Join-Path $payload "$e\VLC-Modern") 'VLC-Modern/'
+  New-Zip (Join-Path $pub "VLC-Modern-v$ver-Portable-$e-Windows.zip") (Join-Path $payload "$e\VLC-Modern") 'VLC-Modern/' $portableMarker
 }
 
 Step 'plugin component (Lite download)'

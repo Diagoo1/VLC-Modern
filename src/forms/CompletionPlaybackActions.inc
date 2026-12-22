@@ -148,6 +148,8 @@ begin
   if FClosing then begin Msg.Result:=0; Exit; end;
   var Command:=(NativeUInt(Msg.LParam) shr 16) and $0FFF;
   case Command of
+    // Mouse side buttons (XBUTTON1/2 arrive as browser back/forward).
+    1, 2: if not HandleExtraMouseButton(Command = 2) then begin inherited DefaultHandler(Msg); Exit; end;
     11: mnuNextClick(nil);
     12: mnuPreviousClick(nil);
     13: mnuStopClick(nil);

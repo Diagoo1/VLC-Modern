@@ -9,6 +9,7 @@ type
     URL, Title, UserAgent, Referrer, Protocol, Extension: string;
     OriginalURL, StableID, FormatID, AudioURL, AudioUserAgent, AudioReferrer,
       AudioProtocol, AudioExtension: string;
+    Cookie: string; // TikTok media CDN only; carried by the local bridge, never by VLC options
     Height, FPS: Integer;
     DurationMS, ExpiresUTC: Int64;
     IsLive, IsSeekable, AudioOnly: Boolean;
@@ -45,6 +46,12 @@ type
     class procedure DownloadCaptionAsync(const Media: TPlatformResolvedMedia; CaptionIndex: Integer;
       OnComplete: TPlatformCaptionComplete);
     class procedure CancelPending;
+    // Resolve the next queue item in the background (own thread, never cancels
+    // or is cancelled by the interactive request). TakePrefetched hands it over
+    // once if URL and policy match and the stream links are still fresh.
+    class procedure PrefetchPlayback(const AUrl: string; const Policy: TPlatformPlaybackPolicy);
+    class function TakePrefetched(const AUrl: string; const Policy: TPlatformPlaybackPolicy;
+      out Media: TPlatformResolvedMedia): Boolean;
     class function Shutdown(TimeoutMS: Cardinal = 1500): Boolean;
   end;
 
@@ -55,10 +62,14 @@ function BuildPlatformCatalogArguments(const JavaScript, URL: string;
 function BuildPlatformPlaylistArguments(const JavaScript, URL: string;
   StartIndex, PageSize: Integer): TArray<string>;
 
+var
+  // Main-thread callback: percentage of a component download in progress.
+  PlatformRuntimeNotice: TProc<Integer> = nil;
+
 implementation
 
 uses Winapi.Windows, System.Classes, System.SyncObjs, System.JSON, System.Net.URLClient,
-  System.Net.HttpClient, System.IOUtils, System.StrUtils, System.Math, System.Hash,
+  System.Net.HttpClient, System.IOUtils, System.StrUtils, System.Math, System.Hash, System.DateUtils, System.RegularExpressions,
   PlatformMediaRuntime, PlatformProcess, PlayerPaths, HTTPReceiveAdapter, SubtitleTextIO;
 
 type
@@ -77,6 +88,7 @@ type
   TResolveKind = (rkPlayback, rkInspect, rkPlaylist, rkCaption);
   TResolveRequest = record
     Generation: UInt64;
+    Prefetch: Boolean;
     Kind: TResolveKind;
     URL, ExpectedStableID: string;
     Policy: TPlatformPlaybackPolicy;
@@ -115,6 +127,12 @@ var
   Pending: TResolveRequest;
   Generation: UInt64;
   Stopping: Boolean;
+  PrefetchGeneration: UInt64;
+  PrefetchRunning: Integer;
+  PrefetchURL, PrefetchKey: string;
+  PrefetchMedia: TPlatformResolvedMedia;
+  PrefetchReady: Boolean;
+  PrefetchTick: UInt64;
 
 constructor TCaptionFileOwner.Create(const Path: string);
 begin inherited Create; FPath := Path; end;
@@ -131,6 +149,31 @@ begin
   Lock.Acquire;
   try Result := Stopping or (Ticket <> Generation);
   finally Lock.Release; end;
+end;
+
+function NormalizePlatformURL(const URL: string): string;
+// vimeo.com/<id> pages need a login in current yt-dlp; the public player page
+// of the same video does not.
+begin
+  Result := URL;
+  var M := TRegEx.Match(URL, '\Ahttps?://(?:www\.)?vimeo\.com/([0-9]{4,12})(?:[/?#].*)?\z', [roIgnoreCase]);
+  if M.Success then Result := 'https://player.vimeo.com/video/' + M.Groups[1].Value;
+end;
+
+function RequestCancelled(const Request: TResolveRequest): Boolean;
+begin
+  if not Request.Prefetch then Exit(Cancelled(Request.Generation));
+  Lock.Acquire;
+  try Result := Stopping or (Request.Generation <> PrefetchGeneration);
+  finally Lock.Release; end;
+end;
+
+function PolicyKey(const Policy: TPlatformPlaybackPolicy): string;
+begin
+  Result := Format('%d|%d|%d|%s|%s|%s|%s|%s|%s|%s|%s|%s', [Policy.MaxHeight, Policy.MaxFPS,
+    Policy.MaxBitrateKbps, BoolToStr(Policy.AudioOnly), BoolToStr(Policy.AllowSeparate),
+    BoolToStr(Policy.PreferAVC), BoolToStr(Policy.AllowVP9), BoolToStr(Policy.AllowAV1),
+    BoolToStr(Policy.AllowHEVC), BoolToStr(Policy.AllowHDR), Policy.FormatID, Policy.CaptionLanguages]);
 end;
 
 function TPlatformResolvedMedia.CanSaveDirectMP4: Boolean;
@@ -221,7 +264,7 @@ begin
   Result := BaseArguments(JavaScript) + ['--no-playlist', '--write-subs', '--write-auto-subs',
     '--sub-langs', NormalizedCaptionLanguages(Policy.CaptionLanguages), '--sub-format', 'vtt/srt',
     '--print', 'VLC_INFO:%(.{id,extractor_key,webpage_url,title,duration,is_live,live_status,http_headers})j',
-    '--print', 'VLC_FORMATS:%(formats.-256:.{format_id,url,ext,protocol,vcodec,acodec,width,height,fps,tbr,dynamic_range,has_drm,http_headers})j',
+    '--print', 'VLC_FORMATS:%(formats.-256:.{format_id,url,ext,protocol,vcodec,acodec,width,height,fps,tbr,dynamic_range,has_drm,http_headers,cookies})j',
     '--print', 'VLC_CHAPTERS:%(chapters.:512.{title,start_time,end_time})j',
     '--print', 'VLC_SUBS:%(requested_subtitles)j',
     '--print', 'VLC_PREVIEWS:%(formats.:8.{format_id,protocol,width,height,fps,rows,columns,has_drm,http_headers,fragments.:256.url,fragments.:256.duration}).196608j', '--', URL];
@@ -251,6 +294,17 @@ begin
   var CaptionOwner: ICaptionFileOwner;
   if (Request.Kind = rkCaption) and (CaptionPath <> '') then
     CaptionOwner := TCaptionFileOwner.Create(CaptionPath);
+  if Request.Prefetch then
+  begin
+    Lock.Acquire;
+    try
+      if not Stopping and (Request.Generation = PrefetchGeneration) and Success then
+      begin
+        PrefetchMedia := Media; PrefetchReady := True; PrefetchTick := GetTickCount64;
+      end;
+    finally Lock.Release; end;
+    Exit;
+  end;
   if Cancelled(Request.Generation) then Exit;
   // A record copy retains all callback/array/string lifetimes through UI dispatch.
   var Owner := Request; var ResolvedMedia := Media; var ResolvedCatalog := Catalog;
@@ -391,10 +445,18 @@ var Exe, JavaScript, Output, ErrorText, CaptionPath: string;
 begin
   Good := False; Media := Default(TPlatformResolvedMedia); Catalog := Default(TPlatformMediaCatalog);
   Page := Default(TPlatformPlaylistPage); CaptionPath := '';
-  Cancel := function: Boolean begin Result := Cancelled(Request.Generation); end;
+  Cancel := function: Boolean begin Result := RequestCancelled(Request); end;
   try
     if Request.Kind = rkCaption then Good := FetchCaption(Request, Cancel, CaptionPath, ErrorText)
-    else if EnsurePlatformRuntime(Cancel, nil, Exe, JavaScript, ErrorText) then
+    else if EnsurePlatformRuntime(Cancel,
+      // Called only while components are being downloaded (first use).
+      procedure(const MessageText: string; Percent: Integer)
+      begin
+        TThread.Queue(nil, procedure
+          begin
+            if Assigned(PlatformRuntimeNotice) then PlatformRuntimeNotice(Percent);
+          end);
+      end, Exe, JavaScript, ErrorText) then
     begin
       if Request.Kind = rkPlaylist then Arguments := BuildPlatformPlaylistArguments(JavaScript, Request.URL, Request.StartIndex, Request.PageSize)
       else Arguments := BuildPlatformCatalogArguments(JavaScript, Request.URL, Request.Policy);
@@ -419,6 +481,7 @@ begin
               Media.Protocol := Video.Protocol; Media.Extension := Video.Extension;
               Media.AudioURL := Audio.URL; Media.AudioUserAgent := Audio.UserAgent;
               Media.AudioReferrer := Audio.Referrer; Media.AudioProtocol := Audio.Protocol;
+              Media.Cookie := Video.Cookie;
               Media.AudioExtension := Audio.Extension; Media.FormatID := Video.FormatID;
               Media.OriginalURL := Request.URL; Media.StableID := Catalog.StableID;
               Media.Height := Video.Height; Media.FPS := Video.FPS; Media.DurationMS := Catalog.DurationMS;
@@ -463,6 +526,7 @@ procedure QueuePlatformRequest(const Input: TResolveRequest);
 var Request: TResolveRequest; Failure: string; Current: TPlatformWorker;
 begin
   Failure := ''; Current := nil; Request := Input;
+  if Request.Kind in [rkPlayback, rkInspect] then Request.URL := NormalizePlatformURL(Request.URL);
   Lock.Acquire;
   try
     Inc(Generation); Pending := Default(TResolveRequest);
@@ -555,14 +619,67 @@ begin
   try Inc(Generation); Pending := Default(TResolveRequest); Wake.SetEvent;
   finally Lock.Release; end;
 end;
+class procedure TYtDlpResolver.PrefetchPlayback(const AUrl: string; const Policy: TPlatformPlaybackPolicy);
+var Request: TResolveRequest;
+begin
+  if not IsSupportedSiteUrl(AUrl) then Exit;
+  Request := Default(TResolveRequest); Request.Kind := rkPlayback; Request.URL := NormalizePlatformURL(AUrl);
+  Request.Policy := Policy; Request.Prefetch := True;
+  var Host := LowerCase(TURI.Create(AUrl).Host);
+  if (Host = 'soundcloud.com') or Host.EndsWith('.soundcloud.com') then Request.Policy.AudioOnly := True;
+  Lock.Acquire;
+  try
+    if Stopping then Exit;
+    if (PrefetchURL = AUrl) and (PrefetchKey = PolicyKey(Policy)) and
+      (PrefetchReady or (PrefetchRunning > 0)) then Exit; // already done or under way
+    Inc(PrefetchGeneration); Request.Generation := PrefetchGeneration;
+    PrefetchURL := AUrl; PrefetchKey := PolicyKey(Policy);
+    PrefetchReady := False; PrefetchMedia := Default(TPlatformResolvedMedia);
+    Inc(PrefetchRunning);
+  finally Lock.Release; end;
+  var Job := Request;
+  var T := TThread.CreateAnonymousThread(
+    procedure
+    begin
+      try ResolveOne(Job, nil);
+      finally Lock.Acquire; try Dec(PrefetchRunning); finally Lock.Release; end; end;
+    end);
+  T.FreeOnTerminate := True;
+  T.Start;
+end;
+
+class function TYtDlpResolver.TakePrefetched(const AUrl: string; const Policy: TPlatformPlaybackPolicy;
+  out Media: TPlatformResolvedMedia): Boolean;
+begin
+  Result := False; Media := Default(TPlatformResolvedMedia);
+  Lock.Acquire;
+  try
+    if PrefetchReady and (PrefetchURL = AUrl) and (PrefetchKey = PolicyKey(Policy)) and
+      (GetTickCount64 - PrefetchTick < 20 * 60 * 1000) then
+    begin
+      // never hand over links that expire within 10 minutes
+      if (PrefetchMedia.ExpiresUTC = 0) or (PrefetchMedia.ExpiresUTC > DateTimeToUnix(Now, False) + 600) then
+      begin Media := PrefetchMedia; Result := True; end;
+    end;
+    PrefetchReady := False; PrefetchURL := ''; PrefetchMedia := Default(TPlatformResolvedMedia);
+  finally Lock.Release; end;
+end;
+
 class function TYtDlpResolver.Shutdown(TimeoutMS: Cardinal): Boolean;
 var Current: TPlatformWorker;
 begin
   Lock.Acquire;
   try
-    Stopping := True; Inc(Generation); Pending := Default(TResolveRequest);
+    Stopping := True; Inc(Generation); Inc(PrefetchGeneration); Pending := Default(TResolveRequest);
     Current := Worker; Wake.SetEvent;
   finally Lock.Release; end;
+  // a prefetch stops its yt-dlp process on the next cancel poll
+  var Until_ := GetTickCount64 + TimeoutMS;
+  while GetTickCount64 < Until_ do
+  begin
+    Lock.Acquire; try if PrefetchRunning = 0 then Break; finally Lock.Release; end;
+    Sleep(20);
+  end;
   Result := (Current = nil) or not Current.FStarted;
   if not Result then Result := WaitForSingleObject(Current.Handle, TimeoutMS) = WAIT_OBJECT_0;
   if Result and (Current <> nil) then TThread.RemoveQueuedEvents(Current);

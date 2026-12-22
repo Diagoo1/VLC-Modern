@@ -49,7 +49,7 @@ type
 
 implementation
 
-uses System.Math;
+uses System.Math{$IFDEF QA_HOOK}, System.SysUtils{$ENDIF};
 
 constructor TFloatingIconLayer.Create(AOwner: TComponent);
 begin
@@ -223,6 +223,20 @@ begin
         G.Free;
         Surface.Free;
       end;
+{$IFDEF QA_HOOK}
+      // QA build only: a private desktop cannot capture layered windows, so the
+      // harness reads the rendered premultiplied BGRA surface from this file.
+      var DumpPath := System.SysUtils.GetEnvironmentVariable('VLCQA_LAYER_DUMP');
+      if DumpPath <> '' then
+      begin
+        var Dump := TFileStream.Create(DumpPath, fmCreate);
+        try
+          Dump.WriteBuffer(W, 4); Dump.WriteBuffer(H, 4); Dump.WriteBuffer(Bits^, W * H * 4);
+        finally
+          Dump.Free;
+        end;
+      end;
+{$ENDIF}
       Blend.BlendOp := AC_SRC_OVER;
       Blend.BlendFlags := 0;
       Blend.SourceConstantAlpha := 255;

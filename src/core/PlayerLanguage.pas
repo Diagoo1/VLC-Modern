@@ -2,7 +2,7 @@ unit PlayerLanguage;
 
 interface
 
-uses CurvedControls, System.SysUtils, Vcl.Controls, Winapi.GDIPOBJ;
+uses CurvedControls, System.SysUtils, System.Classes, Vcl.Controls, Winapi.GDIPOBJ;
 
 const
   PlayerLanguageCodes: array[0..14] of string = ('system', 'en', 'ar', 'fr', 'de', 'es', 'ru',
@@ -25,20 +25,24 @@ function LocalizeMessageText(const Source: string): string;
 function LocalizeWindowsError(Code: Cardinal): string;
 function LocalizeExceptionText(E: Exception): string;
 procedure LocalizeControls(Control: TControl);
+// File-dialog filter: translates each description, keeps the patterns.
+function LocalizeFilter(const Filter: string): string;
+// Filters and titles of the open/save dialogs a form owns (DFM dialogs).
+procedure LocalizeDialogs(Owner: TComponent);
 procedure PlaceLocalized(Control: TControl; Left, Top, Width, Height: Integer);
 
 implementation
 
 uses
-  Winapi.Windows, System.Classes, System.IOUtils, System.JSON, System.TypInfo,
-  System.Generics.Collections, Vcl.Forms, Vcl.StdCtrls, Vcl.Graphics, SettingsStore;
+  Winapi.Windows, System.IOUtils, System.JSON, System.TypInfo,
+  System.Generics.Collections, Vcl.Forms, Vcl.StdCtrls, Vcl.Graphics, Vcl.Dialogs, SettingsStore;
 
 var
   Catalog: TJSONObject;
   CatalogMap: TDictionary<string, string>;
-  Arabic, CairoLoaded, LocalizeInterface: Boolean;
-  CairoRegular, CairoBold: THandle;
-  CairoFontCollection: TGPPrivateFontCollection;
+  Arabic, ArabicFontLoaded, LocalizeInterface: Boolean;
+  ArabicRegular, ArabicBold: THandle;
+  ArabicFontCollection: TGPPrivateFontCollection;
 
 function PlayerLanguageChoice: string;
 var
@@ -69,7 +73,7 @@ begin
   if (Data <> nil) and (Size > 0) then
   begin
     Result := AddFontMemResourceEx(Data, Size, nil, @Count);
-    CairoFontCollection.AddMemoryFont(Data, Size);
+    ArabicFontCollection.AddMemoryFont(Data, Size);
   end;
 end;
 
@@ -108,10 +112,10 @@ begin
   LocalizeInterface := Choice <> 'en';
   if Arabic then
   begin
-    CairoFontCollection := TGPPrivateFontCollection.Create;
-    CairoRegular := LoadFont('PLAYER_CAIRO_REGULAR');
-    CairoBold := LoadFont('PLAYER_CAIRO_BOLD');
-    CairoLoaded := CairoRegular <> 0;
+    ArabicFontCollection := TGPPrivateFontCollection.Create;
+    ArabicRegular := LoadFont('PLAYER_FONT_REGULAR');
+    ArabicBold := LoadFont('PLAYER_FONT_BOLD');
+    ArabicFontLoaded := ArabicRegular <> 0;
   end;
   Resource := TResourceStream.Create(HInstance, ResourceName, RT_RCDATA);
   try
@@ -144,15 +148,15 @@ end;
 
 function PlayerUIFont: string;
 begin
-  if Arabic and CairoLoaded then Result := 'Cairo'
+  if Arabic and ArabicFontLoaded then Result := 'Sidra Pro'
   else Result := 'Segoe UI';
 end;
 
 function PlayerFontFamily: TGPFontFamily;
 begin
-  if CairoLoaded then
+  if ArabicFontLoaded then
   begin
-    Result := TGPFontFamily.Create('Cairo', CairoFontCollection);
+    Result := TGPFontFamily.Create('Sidra Pro', ArabicFontCollection);
     if Ord(Result.GetLastStatus) = 0 then Exit;
     Result.Free;
   end;
@@ -233,6 +237,39 @@ end;
 type
   TLocalizedControlAccess = class(TControl);
 
+function LocalizeFilter(const Filter: string): string;
+begin
+  Result := Filter;
+  if not LocalizeInterface or (Filter = '') then Exit;
+  var Parts := Filter.Split(['|']);
+  for var I := 0 to High(Parts) do
+    if not Odd(I) then
+    begin
+      var Text := Parts[I];
+      var Localized := Translate(Text);
+      var Open := Text.LastIndexOf(' (');
+      if (Localized = Text) and (Open > 0) and Text.EndsWith(')') then
+      begin
+        var Base := Translate(Text.Substring(0, Open));
+        if Base <> Text.Substring(0, Open) then Localized := Base + Text.Substring(Open);
+      end;
+      Parts[I] := Localized;
+    end;
+  Result := string.Join('|', Parts);
+end;
+
+procedure LocalizeDialogs(Owner: TComponent);
+begin
+  if (Owner = nil) or not LocalizeInterface then Exit;
+  for var I := 0 to Owner.ComponentCount - 1 do
+    if Owner.Components[I] is TOpenDialog then
+    begin
+      var D := TOpenDialog(Owner.Components[I]);
+      D.Filter := LocalizeFilter(D.Filter);
+      if D.Title <> '' then D.Title := Translate(D.Title);
+    end;
+end;
+
 procedure LocalizeControls(Control: TControl);
 var
   CaptionInfo: PPropInfo;
@@ -292,8 +329,8 @@ initialization
 finalization
   CatalogMap.Free;
   Catalog.Free;
-  CairoFontCollection.Free;
-  if CairoBold <> 0 then RemoveFontMemResourceEx(CairoBold);
-  if CairoRegular <> 0 then RemoveFontMemResourceEx(CairoRegular);
+  ArabicFontCollection.Free;
+  if ArabicBold <> 0 then RemoveFontMemResourceEx(ArabicBold);
+  if ArabicRegular <> 0 then RemoveFontMemResourceEx(ArabicRegular);
 
 end.

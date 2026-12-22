@@ -34,6 +34,8 @@ begin
     Put('Software\Classes\'+ProgId+'\DefaultIcon','','"'+AppPath+'",0');
     Put('Software\Classes\'+ProgId+'\shell\open','', 'Play with VLC Modern');
     Put('Software\Classes\'+ProgId+'\shell\open\command','',Command);
+    Put('Software\Classes\'+ProgId+'\shell\enqueue','', 'Add to VLC Modern playlist');
+    Put('Software\Classes\'+ProgId+'\shell\enqueue\command','','"'+AppPath+'" /add "%1"');
     Put('Software\Orvana\VLCModern\Capabilities','ApplicationName','VLC Modern');
     Put('Software\Orvana\VLCModern\Capabilities','ApplicationDescription','Video and audio player');
     Put('Software\RegisteredApplications','VLC Modern','Software\Orvana\VLCModern\Capabilities');

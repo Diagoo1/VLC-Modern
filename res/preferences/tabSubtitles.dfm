@@ -5,7 +5,7 @@ object tabSubtitles: TTabSheet
     Left = 12
     Top = 10
     Width = 546
-    Height = 170
+    Height = 180
     Caption = ' Subtitle Typography & Styling '
     TabOrder = 0
     object lblSubFont: TLabel
@@ -24,7 +24,7 @@ object tabSubtitles: TTabSheet
     end
     object lblSubEncoding: TLabel
       Left = 18
-      Top = 84
+      Top = 92
       Width = 84
       Height = 15
       Caption = 'Text Encoding:'
@@ -50,7 +50,7 @@ object tabSubtitles: TTabSheet
     end
     object cboSubEncoding: TPlayerDropList
       Left = 18
-      Top = 104
+      Top = 113
       Width = 220
       Height = 30
       ItemIndex = 0
@@ -64,7 +64,7 @@ object tabSubtitles: TTabSheet
     end
     object chkSubBold: TPlayerCheckBox
       Left = 280
-      Top = 104
+      Top = 113
       Width = 150
       Height = 20
       Caption = 'Bold Subtitles'
@@ -74,7 +74,7 @@ object tabSubtitles: TTabSheet
     end
     object chkSubAutoLoad: TPlayerCheckBox
       Left = 18
-      Top = 138
+      Top = 148
       Width = 350
       Height = 20
       Caption = 'Auto-detect and load subtitles with matching filename'

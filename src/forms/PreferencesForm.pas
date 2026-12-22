@@ -92,6 +92,7 @@ type
     lblDefaultVolume: TLabel;
     lblDefVolVal: TLabel;
     tbDefaultVol: TPlayerSlider;
+    chkListenBrainz: TPlayerCheckBox;
 
     // Tab 4: Subtitles
     tabSubtitles: TTabSheet;
@@ -247,11 +248,11 @@ begin
   FLanguageLabel := TLabel.Create(Self);
   FLanguageLabel.Parent := grpStartup;
   FLanguageLabel.Caption := Translate('Language');
-  FLanguageLabel.SetBounds(cboTheme.Left, MulDiv(82, CurrentPPI, 96), cboTheme.Width, 22);
+  FLanguageLabel.SetBounds(cboTheme.Left, MulDiv(92, CurrentPPI, 96), cboTheme.Width, 22);
   FLanguage := TPlayerDropList.Create(Self);
   FLanguage.Name := 'InterfaceLanguage';
   FLanguage.Parent := grpStartup;
-  FLanguage.SetBounds(cboTheme.Left, MulDiv(104, CurrentPPI, 96), cboTheme.Width, cboTheme.Height);
+  FLanguage.SetBounds(cboTheme.Left, MulDiv(116, CurrentPPI, 96), cboTheme.Width, cboTheme.Height);
   FLanguage.Items.BeginUpdate;
   try
   FLanguage.Items.Add(Translate(PlayerLanguageNames[0]));
@@ -317,17 +318,17 @@ begin
   FPageHeader := TPanel.Create(Self);
   FPageHeader.Parent := pnlMain;
   FPageHeader.Align := alTop;
-  FPageHeader.Height := MulDiv(68, CurrentPPI, 96);
+  FPageHeader.Height := MulDiv(74, CurrentPPI, 96);
   FPageHeader.BevelOuter := bvNone;
   FPageTitle := TLabel.Create(Self);
   FPageTitle.Parent := FPageHeader;
-  FPageTitle.SetBounds(MulDiv(22, CurrentPPI, 96), MulDiv(16, CurrentPPI, 96), 500, 30);
+  FPageTitle.SetBounds(MulDiv(22, CurrentPPI, 96), MulDiv(10, CurrentPPI, 96), 500, MulDiv(34, CurrentPPI, 96));
   FPageTitle.Font.Size := 18;
   FPageTitle.Font.Style := [fsBold];
   FPageTitle.Caption := 'General';
   FPageHint := TLabel.Create(Self);
   FPageHint.Parent := FPageHeader;
-  FPageHint.SetBounds(MulDiv(23, CurrentPPI, 96), MulDiv(48, CurrentPPI, 96), 600, 20);
+  FPageHint.SetBounds(MulDiv(23, CurrentPPI, 96), MulDiv(50, CurrentPPI, 96), 600, MulDiv(20, CurrentPPI, 96));
   FPageHint.Caption := 'Make the player feel like yours.';
   OnShow := AttachEffects;
   FRightColumns := TList<TControl>.Create;
@@ -378,6 +379,10 @@ begin
   FUpdateDay.Enabled := FUpdateSchedule.ItemIndex = 2;
   FUpdateHour.Enabled := FUpdateSchedule.ItemIndex in [1..3];
 end;
+
+// A little air between a section title and what is under it. Content moves down
+// only into the space the group already has, so nothing grows or shifts.
+procedure AirSections(Page: TWinControl; PPI: Integer); forward;
 
 procedure TFrmPreferences.BuildUpdatePage;
   function S(Value: Integer): Integer;
@@ -463,6 +468,11 @@ begin
   var Updater := TFrmAbout.Create(Self);
   Updater.AttachUpdateControls(Self, CheckButton, Status, Track, Fill, ProgressFrame, Percent);
   FUpdateSchedule.OnChange := UpdateScheduleChanged;
+  AirSections(FUpdatePage, CurrentPPI);
+  for var SectionIndex := 0 to FUpdatePage.ControlCount - 1 do
+    if (FUpdatePage.Controls[SectionIndex] is TGroupBox) and Assigned(FGroupDesignTop) then
+      FGroupDesignTop.AddOrSetValue(TGroupBox(FUpdatePage.Controls[SectionIndex]),
+        MulDiv(FUpdatePage.Controls[SectionIndex].Top, 96, CurrentPPI));
   var Ini := TAppSettings.Create(GetIniPath);
   try
     FUpdateSchedule.ItemIndex := EnsureRange(Ini.ReadInteger('Updates','Schedule',0),0,4);
@@ -684,6 +694,38 @@ begin
   end;
 end;
 
+// Every field label keeps the same clear gap above its drop-down. Only the
+// label moves (up), so no page grows. Safe to run repeatedly.
+procedure SpaceFieldLabels(Root: TWinControl; PPI: Integer);
+var Field: TControl; LabelControl: TLabel;
+begin
+  var Gap := MulDiv(7, PPI, 96);
+  for var I := 0 to Root.ControlCount - 1 do
+  begin
+    if Root.Controls[I] is TWinControl then
+      SpaceFieldLabels(TWinControl(Root.Controls[I]), PPI);
+    if not (Root.Controls[I] is TLabel) then Continue;
+    LabelControl := TLabel(Root.Controls[I]);
+    if LabelControl.WordWrap then Continue;
+    // Sidra Pro / Segoe UI line height, which may be less than the control's.
+    var TextHeight := MulDiv(Abs(LabelControl.Font.Height), 147, 100);
+    for var J := 0 to Root.ControlCount - 1 do
+    begin
+      Field := Root.Controls[J];
+      if not ((Field is TPlayerDropList) or (Field is TComboBox)) then Continue;
+      if (Field.Left >= LabelControl.Left + LabelControl.Width) or
+         (LabelControl.Left >= Field.Left + Field.Width) then Continue;
+      var Distance := Field.Top - LabelControl.Top;
+      if (Distance <= 0) or (Distance >= TextHeight + Gap) or
+         (Distance > MulDiv(40, PPI, 96)) then Continue;
+      LabelControl.AutoSize := False;
+      LabelControl.SetBounds(LabelControl.Left, Field.Top - Gap - TextHeight,
+        LabelControl.Width, TextHeight);
+      Break;
+    end;
+  end;
+end;
+
 procedure TFrmPreferences.LayoutSettings(Sender: TObject);
   procedure PlaceIfChanged(Control: TControl; X, Y, W, H: Integer);
   begin
@@ -862,6 +904,7 @@ begin
   lblJumpMedium.Left := cboJumpMedium.Left;
   lblJumpLong.Left := cboJumpLong.Left;
   end;
+  SpaceFieldLabels(PageControlPages, CurrentPPI);
   finally
     if not ActiveOnly then EnableAlign;
     FLayoutBusy := False;
@@ -930,9 +973,55 @@ begin
   Result := ExtractFilePath(ParamStr(0)) + 'VLCModern.ini';
 end;
 
+procedure AirSections(Page: TWinControl; PPI: Integer);
+var Fresh: TList<TGroupBox>;
+begin
+  Fresh := TList<TGroupBox>.Create;
+  try
+    // Top to bottom, so growth above pushes the sections below it. Page.Tag
+    // carries that growth to sections created later (AdvancedSettings).
+    for var I := 0 to Page.ControlCount - 1 do
+      if (Page.Controls[I] is TGroupBox) and
+         (TGroupBox(Page.Controls[I]).HelpKeyword <> 'aired') then
+      begin
+        var Index := 0;
+        while (Index < Fresh.Count) and (Fresh[Index].Top <= Page.Controls[I].Top) do Inc(Index);
+        Fresh.Insert(Index, TGroupBox(Page.Controls[I]));
+      end;
+    for var Group in Fresh do
+    begin
+      Group.HelpKeyword := 'aired';
+      Group.Top := Group.Top + Page.Tag;
+      // Only a field label sits tight under the title; check boxes have room.
+      var First: TControl := nil;
+      var Bottom := 0;
+      for var J := 0 to Group.ControlCount - 1 do
+      begin
+        if (First = nil) or (Group.Controls[J].Top < First.Top) then First := Group.Controls[J];
+        Bottom := System.Math.Max(Bottom, Group.Controls[J].BoundsRect.Bottom);
+      end;
+      if not (First is TLabel) then Continue;
+      var Shift := MulDiv(6, PPI, 96);
+      var Grow := System.Math.Max(0, Bottom + Shift + MulDiv(6, PPI, 96) - Group.Height);
+      Group.DisableAlign;
+      try
+        Group.Height := Group.Height + Grow;
+        for var J := 0 to Group.ControlCount - 1 do
+          Group.Controls[J].Top := Group.Controls[J].Top + Shift;
+      finally
+        Group.EnableAlign;
+      end;
+      Page.Tag := Page.Tag + Grow;
+    end;
+  finally
+    Fresh.Free;
+  end;
+end;
+
 procedure TFrmPreferences.RememberColumns(Page:TTabSheet);
 begin
   if FRightColumns=nil then Exit;
+  AirSections(Page, CurrentPPI);
   for var I:=0 to Page.ControlCount-1 do
     if Page.Controls[I] is TGroupBox then
     begin
@@ -1049,6 +1138,7 @@ begin
   // during the rail animation or forcing a full layout at the final tick.
   if Assigned(FNavigationTimer) and Assigned(FRightColumns) then
     LayoutSettings(FNavigationTimer);
+  SpaceFieldLabels(PageControlPages, CurrentPPI);
 end;
 
 procedure TFrmPreferences.LoadPreferences;
@@ -1145,7 +1235,7 @@ begin
     cboResume.ItemIndex := Ini.ReadInteger('Playback', 'Resume', 0);
     cboAfterPlayback.ItemIndex := Ini.ReadInteger('Playback', 'AfterPlayback', 0);
     chkSaveHistory.Checked := Ini.ReadBool('Playback', 'SaveHistory', True);
-    chkAutoPlayNext.Checked := Ini.ReadBool('Playback', 'AutoPlayNext', False);
+    chkAutoPlayNext.Checked := Ini.ReadBool('Playback', 'AutoPlayNext', True);
     cboJumpShort.ItemIndex := Ini.ReadInteger('Playback', 'JumpShort', 1);
     cboJumpMedium.ItemIndex := Ini.ReadInteger('Playback', 'JumpMedium', 1);
     cboJumpLong.ItemIndex := Ini.ReadInteger('Playback', 'JumpLong', 1);
@@ -1168,6 +1258,7 @@ begin
     cboChannels.ItemIndex := Ini.ReadInteger('Audio', 'ChannelMode', 0);
     chkRememberVolume.Checked := Ini.ReadBool('Audio', 'RememberVolume', True);
     chkNormalizer.Checked := Ini.ReadBool('Audio', 'Normalizer', False);
+    chkListenBrainz.Checked := Ini.ReadBool('Audio', 'ListenBrainzEnabled', False);
     tbDefaultVol.Position := Ini.ReadInteger('Audio', 'DefaultVolume', 100);
     lblDefVolVal.Caption := Format('%d%%', [tbDefaultVol.Position]);
 
@@ -1271,6 +1362,7 @@ begin
     Ini.WriteInteger('Audio', 'ChannelMode', cboChannels.ItemIndex);
     Ini.WriteBool('Audio', 'RememberVolume', chkRememberVolume.Checked);
     Ini.WriteBool('Audio', 'Normalizer', chkNormalizer.Checked);
+    Ini.WriteBool('Audio', 'ListenBrainzEnabled', chkListenBrainz.Checked);
     Ini.WriteInteger('Audio', 'DefaultVolume', tbDefaultVol.Position);
 
     end;
@@ -1356,7 +1448,7 @@ begin
   cboResume.ItemIndex := 0;
   cboAfterPlayback.ItemIndex := 0;
   chkSaveHistory.Checked := True;
-  chkAutoPlayNext.Checked := False;
+  chkAutoPlayNext.Checked := True;
   cboJumpShort.ItemIndex := 1;
   cboJumpMedium.ItemIndex := 1;
   cboJumpLong.ItemIndex := 1;
@@ -1373,6 +1465,7 @@ begin
   cboChannels.ItemIndex := 0;
   chkRememberVolume.Checked := True;
   chkNormalizer.Checked := False;
+  chkListenBrainz.Checked := False;
   tbDefaultVol.Position := 100;
   lblDefVolVal.Caption := '100%';
 

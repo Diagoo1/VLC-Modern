@@ -5,7 +5,7 @@ interface
 uses
   Winapi.Windows, Winapi.Messages, System.SysUtils, System.Classes, System.Types,
   Vcl.Controls, Vcl.Graphics, PlayerLanguage,
-  Winapi.GDIPAPI, Winapi.GDIPOBJ;
+  Winapi.GDIPAPI, Winapi.GDIPOBJ, CurvedControls;
 
 type
   TWatermarkKind = (wkNone, wkPlay, wkPause);
@@ -318,79 +318,16 @@ begin
         RingPen.Free;
       end;
 
-      IconBrush := TGPSolidBrush.Create(MakeColor(255, 255, 255, 255));
-      try
-        if FKind = wkPause then
-        begin
-          Path := TGPGraphicsPath.Create;
-          try
-            // Drop shadow
-            ShadowBrush := TGPSolidBrush.Create(MakeColor(90, 0, 0, 0));
-            try
-              Path.AddArc(37.0 * Scale + 1.5, 34.0 * Scale + 1.5, 7.0 * Scale, 7.0 * Scale, 180, 90);
-              Path.AddArc(49.0 * Scale + 1.5, 34.0 * Scale + 1.5, 7.0 * Scale, 7.0 * Scale, 270, 90);
-              Path.AddArc(49.0 * Scale + 1.5, 75.0 * Scale + 1.5, 7.0 * Scale, 7.0 * Scale, 0, 90);
-              Path.AddArc(37.0 * Scale + 1.5, 75.0 * Scale + 1.5, 7.0 * Scale, 7.0 * Scale, 90, 90);
-              Path.CloseFigure;
-
-              Path.AddArc(60.0 * Scale + 1.5, 34.0 * Scale + 1.5, 7.0 * Scale, 7.0 * Scale, 180, 90);
-              Path.AddArc(72.0 * Scale + 1.5, 34.0 * Scale + 1.5, 7.0 * Scale, 7.0 * Scale, 270, 90);
-              Path.AddArc(72.0 * Scale + 1.5, 75.0 * Scale + 1.5, 7.0 * Scale, 7.0 * Scale, 0, 90);
-              Path.AddArc(60.0 * Scale + 1.5, 75.0 * Scale + 1.5, 7.0 * Scale, 7.0 * Scale, 90, 90);
-              Path.CloseFigure;
-              G.FillPath(ShadowBrush, Path);
-            finally
-              ShadowBrush.Free;
-            end;
-
-            // Crisp white pause bars
-            Path.Reset;
-            Path.AddArc(37.0 * Scale, 34.0 * Scale, 7.0 * Scale, 7.0 * Scale, 180, 90);
-            Path.AddArc(49.0 * Scale, 34.0 * Scale, 7.0 * Scale, 7.0 * Scale, 270, 90);
-            Path.AddArc(49.0 * Scale, 75.0 * Scale, 7.0 * Scale, 7.0 * Scale, 0, 90);
-            Path.AddArc(37.0 * Scale, 75.0 * Scale, 7.0 * Scale, 7.0 * Scale, 90, 90);
-            Path.CloseFigure;
-
-            Path.AddArc(60.0 * Scale, 34.0 * Scale, 7.0 * Scale, 7.0 * Scale, 180, 90);
-            Path.AddArc(72.0 * Scale, 34.0 * Scale, 7.0 * Scale, 7.0 * Scale, 270, 90);
-            Path.AddArc(72.0 * Scale, 75.0 * Scale, 7.0 * Scale, 7.0 * Scale, 0, 90);
-            Path.AddArc(60.0 * Scale, 75.0 * Scale, 7.0 * Scale, 7.0 * Scale, 90, 90);
-            Path.CloseFigure;
-            G.FillPath(IconBrush, Path);
-          finally
-            Path.Free;
-          end;
-        end
-        else if FKind = wkPlay then
-        begin
-          Path := TGPGraphicsPath.Create;
-          try
-            // Drop shadow
-            ShadowBrush := TGPSolidBrush.Create(MakeColor(90, 0, 0, 0));
-            try
-              Pts[0].X := 44.0 * Scale + 1.5; Pts[0].Y := 33.0 * Scale + 1.5;
-              Pts[1].X := 83.0 * Scale + 1.5; Pts[1].Y := 58.0 * Scale + 1.5;
-              Pts[2].X := 44.0 * Scale + 1.5; Pts[2].Y := 83.0 * Scale + 1.5;
-              Path.AddPolygon(PGPPointF(@Pts[0]), 3);
-              G.FillPath(ShadowBrush, Path);
-            finally
-              ShadowBrush.Free;
-            end;
-
-            // Crisp white play triangle
-            Path.Reset;
-            Pts[0].X := 44.0 * Scale; Pts[0].Y := 33.0 * Scale;
-            Pts[1].X := 83.0 * Scale; Pts[1].Y := 58.0 * Scale;
-            Pts[2].X := 44.0 * Scale; Pts[2].Y := 83.0 * Scale;
-            Path.AddPolygon(PGPPointF(@Pts[0]), 3);
-            G.FillPath(IconBrush, Path);
-          finally
-            Path.Free;
-          end;
-        end;
-      finally
-        IconBrush.Free;
+      // Same play / pause shapes as the dock, over a soft drop shadow.
+      var OsdKind := ikPlay;
+      var OsdSize: Single := 92.0 * Scale;
+      if FKind = wkPause then
+      begin
+        OsdKind := ikPause;
+        OsdSize := 80.0 * Scale;
       end;
+      DrawDockIcon(G, OsdKind, 58.0 * Scale + 1.5, 58.0 * Scale + 1.5, OsdSize, 1.0, MakeColor(90, 0, 0, 0));
+      DrawDockIcon(G, OsdKind, 58.0 * Scale, 58.0 * Scale, OsdSize, 1.0, MakeColor(255, 255, 255, 255));
     finally
       G.Free;
     end;

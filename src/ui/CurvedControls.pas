@@ -1,4 +1,4 @@
-﻿unit CurvedControls;
+unit CurvedControls;
 
 interface
 
@@ -286,10 +286,13 @@ type
     FIsDragging: Boolean;
     FIsHovered: Boolean;
     FHoverPos: Single;
+    FDragSeekX: Integer; // last X sent while dragging
     FOnSeek: TOnSeekEvent;
     FOnHover: TSeekHoverEvent;
     FOnLeave: TNotifyEvent;
     FLeaveCheck: TTimer;
+    FMarkers: TArray<Single>;
+    procedure SetMarkers(const Value: TArray<Single>);
     procedure ConfirmMouseLeave(Sender: TObject);
     procedure SetPosition(const Value: Single);
     procedure SetBuffered(const Value: Single);
@@ -305,6 +308,8 @@ type
   public
     constructor Create(AOwner: TComponent); override;
     procedure HandleMouseWheel(WheelDelta: Integer);
+    // Chapter/bookmark ticks, 0..1 of the duration (empty = none).
+    property Markers: TArray<Single> read FMarkers write SetMarkers;
   published
     property Position: Single read FPosition write SetPosition;
     property Buffered: Single read FBuffered write SetBuffered;
@@ -327,6 +332,7 @@ type
     FIsDragging: Boolean;
     FIsHovered: Boolean;
     FOnVolumeChange: TOnVolumeChangeEvent;
+    FVertical: Boolean;
     procedure SetVolume(const Value: Integer);
     procedure CMMouseEnter(var Msg: TMessage); message CM_MOUSEENTER;
     procedure CMMouseLeave(var Msg: TMessage); message CM_MOUSELEAVE;
@@ -344,6 +350,8 @@ type
     property Volume: Integer read FVolume write SetVolume default 100;
     property IsDragging: Boolean read FIsDragging;
     property OnVolumeChange: TOnVolumeChangeEvent read FOnVolumeChange write FOnVolumeChange;
+    // Same look, drawn bottom-to-top (mini player volume popup).
+    property Vertical: Boolean read FVertical write FVertical default False;
     property ShowHint;
     property Enabled;
     property Visible;
@@ -427,6 +435,10 @@ procedure PaintMediaSlider(DC: HDC; const Bounds: TRect; Position, Buffered, Zer
 procedure EnableDwmRoundedCorners(Wnd: HWND);
 procedure EnableWindows11DarkMenus(AFormHandle: HWND);
 
+
+// The single player icon set, shared by every surface that draws these actions.
+function DrawDockIcon(G: TGPGraphics; Kind: TIconKind; CX, CY, Size, StrokeScale: Single;
+  Ink: TGPColor): Boolean;
 
 implementation
 
@@ -670,6 +682,246 @@ begin
   Result.CloseFigure;
 end;
 
+// The speaker and waves crossed by one slash: a clean gap in the speaker, and waves that stop short. The
+// gap is erased on a 4x layer so it stays anti-aliased on any background.
+procedure DrawMutedSpeaker(G: TGPGraphics; CX, CY, Size, Stroke: Single; Ink: TGPColor);
+const Scale = 4;
+begin
+  var Side := Ceil(Size) * Scale;
+  var Layer := TGPBitmap.Create(Side, Side, PixelFormat32bppPARGB);
+  try
+    var L := TGPGraphics.Create(Layer);
+    try
+      L.SetSmoothingMode(SmoothingModeAntiAlias);
+      L.SetPixelOffsetMode(PixelOffsetModeHighQuality);
+      L.Clear(0);
+      DrawPremiumGlyph(L, pgVolume2, Side / 2, Side / 2, Side, Ink, False, Stroke);
+      L.ScaleTransform(Side / 24.0, Side / 24.0);
+      var Pen := TGPPen.Create(MakeColor(0, 0, 0, 0), Stroke + 1.4);
+      var Clear := TGPSolidBrush.Create(MakeColor(0, 0, 0, 0));
+      try
+        // Keep the speaker only, then open a gap under the slash.
+        L.SetCompositingMode(CompositingModeSourceCopy);
+        L.FillRectangle(Clear, 13.5, 0.0, 10.5, 24.0);
+        L.DrawLine(Pen, 1.6, 4.4, 17.6, 20.4);
+        L.SetCompositingMode(CompositingModeSourceOver);
+        Pen.SetColor(Ink);
+        Pen.SetWidth(Stroke);
+        Pen.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
+        L.DrawLine(Pen, 3.0, 3.0, 21.0, 21.0);
+        // Both waves stop just short of the slash.
+        L.DrawArc(Pen, 7.0, 7.0, 10.0, 10.0, -37.0, 56.0);
+        L.DrawArc(Pen, 4.0, 3.0, 18.0, 18.0, -45.0, 74.0);
+      finally
+        Clear.Free;
+        Pen.Free;
+      end;
+    finally
+      L.Free;
+    end;
+    var State := G.Save;
+    try
+      G.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+      G.DrawImage(Layer, MakeRect(CX - Size / 2, CY - Size / 2, Size, Size),
+        0, 0, Side, Side, UnitPixel);
+    finally
+      G.Restore(State);
+    end;
+  finally
+    Layer.Free;
+  end;
+end;
+
+// Player transport and dock icons on a 24x24 grid: soft filled transport
+// shapes, rounded outline volume / fullscreen / playlist / equalizer.
+function DrawDockIcon(G: TGPGraphics; Kind: TIconKind; CX, CY, Size, StrokeScale: Single;
+  Ink: TGPColor): Boolean;
+const Line = 1.7;
+var
+  P: TGPPen;
+  B: TGPSolidBrush;
+  Path: TGPGraphicsPath;
+
+  // Fill plus a round-joined pen of the same ink rounds the corners.
+  procedure Triangle(X1, Y1, X2, Y2, X3, Y3: Single);
+  var Points: array[0..2] of TGPPointF;
+  begin
+    Points[0] := MakePoint(X1, Y1); Points[1] := MakePoint(X2, Y2); Points[2] := MakePoint(X3, Y3);
+    P.SetWidth(2.4);
+    G.FillPolygon(B, PGPPointF(@Points[0]), 3);
+    G.DrawPolygon(P, PGPPointF(@Points[0]), 3);
+  end;
+
+  procedure Block(X, Y, Width, Height, Radius: Single);
+  begin
+    Path.Reset;
+    Path.AddArc(X, Y, Radius * 2, Radius * 2, 180, 90);
+    Path.AddArc(X + Width - Radius * 2, Y, Radius * 2, Radius * 2, 270, 90);
+    Path.AddArc(X + Width - Radius * 2, Y + Height - Radius * 2, Radius * 2, Radius * 2, 0, 90);
+    Path.AddArc(X, Y + Height - Radius * 2, Radius * 2, Radius * 2, 90, 90);
+    Path.CloseFigure;
+    G.FillPath(B, Path);
+  end;
+
+  procedure Stroke(X1, Y1, X2, Y2, Width: Single);
+  begin
+    P.SetWidth(Width);
+    G.DrawLine(P, X1, Y1, X2, Y2);
+  end;
+
+  procedure Outline(X1, Y1, X2, Y2: Single);
+  begin
+    Stroke(X1, Y1, X2, Y2, Line * StrokeScale);
+  end;
+
+  procedure Curve(X1, Y1, X2, Y2, X3, Y3, X4, Y4: Single);
+  begin
+    P.SetWidth(Line * StrokeScale);
+    G.DrawBezier(P, X1, Y1, X2, Y2, X3, Y3, X4, Y4);
+  end;
+
+  procedure Elbow(X1, Y1, X2, Y2, X3, Y3: Single);
+  begin
+    Outline(X1, Y1, X2, Y2);
+    Outline(X2, Y2, X3, Y3);
+  end;
+
+  procedure Corner(X, Y, DX, DY: Single);
+  begin
+    // One rounded fullscreen bracket; DX / DY point from the corner inwards.
+    Path.Reset;
+    Path.AddLine(X + DX * 5, Y, X + DX * 2, Y);
+    Path.AddBezier(X + DX * 2, Y, X + DX * 0.9, Y, X, Y + DY * 0.9, X, Y + DY * 2);
+    Path.AddLine(X, Y + DY * 2, X, Y + DY * 5);
+    P.SetWidth(Line * StrokeScale);
+    G.DrawPath(P, Path);
+  end;
+
+  procedure Slider(X, KnobY: Single);
+  begin
+    Stroke(X, 3.5, X, KnobY - 2.3, Line * StrokeScale);
+    Stroke(X, KnobY + 2.3, X, 20.5, Line * StrokeScale);
+    G.DrawEllipse(P, X - 2.3, KnobY - 2.3, 4.6, 4.6);
+  end;
+
+begin
+  Result := Kind in [ikPlay, ikPause, ikStop, ikPrev, ikNext, ikJumpBack, ikJumpFwd,
+    ikVolume, ikMute, ikEqualizer, ikPlaylist, ikFullscreen,
+    ikClose, ikMaximize, ikRestore, ikMinimize, ikAdd, ikRemove, ikClear, ikRepeat,
+    ikRepeatOne, ikShuffle];
+  if not Result then Exit;
+  case Kind of
+    ikVolume: begin DrawPremiumGlyph(G, pgVolume2, CX, CY, Size, Ink, False, Line * StrokeScale); Exit; end;
+    ikMute: begin DrawMutedSpeaker(G, CX, CY, Size, Line * StrokeScale, Ink); Exit; end;
+    ikPlaylist: begin DrawPremiumGlyph(G, pgListVideo, CX, CY, Size, Ink, False, Line * StrokeScale); Exit; end;
+  end;
+  var State := G.Save;
+  P := TGPPen.Create(Ink, Line);
+  B := TGPSolidBrush.Create(Ink);
+  Path := TGPGraphicsPath.Create;
+  try
+    P.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
+    P.SetLineJoin(LineJoinRound);
+    G.TranslateTransform(CX - Size * 0.5, CY - Size * 0.5);
+    G.ScaleTransform(Size / 24.0, Size / 24.0);
+    case Kind of
+      ikPlay: Triangle(8, 5.5, 18.5, 12, 8, 18.5);
+      ikPause:
+        begin
+          Block(6, 4.5, 4.4, 15, 1.8);
+          Block(13.6, 4.5, 4.4, 15, 1.8);
+        end;
+      ikStop: Block(6, 6, 12, 12, 3);
+      ikPrev:
+        begin
+          Stroke(5.5, 6, 5.5, 18, 2.6);
+          Triangle(18.5, 6.2, 10, 12, 18.5, 17.8);
+        end;
+      ikNext:
+        begin
+          Triangle(5.5, 6.2, 14, 12, 5.5, 17.8);
+          Stroke(18.5, 6, 18.5, 18, 2.6);
+        end;
+      ikJumpBack:
+        begin
+          Triangle(11, 6.5, 3.5, 12, 11, 17.5);
+          Triangle(20.5, 6.5, 13, 12, 20.5, 17.5);
+        end;
+      ikJumpFwd:
+        begin
+          Triangle(3.5, 6.5, 11, 12, 3.5, 17.5);
+          Triangle(13, 6.5, 20.5, 12, 13, 17.5);
+        end;
+      ikFullscreen:
+        begin
+          Corner(3.5, 3.5, 1, 1); Corner(20.5, 3.5, -1, 1);
+          Corner(20.5, 20.5, -1, -1); Corner(3.5, 20.5, 1, -1);
+        end;
+      ikEqualizer:
+        begin
+          Slider(5, 14); Slider(12, 8); Slider(19, 15.5);
+        end;
+      ikClose:
+        begin
+          Outline(5.5, 5.5, 18.5, 18.5); Outline(18.5, 5.5, 5.5, 18.5);
+        end;
+      ikMinimize: Outline(5, 12, 19, 12);
+      ikMaximize:
+        begin
+          Elbow(5.5, 5.5, 18.5, 5.5, 18.5, 18.5);
+          Elbow(18.5, 18.5, 5.5, 18.5, 5.5, 5.5);
+        end;
+      ikRestore:
+        begin
+          Elbow(5, 8.5, 15.5, 8.5, 15.5, 19);
+          Elbow(15.5, 19, 5, 19, 5, 8.5);
+          Elbow(8.5, 5, 19, 5, 19, 15.5);
+        end;
+      ikAdd:
+        begin
+          Outline(5, 12, 19, 12); Outline(12, 5, 12, 19);
+        end;
+      ikRemove: Outline(5, 12, 19, 12);
+      ikClear:
+        begin
+          Outline(3.5, 6, 20.5, 6);
+          Elbow(5.5, 6, 6.5, 20.5, 17.5, 20.5);
+          Outline(17.5, 20.5, 18.5, 6);
+          Elbow(8.5, 6, 8.5, 3, 15.5, 3);
+          Outline(15.5, 3, 15.5, 6);
+          Outline(10, 10.5, 10, 16); Outline(14, 10.5, 14, 16);
+        end;
+      ikRepeat, ikRepeatOne:
+        begin
+          Elbow(17, 2, 21, 6, 17, 10);
+          Outline(21, 6, 7, 6);
+          Curve(7, 6, 4.8, 6, 3, 7.8, 3, 11);
+          Elbow(7, 22, 3, 18, 7, 14);
+          Outline(3, 18, 17, 18);
+          Curve(17, 18, 19.2, 18, 21, 16.2, 21, 13);
+          if Kind = ikRepeatOne then Elbow(11, 10, 12.5, 10, 12.5, 14);
+        end;
+      ikShuffle:
+        begin
+          Elbow(18, 2, 22, 6, 18, 10);
+          Elbow(18, 14, 22, 18, 18, 22);
+          Outline(2, 18, 3.4, 18);
+          Curve(3.4, 18, 4.7, 18, 5.9, 17.4, 6.7, 16.3);
+          Outline(6.7, 16.3, 12.8, 7.7);
+          Curve(12.8, 7.7, 13.5, 6.6, 14.8, 6, 16.1, 6);
+          Outline(16.1, 6, 22, 6);
+          Outline(2, 6, 3.9, 6);
+          Curve(3.9, 6, 5.4, 6, 6.8, 6.9, 7.5, 8.2);
+          Outline(22, 18, 16.1, 18);
+          Curve(16.1, 18, 14.8, 18, 13.5, 17.3, 12.8, 16.2);
+        end;
+    end;
+  finally
+    Path.Free; B.Free; P.Free;
+    G.Restore(State);
+  end;
+end;
+
 procedure TModernVectorButton.DrawVectorIcon(G: TGPGraphics; Kind: TIconKind; CX, CY, Size: Single; PenColor, FillColor: TGPColor);
 var
   Glyph: WideChar;
@@ -686,6 +938,10 @@ var
   R: Single;
   Points: array[0..2] of TGPPointF;
 begin
+  var IconScale := IconStrokeScale;
+  if IconScale <= 0 then IconScale := 1;
+  if not FPremiumIcon and DrawDockIcon(G, Kind, CX, CY, Size, IconScale, PenColor) then Exit;
+
   // Use the shared vector pack on controls that opt in.
 
   if FPremiumIcon then
@@ -818,214 +1074,6 @@ begin
         if Kind = ikStarFilled then G.FillPolygon(B, PGPPointF(@Star[0]), Length(Star))
         else G.DrawPolygon(P, PGPPointF(@Star[0]), Length(Star));
       end;
-      ikPlay:
-      begin
-        // Crisp right-pointing equilateral triangle
-        Points[0].X := CX - R * 0.65;
-        Points[0].Y := CY - R * 0.95;
-        Points[1].X := CX + R * 0.95;
-        Points[1].Y := CY;
-        Points[2].X := CX - R * 0.65;
-        Points[2].Y := CY + R * 0.95;
-        G.FillPolygon(B, PGPPointF(@Points[0]), 3);
-      end;
-
-      ikPause:
-      begin
-        // Two vertical rounded pill bars
-        Path := TGPGraphicsPath.Create;
-        try
-          Path.AddArc(CX - R * 0.75, CY - R * 0.9, R * 0.45, R * 0.45, 180, 180);
-          Path.AddArc(CX - R * 0.75, CY + R * 0.9 - R * 0.45, R * 0.45, R * 0.45, 0, 180);
-          Path.CloseFigure;
-          Path.AddArc(CX + R * 0.30, CY - R * 0.9, R * 0.45, R * 0.45, 180, 180);
-          Path.AddArc(CX + R * 0.30, CY + R * 0.9 - R * 0.45, R * 0.45, R * 0.45, 0, 180);
-          Path.CloseFigure;
-          G.FillPath(B, Path);
-        finally
-          Path.Free;
-        end;
-      end;
-
-      ikStop:
-      begin
-        // Rounded square
-        Path := TGPGraphicsPath.Create;
-        try
-          Path.AddArc(CX - R * 0.7, CY - R * 0.7, R * 0.4, R * 0.4, 180, 90);
-          Path.AddArc(CX + R * 0.7 - R * 0.4, CY - R * 0.7, R * 0.4, R * 0.4, 270, 90);
-          Path.AddArc(CX + R * 0.7 - R * 0.4, CY + R * 0.7 - R * 0.4, R * 0.4, R * 0.4, 0, 90);
-          Path.AddArc(CX - R * 0.7, CY + R * 0.7 - R * 0.4, R * 0.4, R * 0.4, 90, 90);
-          Path.CloseFigure;
-          G.FillPath(B, Path);
-        finally
-          Path.Free;
-        end;
-      end;
-
-      ikPrev:
-      begin
-        // Left vertical bar + left double arrow
-        G.DrawLine(P, CX - R * 0.85, CY - R * 0.85, CX - R * 0.85, CY + R * 0.85);
-        Points[0].X := CX + R * 0.85;
-        Points[0].Y := CY - R * 0.75;
-        Points[1].X := CX - R * 0.05;
-        Points[1].Y := CY;
-        Points[2].X := CX + R * 0.85;
-        Points[2].Y := CY + R * 0.75;
-        G.FillPolygon(B, PGPPointF(@Points[0]), 3);
-
-        Points[0].X := CX + R * 0.05;
-        Points[0].Y := CY - R * 0.75;
-        Points[1].X := CX - R * 0.75;
-        Points[1].Y := CY;
-        Points[2].X := CX + R * 0.05;
-        Points[2].Y := CY + R * 0.75;
-        G.FillPolygon(B, PGPPointF(@Points[0]), 3);
-      end;
-
-      ikNext:
-      begin
-        // Right double arrow + right vertical bar
-        Points[0].X := CX - R * 0.85;
-        Points[0].Y := CY - R * 0.75;
-        Points[1].X := CX + R * 0.05;
-        Points[1].Y := CY;
-        Points[2].X := CX - R * 0.85;
-        Points[2].Y := CY + R * 0.75;
-        G.FillPolygon(B, PGPPointF(@Points[0]), 3);
-
-        Points[0].X := CX - R * 0.05;
-        Points[0].Y := CY - R * 0.75;
-        Points[1].X := CX + R * 0.75;
-        Points[1].Y := CY;
-        Points[2].X := CX - R * 0.05;
-        Points[2].Y := CY + R * 0.75;
-        G.FillPolygon(B, PGPPointF(@Points[0]), 3);
-
-        G.DrawLine(P, CX + R * 0.85, CY - R * 0.85, CX + R * 0.85, CY + R * 0.85);
-      end;
-
-      ikJumpBack:
-      begin
-        // Double solid left arrows (Rewind 10s)
-        Points[0].X := CX;
-        Points[0].Y := CY - R * 0.75;
-        Points[1].X := CX - R * 0.85;
-        Points[1].Y := CY;
-        Points[2].X := CX;
-        Points[2].Y := CY + R * 0.75;
-        G.FillPolygon(B, PGPPointF(@Points[0]), 3);
-
-        Points[0].X := CX + R * 0.85;
-        Points[0].Y := CY - R * 0.75;
-        Points[1].X := CX;
-        Points[1].Y := CY;
-        Points[2].X := CX + R * 0.85;
-        Points[2].Y := CY + R * 0.75;
-        G.FillPolygon(B, PGPPointF(@Points[0]), 3);
-      end;
-
-      ikJumpFwd:
-      begin
-        // Double solid right arrows (Fast Forward 10s)
-        Points[0].X := CX - R * 0.85;
-        Points[0].Y := CY - R * 0.75;
-        Points[1].X := CX;
-        Points[1].Y := CY;
-        Points[2].X := CX - R * 0.85;
-        Points[2].Y := CY + R * 0.75;
-        G.FillPolygon(B, PGPPointF(@Points[0]), 3);
-
-        Points[0].X := CX;
-        Points[0].Y := CY - R * 0.75;
-        Points[1].X := CX + R * 0.85;
-        Points[1].Y := CY;
-        Points[2].X := CX;
-        Points[2].Y := CY + R * 0.75;
-        G.FillPolygon(B, PGPPointF(@Points[0]), 3);
-      end;
-
-      ikVolume:
-      begin
-        // Clean speaker cone + sound waves
-        Points[0].X := CX - R * 0.75;
-        Points[0].Y := CY - R * 0.35;
-        Points[1].X := CX - R * 0.35;
-        Points[1].Y := CY - R * 0.35;
-        Points[2].X := CX + R * 0.10;
-        Points[2].Y := CY - R * 0.75;
-        G.DrawLine(P, CX - R * 0.75, CY - R * 0.35, CX - R * 0.35, CY - R * 0.35);
-        G.DrawLine(P, CX - R * 0.35, CY - R * 0.35, CX + R * 0.10, CY - R * 0.75);
-        G.DrawLine(P, CX + R * 0.10, CY - R * 0.75, CX + R * 0.10, CY + R * 0.75);
-        G.DrawLine(P, CX + R * 0.10, CY + R * 0.75, CX - R * 0.35, CY + R * 0.35);
-        G.DrawLine(P, CX - R * 0.35, CY + R * 0.35, CX - R * 0.75, CY + R * 0.35);
-        G.DrawLine(P, CX - R * 0.75, CY + R * 0.35, CX - R * 0.75, CY - R * 0.35);
-
-        // Sound arcs
-        G.DrawArc(P, CX - R * 0.3, CY - R * 0.45, R * 0.9, R * 0.9, -40, 80);
-        G.DrawArc(P, CX - R * 0.25, CY - R * 0.75, R * 1.1, R * 1.5, -45, 90);
-      end;
-
-      ikMute:
-      begin
-        // Speaker cone with diagonal slash
-        G.DrawLine(P, CX - R * 0.75, CY - R * 0.35, CX - R * 0.35, CY - R * 0.35);
-        G.DrawLine(P, CX - R * 0.35, CY - R * 0.35, CX + R * 0.10, CY - R * 0.75);
-        G.DrawLine(P, CX + R * 0.10, CY - R * 0.75, CX + R * 0.10, CY + R * 0.75);
-        G.DrawLine(P, CX + R * 0.10, CY + R * 0.75, CX - R * 0.35, CY + R * 0.35);
-        G.DrawLine(P, CX - R * 0.35, CY + R * 0.35, CX - R * 0.75, CY + R * 0.35);
-        G.DrawLine(P, CX - R * 0.75, CY + R * 0.35, CX - R * 0.75, CY - R * 0.35);
-
-        // 'X' sound waves
-        G.DrawLine(P, CX + R * 0.35, CY - R * 0.4, CX + R * 0.85, CY + R * 0.4);
-        G.DrawLine(P, CX + R * 0.85, CY - R * 0.4, CX + R * 0.35, CY + R * 0.4);
-      end;
-
-      ikEqualizer:
-      begin
-        // 3 vertical sliders with knob ticks
-        // Slider 1
-        G.DrawLine(P, CX - R * 0.65, CY - R * 0.8, CX - R * 0.65, CY + R * 0.8);
-        G.FillRectangle(B, CX - R * 0.9, CY - R * 0.3, R * 0.5, R * 0.3);
-        // Slider 2
-        G.DrawLine(P, CX, CY - R * 0.8, CX, CY + R * 0.8);
-        G.FillRectangle(B, CX - R * 0.25, CY + R * 0.1, R * 0.5, R * 0.3);
-        // Slider 3
-        G.DrawLine(P, CX + R * 0.65, CY - R * 0.8, CX + R * 0.65, CY + R * 0.8);
-        G.FillRectangle(B, CX + R * 0.4, CY - R * 0.5, R * 0.5, R * 0.3);
-      end;
-
-      ikPlaylist:
-      begin
-        // 3 horizontal lines with left bullets
-        G.FillEllipse(B, CX - R * 0.85, CY - R * 0.65, R * 0.3, R * 0.3);
-        G.DrawLine(P, CX - R * 0.35, CY - R * 0.5, CX + R * 0.85, CY - R * 0.5);
-
-        G.FillEllipse(B, CX - R * 0.85, CY - R * 0.15, R * 0.3, R * 0.3);
-        G.DrawLine(P, CX - R * 0.35, CY, CX + R * 0.85, CY);
-
-        G.FillEllipse(B, CX - R * 0.85, CY + R * 0.35, R * 0.3, R * 0.3);
-        G.DrawLine(P, CX - R * 0.35, CY + R * 0.5, CX + R * 0.85, CY + R * 0.5);
-      end;
-
-      ikFullscreen:
-      begin
-        // 4 corner expand brackets
-        // Top-Left
-        G.DrawLine(P, CX - R * 0.85, CY - R * 0.35, CX - R * 0.85, CY - R * 0.85);
-        G.DrawLine(P, CX - R * 0.85, CY - R * 0.85, CX - R * 0.35, CY - R * 0.85);
-        // Top-Right
-        G.DrawLine(P, CX + R * 0.35, CY - R * 0.85, CX + R * 0.85, CY - R * 0.85);
-        G.DrawLine(P, CX + R * 0.85, CY - R * 0.85, CX + R * 0.85, CY - R * 0.35);
-        // Bottom-Right
-        G.DrawLine(P, CX + R * 0.85, CY + R * 0.35, CX + R * 0.85, CY + R * 0.85);
-        G.DrawLine(P, CX + R * 0.85, CY + R * 0.85, CX + R * 0.35, CY + R * 0.85);
-        // Bottom-Left
-        G.DrawLine(P, CX - R * 0.35, CY + R * 0.85, CX - R * 0.85, CY + R * 0.85);
-        G.DrawLine(P, CX - R * 0.85, CY + R * 0.85, CX - R * 0.85, CY + R * 0.35);
-      end;
-
       ikProfile:
       begin
         G.DrawEllipse(P, CX - R * 0.31, CY - R * 0.77, R * 0.62, R * 0.62);
@@ -1037,109 +1085,6 @@ begin
         G.DrawRectangle(P, CX - R * 0.84, CY - R * 0.62, R * 1.68, R * 1.24);
         G.FillRectangle(B, CX - R * 0.54, CY - R * 0.10, R * 0.61, R * 0.47);
         G.DrawLine(P, CX + R * 0.20, CY + R * 0.20, CX + R * 0.55, CY - R * 0.23);
-      end;
-
-      ikRestore:
-      begin
-        // 2 overlapping window rectangles
-        G.DrawRectangle(P, CX - R * 0.45, CY - R * 0.75, R * 1.0, R * 1.0);
-        G.DrawRectangle(P, CX - R * 0.75, CY - R * 0.45, R * 1.0, R * 1.0);
-      end;
-
-      ikMinimize:
-      begin
-        // Horizontal minus line
-        G.DrawLine(P, CX - R * 0.75, CY, CX + R * 0.75, CY);
-      end;
-
-      ikMaximize:
-      begin
-        // Single window square
-        G.DrawRectangle(P, CX - R * 0.75, CY - R * 0.75, R * 1.5, R * 1.5);
-      end;
-
-      ikClose:
-      begin
-        // Clean diagonal 'X'
-        G.DrawLine(P, CX - R * 0.65, CY - R * 0.65, CX + R * 0.65, CY + R * 0.65);
-        G.DrawLine(P, CX + R * 0.65, CY - R * 0.65, CX - R * 0.65, CY + R * 0.65);
-      end;
-
-      ikAdd:
-      begin
-        // Clean '+'
-        G.DrawLine(P, CX - R * 0.75, CY, CX + R * 0.75, CY);
-        G.DrawLine(P, CX, CY - R * 0.75, CX, CY + R * 0.75);
-      end;
-
-      ikRemove:
-      begin
-        // Clean '-'
-        G.DrawLine(P, CX - R * 0.75, CY, CX + R * 0.75, CY);
-      end;
-
-      ikClear:
-      begin
-        // Minimalist clean trash can
-        G.DrawLine(P, CX - R * 0.7, CY - R * 0.55, CX + R * 0.7, CY - R * 0.55);
-        G.DrawLine(P, CX - R * 0.25, CY - R * 0.75, CX + R * 0.25, CY - R * 0.75);
-        G.DrawLine(P, CX - R * 0.55, CY - R * 0.55, CX - R * 0.45, CY + R * 0.75);
-        G.DrawLine(P, CX - R * 0.45, CY + R * 0.75, CX + R * 0.45, CY + R * 0.75);
-        G.DrawLine(P, CX + R * 0.45, CY + R * 0.75, CX + R * 0.55, CY - R * 0.55);
-        G.DrawLine(P, CX - R * 0.18, CY - R * 0.35, CX - R * 0.15, CY + R * 0.55);
-        G.DrawLine(P, CX + R * 0.18, CY - R * 0.35, CX + R * 0.15, CY + R * 0.55);
-      end;
-
-      ikRepeat, ikRepeatOne:
-      begin
-        // Standard media repeat loop: top arrow right, bottom arrow left
-        G.DrawLine(P, CX - R * 0.6, CY - R * 0.5, CX + R * 0.5, CY - R * 0.5);
-        G.DrawLine(P, CX + R * 0.5, CY - R * 0.5, CX + R * 0.5, CY + R * 0.1);
-        Points[0].X := CX + R * 0.75;
-        Points[0].Y := CY - R * 0.5;
-        Points[1].X := CX + R * 0.35;
-        Points[1].Y := CY - R * 0.8;
-        Points[2].X := CX + R * 0.35;
-        Points[2].Y := CY - R * 0.2;
-        G.FillPolygon(B, PGPPointF(@Points[0]), 3);
-
-        G.DrawLine(P, CX + R * 0.6, CY + R * 0.5, CX - R * 0.5, CY + R * 0.5);
-        G.DrawLine(P, CX - R * 0.5, CY + R * 0.5, CX - R * 0.5, CY - R * 0.1);
-        Points[0].X := CX - R * 0.75;
-        Points[0].Y := CY + R * 0.5;
-        Points[1].X := CX - R * 0.35;
-        Points[1].Y := CY + R * 0.8;
-        Points[2].X := CX - R * 0.35;
-        Points[2].Y := CY + R * 0.2;
-        G.FillPolygon(B, PGPPointF(@Points[0]), 3);
-      end;
-
-      ikShuffle:
-      begin
-        // Crossed arrows with arrowheads
-        G.DrawLine(P, CX - R * 0.75, CY - R * 0.5, CX - R * 0.25, CY - R * 0.5);
-        G.DrawLine(P, CX - R * 0.25, CY - R * 0.5, CX + R * 0.25, CY + R * 0.5);
-        G.DrawLine(P, CX + R * 0.25, CY + R * 0.5, CX + R * 0.65, CY + R * 0.5);
-
-        G.DrawLine(P, CX - R * 0.75, CY + R * 0.5, CX - R * 0.25, CY + R * 0.5);
-        G.DrawLine(P, CX - R * 0.25, CY + R * 0.5, CX + R * 0.25, CY - R * 0.5);
-        G.DrawLine(P, CX + R * 0.25, CY - R * 0.5, CX + R * 0.65, CY - R * 0.5);
-
-        Points[0].X := CX + R * 0.85;
-        Points[0].Y := CY - R * 0.5;
-        Points[1].X := CX + R * 0.5;
-        Points[1].Y := CY - R * 0.75;
-        Points[2].X := CX + R * 0.5;
-        Points[2].Y := CY - R * 0.25;
-        G.FillPolygon(B, PGPPointF(@Points[0]), 3);
-
-        Points[0].X := CX + R * 0.85;
-        Points[0].Y := CY + R * 0.5;
-        Points[1].X := CX + R * 0.5;
-        Points[1].Y := CY + R * 0.25;
-        Points[2].X := CX + R * 0.5;
-        Points[2].Y := CY + R * 0.75;
-        G.FillPolygon(B, PGPPointF(@Points[0]), 3);
       end;
 
       ikStep:
@@ -1500,6 +1445,7 @@ begin
   if Button = mbLeft then
   begin
     FIsDragging := True;
+    FDragSeekX := X;
     FPosition := PosFromX(X);
     Invalidate;
     if Assigned(FOnSeek) then
@@ -1511,8 +1457,11 @@ procedure TModernSeekBar.MouseMove(Shift: TShiftState; X, Y: Integer);
 begin
   inherited;
   FHoverPos := PosFromX(X);
-  if FIsDragging then
+  // Windows also sends WM_MOUSEMOVE without movement (e.g. when the preview
+  // card appears); re-seeking to the same point would replay the same audio.
+  if FIsDragging and (X <> FDragSeekX) then
   begin
+    FDragSeekX := X;
     FPosition := FHoverPos;
     Invalidate;
     if Assigned(FOnSeek) then
@@ -1576,10 +1525,36 @@ begin
   end;
 end;
 
+procedure TModernSeekBar.SetMarkers(const Value: TArray<Single>);
+begin
+  if (Length(Value) = 0) and (Length(FMarkers) = 0) then Exit;
+  FMarkers := Copy(Value);
+  Invalidate;
+end;
+
 procedure TModernSeekBar.Paint;
 begin
   PaintMediaSlider(Canvas.Handle, ClientRect, FPosition, FBuffered, -1, False,
     FIsHovered or FIsDragging, Enabled, CurrentPPI);
+  if Length(FMarkers) = 0 then Exit;
+  var Scale := CurrentPPI / 96;
+  var Padding := Round(10 * Scale);
+  var Track := Width - Padding * 2;
+  if Track <= 0 then Exit;
+  var G := TGPGraphics.Create(Canvas.Handle);
+  var Brush := TGPSolidBrush.Create(MakeGDIColor(DP_COLOR_TEXT, 170)); // theme text colour: visible in light and dark
+  try
+    G.SetSmoothingMode(SmoothingModeAntiAlias);
+    var MidY := Height / 2;
+    var KnobX := Padding + Track * EnsureRange(FPosition, 0.0, 1.0);
+    for var M in FMarkers do
+    begin
+      if (M <= 0.002) or (M >= 0.998) then Continue;
+      var X := Padding + Track * M;
+      if Abs(X - KnobX) < 7 * Scale then Continue; // never draw over the knob
+      G.FillRectangle(Brush, X - Scale, MidY - 4 * Scale, 2 * Scale, 8 * Scale);
+    end;
+  finally Brush.Free; G.Free; end;
 end;
 
 { TModernVolumeSlider }
@@ -1614,6 +1589,11 @@ var
   Ratio: Single;
 begin
   TrackW := Width - 2 * MulDiv(10, CurrentPPI, 96);
+  if FVertical then
+  begin
+    TrackW := Height - 2 * MulDiv(10, CurrentPPI, 96);
+    X := Height - X;
+  end;
   if TrackW <= 0 then
     Result := 0
   else
@@ -1631,7 +1611,7 @@ begin
   if Button = mbLeft then
   begin
     FIsDragging := True;
-    ChangeFromPointer(X);
+    if FVertical then ChangeFromPointer(Y) else ChangeFromPointer(X);
   end;
 end;
 
@@ -1639,7 +1619,7 @@ procedure TModernVolumeSlider.MouseMove(Shift: TShiftState; X, Y: Integer);
 begin
   inherited;
   if FIsDragging then
-    ChangeFromPointer(X);
+    if FVertical then ChangeFromPointer(Y) else ChangeFromPointer(X);
 end;
 
 procedure TModernVolumeSlider.MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
@@ -1648,7 +1628,7 @@ begin
   if Button = mbLeft then
   begin
     FIsDragging := False;
-    ChangeFromPointer(X);
+    if FVertical then ChangeFromPointer(Y) else ChangeFromPointer(X);
   end;
 end;
 
@@ -1689,8 +1669,30 @@ end;
 
 procedure TModernVolumeSlider.Paint;
 begin
-  PaintMediaSlider(Canvas.Handle, ClientRect, FVolume / 200, 0, -1, False,
-    FIsHovered or FIsDragging, Enabled, CurrentPPI, Max(0,(FVolume-100)/100));
+  if not FVertical then
+  begin
+    PaintMediaSlider(Canvas.Handle, ClientRect, FVolume / 200, 0, -1, False,
+      FIsHovered or FIsDragging, Enabled, CurrentPPI, Max(0,(FVolume-100)/100));
+    Exit;
+  end;
+  // Paint the horizontal slider into a buffer, then rotate it 90 degrees counter-clockwise.
+  var Buf := TBitmap.Create;
+  try
+    Buf.PixelFormat := pf32bit;
+    Buf.SetSize(Height, Width);
+    var Bg: TColor := clBtnFace;
+    if Parent is TCustomForm then Bg := TCustomForm(Parent).Color
+    else if Parent <> nil then Bg := Parent.Brush.Color;
+    Buf.Canvas.Brush.Color := Bg;
+    Buf.Canvas.FillRect(Rect(0, 0, Buf.Width, Buf.Height));
+    PaintMediaSlider(Buf.Canvas.Handle, Rect(0, 0, Buf.Width, Buf.Height), FVolume / 200, 0, -1, False,
+      FIsHovered or FIsDragging, Enabled, CurrentPPI, Max(0,(FVolume-100)/100));
+    var Pts: array[0..2] of TPoint;
+    Pts[0] := Point(0, Height);          // buffer top-left    -> bottom-left
+    Pts[1] := Point(0, 0);               // buffer top-right   -> top-left
+    Pts[2] := Point(Width, Height);      // buffer bottom-left -> bottom-right
+    PlgBlt(Canvas.Handle, Pts, Buf.Canvas.Handle, 0, 0, Buf.Width, Buf.Height, 0, 0, 0);
+  finally Buf.Free; end;
 end;
 
 { TModernCardPanel }

@@ -645,7 +645,7 @@ begin
         var Dialog := TSaveDialog.Create(Self);
         try
           Dialog.Title := IPTVText('Export source collection','تصدير مفضلة وتقدم المصدر');
-          Dialog.Filter := 'IPTV collection (*.json)|*.json'; Dialog.DefaultExt := 'json';
+          Dialog.Filter := LocalizeFilter('IPTV collection (*.json)|*.json'); Dialog.DefaultExt := 'json';
           Dialog.Options := Dialog.Options+[ofOverwritePrompt];
           if ExecutePlayerFileDialog(Dialog) then TransferSourceCollection(Dialog.FileName,False,False);
         finally Dialog.Free; end;
@@ -655,7 +655,7 @@ begin
         var Dialog := TOpenDialog.Create(Self);
         try
           Dialog.Title := IPTVText('Import source collection','استيراد مفضلة وتقدم المصدر');
-          Dialog.Filter := 'IPTV collection (*.json)|*.json';
+          Dialog.Filter := LocalizeFilter('IPTV collection (*.json)|*.json');
           if not ExecutePlayerFileDialog(Dialog) then Exit;
           if not PlayerConfirm(Dialog.Title,IPTVText('Merge favorites and viewing progress into the current source? A rollback copy is saved first.',
             'دمج المفضلة وتقدم المشاهدة مع المصدر الحالي؟ سيتم حفظ نسخة رجوع أولًا.')) then Exit;

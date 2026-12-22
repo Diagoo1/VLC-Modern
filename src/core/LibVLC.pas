@@ -126,6 +126,13 @@ type
     libvlc_meta_DiscTotal = 25
   );
 
+  libvlc_chapter_description_t = record
+    i_time_offset: Int64;
+    i_duration: Int64;
+    psz_name: PAnsiChar;
+  end;
+  Plibvlc_chapter_description_t = ^libvlc_chapter_description_t;
+  PPlibvlc_chapter_description_t = ^Plibvlc_chapter_description_t;
   Plibvlc_track_description_t = ^libvlc_track_description_t;
   libvlc_track_description_t = record
     i_id: Integer;
@@ -190,6 +197,8 @@ var
   libvlc_media_parse: procedure(p_md: Plibvlc_media_t); cdecl;
   libvlc_media_parse_with_options: function(p_md: Plibvlc_media_t; parse_flag: Cardinal; timeout: Integer): Integer; cdecl;
   libvlc_media_get_meta: function(p_md: Plibvlc_media_t; e_meta: Integer): PAnsiChar; cdecl;
+  libvlc_media_set_meta: procedure(p_md: Plibvlc_media_t; e_meta: Integer; psz_value: PAnsiChar); cdecl;
+  libvlc_media_save_meta: function(p_md: Plibvlc_media_t): Integer; cdecl;
   libvlc_media_add_option: procedure(p_md: Plibvlc_media_t; psz_options: PAnsiChar); cdecl;
   libvlc_media_add_option_flag: procedure(p_md: Plibvlc_media_t; psz_options: PAnsiChar; i_flags: Cardinal); cdecl;
 
@@ -236,6 +245,9 @@ var
   libvlc_media_player_get_title: function(p_mi: Plibvlc_media_player_t): Integer; cdecl;
   libvlc_media_player_get_title_count: function(p_mi: Plibvlc_media_player_t): Integer; cdecl;
   libvlc_media_player_set_title: procedure(p_mi: Plibvlc_media_player_t; i_title: Integer); cdecl;
+  libvlc_media_player_get_full_chapter_descriptions: function(p_mi: Plibvlc_media_player_t; i_chapters_of_title: Integer; pp_chapters: Pointer): Integer; cdecl;
+  libvlc_chapter_descriptions_release: procedure(p_chapters: Pointer; i_count: Cardinal); cdecl;
+  libvlc_media_player_navigate: procedure(p_mi: Plibvlc_media_player_t; navigate: Cardinal); cdecl;
 
   // Video
   libvlc_video_get_track: function(Player: Plibvlc_media_player_t): Integer; cdecl;
@@ -409,6 +421,8 @@ begin
   @libvlc_media_parse := nil;
   @libvlc_media_parse_with_options := nil;
   @libvlc_media_get_meta := nil;
+  @libvlc_media_set_meta := nil;
+  @libvlc_media_save_meta := nil;
   @libvlc_media_add_option := nil;
   @libvlc_media_add_option_flag := nil;
   @libvlc_media_player_new := nil;
@@ -440,6 +454,9 @@ begin
   @libvlc_media_player_set_chapter := nil;
   @libvlc_media_player_next_chapter := nil;
   @libvlc_media_player_previous_chapter := nil;
+  @libvlc_media_player_get_full_chapter_descriptions := nil;
+  @libvlc_chapter_descriptions_release := nil;
+  @libvlc_media_player_navigate := nil;
   @libvlc_media_player_get_title := nil;
   @libvlc_media_player_get_title_count := nil;
   @libvlc_media_player_set_title := nil;
@@ -802,6 +819,8 @@ begin
     @libvlc_media_parse := GetProc('libvlc_media_parse');
     @libvlc_media_parse_with_options := GetProc('libvlc_media_parse_with_options');
     @libvlc_media_get_meta := GetProc('libvlc_media_get_meta');
+    @libvlc_media_set_meta := GetProc('libvlc_media_set_meta');
+    @libvlc_media_save_meta := GetProc('libvlc_media_save_meta');
     @libvlc_media_add_option := GetProc('libvlc_media_add_option');
     @libvlc_media_add_option_flag := GetProc('libvlc_media_add_option_flag');
   
@@ -837,6 +856,9 @@ begin
     @libvlc_media_player_get_title := GetProc('libvlc_media_player_get_title');
     @libvlc_media_player_get_title_count := GetProc('libvlc_media_player_get_title_count');
     @libvlc_media_player_set_title := GetProc('libvlc_media_player_set_title');
+    @libvlc_media_player_get_full_chapter_descriptions := GetProc('libvlc_media_player_get_full_chapter_descriptions');
+    @libvlc_chapter_descriptions_release := GetProc('libvlc_chapter_descriptions_release');
+    @libvlc_media_player_navigate := GetProc('libvlc_media_player_navigate');
   
     @libvlc_video_get_track := GetProc('libvlc_video_get_track');
     @libvlc_video_get_size := GetProc('libvlc_video_get_size');

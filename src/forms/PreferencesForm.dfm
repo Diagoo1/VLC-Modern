@@ -79,7 +79,7 @@ object FrmPreferences: TFrmPreferences
           Left = 12
           Top = 10
           Width = 546
-          Height = 180
+          Height = 194
           Caption = ' Startup & Instances '
           TabOrder = 0
           object lblTheme: TLabel
@@ -110,7 +110,7 @@ object FrmPreferences: TFrmPreferences
           end
           object chkRememberSize: TPlayerCheckBox
             Left = 18
-            Top = 46
+            Top = 48
             Width = 320
             Height = 18
             Caption = 'Remember window size and position'
@@ -120,7 +120,7 @@ object FrmPreferences: TFrmPreferences
           end
           object chkStartFullscreen: TPlayerCheckBox
             Left = 18
-            Top = 68
+            Top = 72
             Width = 320
             Height = 18
             Caption = 'Start video in Fullscreen mode'
@@ -128,7 +128,7 @@ object FrmPreferences: TFrmPreferences
           end
           object chkBossKeyHide: TPlayerCheckBox
             Left = 18
-            Top = 90
+            Top = 96
             Width = 320
             Height = 18
             Caption = 'Boss Key (F11) hides player and mutes sound'
@@ -138,7 +138,7 @@ object FrmPreferences: TFrmPreferences
           end
           object chkCinemaMode: TPlayerCheckBox
             Left = 18
-            Top = 112
+            Top = 120
             Width = 320
             Height = 18
             Caption = 'Cinema Mode (Frameless / Hide title & menu)'
@@ -146,7 +146,7 @@ object FrmPreferences: TFrmPreferences
           end
           object chkShowMenuBar: TPlayerCheckBox
             Left = 18
-            Top = 134
+            Top = 144
             Width = 220
             Height = 18
             Caption = 'Show Top Menu Bar'
@@ -156,7 +156,7 @@ object FrmPreferences: TFrmPreferences
           end
           object chkShowTitleBar: TPlayerCheckBox
             Left = 260
-            Top = 134
+            Top = 148
             Width = 220
             Height = 18
             Caption = 'Show Title Bar'
@@ -166,7 +166,7 @@ object FrmPreferences: TFrmPreferences
           end
           object chkCloseToTray: TPlayerCheckBox
             Left = 18
-            Top = 156
+            Top = 168
             Width = 240
             Height = 20
             Caption = 'Keep playing in the tray on close'
@@ -175,7 +175,7 @@ object FrmPreferences: TFrmPreferences
         end
         object grpOSD: TGroupBox
           Left = 12
-          Top = 196
+          Top = 210
           Width = 546
           Height = 145
           Caption = ' OSD (On-Screen Display) '
@@ -243,9 +243,9 @@ object FrmPreferences: TFrmPreferences
         end
         object grpMouse: TGroupBox
           Left = 12
-          Top = 348
+          Top = 362
           Width = 546
-          Height = 125
+          Height = 114
           Caption = ' Mouse & Interactions '
           TabOrder = 2
           object lblSingleClick: TLabel

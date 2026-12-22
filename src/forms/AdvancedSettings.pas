@@ -34,7 +34,7 @@ type
 
 implementation
 
-uses System.SysUtils, Winapi.Windows, MainForm, LibVLC, Vcl.Dialogs, PlayerDialogs;
+uses System.SysUtils, Winapi.Windows, MainForm, LibVLC, Vcl.Dialogs, PlayerDialogs, PlayerLanguage;
 
 constructor TAdvancedSettings.CreatePages(AOwner: TComponent; VideoPage, AudioPage, SubtitlePage,
   ProcessingPage, LevelingPage, AppearancePage: TTabSheet);
@@ -80,11 +80,11 @@ begin
   Aspect := Choice(Video, 'Aspect ratio', 'Default|16:9|4:3|16:10|1:1|2.21:1|2.35:1|2.39:1', 18, 26);
   Crop := Choice(Video, 'Crop', Aspect.Items.DelimitedText, 280, 26);
   Zoom := Choice(Video, 'Video size', 'Fit window|50%|100%|150%|200%', 18, 100);
-  var Audio := Group(AudioPage, 'Language and output device', 282, 102);
+  var Audio := Group(AudioPage, 'Language and output device', 254, 98);
   AudioLanguage := Choice(Audio, 'Preferred language codes (next file)', 'Automatic|ara,ar|eng,en|ara,ar,eng,en', 18, 26, False);
   Device := Choice(Audio, 'Audio output device', 'System default', 280, 26);
   Device.OnChange := SelectRuntime;
-  var Tracks := Group(AudioPage, 'Current media', 396, 102);
+  var Tracks := Group(AudioPage, 'Current media', 360, 98);
   AudioTrack := Choice(Tracks, 'Audio track', '', 18, 26);
   AudioTrack.OnChange := SelectRuntime;
   LoadButton(Tracks, 'Load external audio...', True);
@@ -140,10 +140,10 @@ begin
   var Dialog := TOpenDialog.Create(Self);
   try
     Dialog.Options := [ofFileMustExist, ofPathMustExist, ofEnableSizing];
-    if TPlayerTextButton(Sender).Tag = 2 then Dialog.Filter := 'UTF-8 SRT subtitles|*.srt'
+    if TPlayerTextButton(Sender).Tag = 2 then Dialog.Filter := LocalizeFilter('UTF-8 SRT subtitles|*.srt')
     else if TPlayerTextButton(Sender).Tag = 1 then
-      Dialog.Filter := 'Audio files|*.aac;*.ac3;*.dts;*.eac3;*.flac;*.m4a;*.mp3;*.ogg;*.opus;*.wav;*.wma|All files|*.*'
-    else Dialog.Filter := 'Subtitles|*.srt;*.ass;*.ssa;*.vtt;*.sub;*.idx|All files|*.*';
+      Dialog.Filter := LocalizeFilter('Audio files|*.aac;*.ac3;*.dts;*.eac3;*.flac;*.m4a;*.mp3;*.ogg;*.opus;*.wav;*.wma|All files|*.*')
+    else Dialog.Filter := LocalizeFilter('Subtitles|*.srt;*.ass;*.ssa;*.vtt;*.sub;*.idx|All files|*.*');
     if not ExecutePlayerFileDialog(Dialog) then Exit;
     var Loaded: Boolean;
     if TPlayerTextButton(Sender).Tag = 2 then Loaded := FrmMain.LoadSecondarySubtitleFile(Dialog.FileName)

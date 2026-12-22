@@ -34,7 +34,7 @@ type
 
 implementation
 
-uses System.Math, Vcl.Dialogs, Vcl.Graphics;
+uses System.Math, Vcl.Dialogs, Vcl.Graphics, PlayerLanguage;
 
 constructor TfrmIsolatedPlayer.CreateForSource(AOwner:TComponent;const RuntimeDirectory,Source,UserAgent,Referrer:string);
 var ErrorText:string;
@@ -133,7 +133,7 @@ procedure TfrmIsolatedPlayer.AddSubtitle(Sender:TObject);
 var Dialog:TOpenDialog;
 begin
   if FHost=nil then Exit;Dialog:=TOpenDialog.Create(Self);
-  try Dialog.Filter:='Subtitle files|*.srt;*.ass;*.ssa;*.vtt;*.sub|All files|*.*';Dialog.Options:=[ofFileMustExist,ofPathMustExist,ofNoChangeDir];
+  try Dialog.Filter:=LocalizeFilter('Subtitle files|*.srt;*.ass;*.ssa;*.vtt;*.sub|All files|*.*');Dialog.Options:=[ofFileMustExist,ofPathMustExist,ofNoChangeDir];
     if Dialog.Execute then FHost.AddSubtitle(Dialog.FileName);
   finally Dialog.Free;end;
 end;

@@ -5,7 +5,7 @@ object tabAudio: TTabSheet
     Left = 12
     Top = 10
     Width = 546
-    Height = 140
+    Height = 138
     Caption = ' Audio Output & WASAPI '
     TabOrder = 0
     object lblAout: TLabel
@@ -68,12 +68,20 @@ object tabAudio: TTabSheet
       Caption = 'Normalize audio volume'
       TabOrder = 3
     end
+    object chkListenBrainz: TPlayerCheckBox
+      Left = 280
+      Top = 86
+      Width = 250
+      Height = 20
+      Caption = 'Enable ListenBrainz'
+      TabOrder = 4
+    end
   end
   object grpVolumeDef: TGroupBox
     Left = 12
-    Top = 160
+    Top = 156
     Width = 546
-    Height = 110
+    Height = 90
     Caption = ' Default Volume & Maximum Gain '
     TabOrder = 1
     object lblDefaultVolume: TLabel

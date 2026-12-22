@@ -331,8 +331,8 @@ begin
   begin
     var Dialog := TOpenDialog.Create(nil);
     try
-      Dialog.Title := 'Timed thumbnail track for the current video';
-      Dialog.Filter := 'Timed thumbnail tracks|*.vtt;*.m3u8;*.mpd';
+      Dialog.Title := Translate('Timed thumbnail track for the current video');
+      Dialog.Filter := LocalizeFilter('Timed thumbnail tracks|*.vtt;*.m3u8;*.mpd');
       Dialog.Options := [ofFileMustExist, ofPathMustExist, ofNoChangeDir, ofEnableSizing];
       if not Dialog.Execute then Exit;
       Address := Dialog.FileName;

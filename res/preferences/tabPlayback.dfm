@@ -46,7 +46,9 @@ object tabPlayback: TTabSheet
         'Play Next Item in Playlist'
         'Repeat Current Video'
         'Quit Player'
-        'Put Computer to Sleep')
+        'Put Computer to Sleep'
+        'Hibernate Computer'
+        'Shut Down Computer')
     end
     object chkSaveHistory: TPlayerCheckBox
       Left = 18
