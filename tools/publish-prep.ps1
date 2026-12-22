@@ -94,6 +94,11 @@ $pinned = Select-String -Path (Join-Path $src 'src\core\RuntimeComponents.pas') 
 if ($pinned -ne $pluginsZip) { throw "RuntimeComponents.pas pins $pinned but this runtime needs $pluginsZip" }
 New-Zip (Join-Path $pub $pluginsZip) (Join-Path $full 'plugins') ''
 $pluginsSha = (Get-FileHash (Join-Path $pub $pluginsZip)).Hash.ToLowerInvariant()
+# Setup Lite downloads this asset and checks the pinned hash. Once it is on components-v1
+# a rebuilt ZIP differs (plugins.dat), so pin the published file, not the new one.
+$published = gh release view components-v1 -R Diagoo1/VLC-Modern --json assets -q ".assets[]|select(.name==\"$pluginsZip\")|.digest"
+if ($LASTEXITCODE) { throw 'cannot read components-v1 (gh)' }
+if ($published) { $pluginsSha = $published -replace '^sha256:', ''; Remove-Item -LiteralPath (Join-Path $pub $pluginsZip) }
 
 Step 'installers'
 if (-not $Iscc) {
