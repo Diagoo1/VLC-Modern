@@ -10,12 +10,12 @@
 <p><a href="README.md"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/lang-en-off.png" alt="English" height="32"></a><a href="README_AR.md"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/lang-ar-on.png" alt="العربية" height="32"></a></p>
 
 <p>
-  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.21/VLC-Modern-v1.0.21-Setup-Full-Windows.exe"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-setup-ar.png" alt="مثبّت Full" height="58"></a>
-  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.21/VLC-Modern-v1.0.21-Portable-Full-Windows.zip"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-portable-ar.png" alt="محمولة Full" height="58"></a>
+  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.22/VLC-Modern-v1.0.22-Setup-Full-Windows.exe"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-setup-ar.png" alt="مثبّت Full" height="58"></a>
+  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.22/VLC-Modern-v1.0.22-Portable-Full-Windows.zip"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-portable-ar.png" alt="محمولة Full" height="58"></a>
 </p>
 <p>
-  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.21/VLC-Modern-v1.0.21-Setup-Lite-Windows.exe"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-setup-lite-ar.png" alt="مثبّت Lite" height="58"></a>
-  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.21/VLC-Modern-v1.0.21-Portable-Lite-Windows.zip"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-portable-lite-ar.png" alt="محمولة Lite" height="58"></a>
+  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.22/VLC-Modern-v1.0.22-Setup-Lite-Windows.exe"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-setup-lite-ar.png" alt="مثبّت Lite" height="58"></a>
+  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.22/VLC-Modern-v1.0.22-Portable-Lite-Windows.zip"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-portable-lite-ar.png" alt="محمولة Lite" height="58"></a>
 </p>
 <p>
   <img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/windows-ar.png" alt="ويندوز 7 SP1 فأحدث" height="32">
@@ -63,7 +63,7 @@ FFmpeg وأدوات YouTube تنزيلات اختيارية من **الإعدا�
 للتأكد من سلامة الملف قارنه بـ `SHA256SUMS` في صفحة الإصدار:
 
 ```powershell
-Get-FileHash .\VLC-Modern-v1.0.21-Setup-Full-Windows.exe -Algorithm SHA256
+Get-FileHash .\VLC-Modern-v1.0.22-Setup-Full-Windows.exe -Algorithm SHA256
 ```
 
 ## جولة بالصور
@@ -81,10 +81,10 @@ Get-FileHash .\VLC-Modern-v1.0.21-Setup-Full-Windows.exe -Algorithm SHA256
 
 <p align="center"><a href="docs/SCREENSHOTS.md"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/screens-ar.png" alt="كل الصور" height="58"></a></p>
 
-## الجديد في 1.0.21
-- القائمة الجانبية في الإعدادات بقت تترسم صح وهي مفتوحة أو مقفولة.
-- النافذة بقت تتصغّر أكتر بكتير (660×380).
-- ومنذ 1.0.18: أيقونات موحّدة، وخط سدرة للعربي، وإعدادات أوضح، و«دائمًا في المقدمة» بقى يتحفظ، والبرنامج مفتوح المصدر.
+## الجديد في 1.0.22
+- 15 شكل للشريط السفلي، ولون البرنامج على ذوقك، و8 شاشات موسيقى بتتحرك مع الصوت.
+- الأفلام بتفتح وتكمّل أسرع بكتير، وصور المعاينة بتجيب المشهد الصح أسرع.
+- البرنامج بيقفل فورًا، والقنوات المباشرة بتفضل تعيد الاتصال بعد الانقطاع المتكرر.
 
 **[كل الإصدارات ←](https://github.com/Diagoo1/VLC-Modern/releases)**
 

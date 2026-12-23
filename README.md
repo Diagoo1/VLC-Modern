@@ -10,12 +10,12 @@ Video, music, live TV and subtitles in one player, powered by LibVLC.
 <p><a href="README.md"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/lang-en-on.png" alt="English" height="32"></a><a href="README_AR.md"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/lang-ar-off.png" alt="العربية" height="32"></a></p>
 
 <p>
-  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.21/VLC-Modern-v1.0.21-Setup-Full-Windows.exe"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-setup-en.png" alt="Setup Full" height="58"></a>
-  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.21/VLC-Modern-v1.0.21-Portable-Full-Windows.zip"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-portable-en.png" alt="Portable Full" height="58"></a>
+  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.22/VLC-Modern-v1.0.22-Setup-Full-Windows.exe"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-setup-en.png" alt="Setup Full" height="58"></a>
+  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.22/VLC-Modern-v1.0.22-Portable-Full-Windows.zip"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-portable-en.png" alt="Portable Full" height="58"></a>
 </p>
 <p>
-  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.21/VLC-Modern-v1.0.21-Setup-Lite-Windows.exe"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-setup-lite-en.png" alt="Setup Lite" height="58"></a>
-  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.21/VLC-Modern-v1.0.21-Portable-Lite-Windows.zip"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-portable-lite-en.png" alt="Portable Lite" height="58"></a>
+  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.22/VLC-Modern-v1.0.22-Setup-Lite-Windows.exe"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-setup-lite-en.png" alt="Setup Lite" height="58"></a>
+  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.22/VLC-Modern-v1.0.22-Portable-Lite-Windows.zip"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-portable-lite-en.png" alt="Portable Lite" height="58"></a>
 </p>
 <p>
   <img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/windows-en.png" alt="Windows 7 SP1 or newer" height="32">
@@ -61,7 +61,7 @@ FFmpeg and the YouTube helpers are optional downloads in **Preferences → Compo
 To check a download, compare it with `SHA256SUMS` on the release page:
 
 ```powershell
-Get-FileHash .\VLC-Modern-v1.0.21-Setup-Full-Windows.exe -Algorithm SHA256
+Get-FileHash .\VLC-Modern-v1.0.22-Setup-Full-Windows.exe -Algorithm SHA256
 ```
 
 ## Screenshots
@@ -79,10 +79,10 @@ Get-FileHash .\VLC-Modern-v1.0.21-Setup-Full-Windows.exe -Algorithm SHA256
 
 <p align="center"><a href="docs/SCREENSHOTS.md"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/screens-en.png" alt="Every screen" height="58"></a></p>
 
-## New in 1.0.21
-- The Settings sidebar draws correctly whether collapsed or expanded.
-- The window can be made much smaller (660×380).
-- Since 1.0.18: one set of player icons, the Sidra Pro Arabic font, clearer settings, Always on Top is remembered, and the player is open source.
+## New in 1.0.22
+- 15 control bar shapes, your own accent color, and 8 music screens that move with the sound.
+- Films open and resume much faster, and timeline previews show the right scene sooner.
+- The player closes at once, and live channels keep reconnecting after repeated drops.
 
 **[All releases →](https://github.com/Diagoo1/VLC-Modern/releases)**
 

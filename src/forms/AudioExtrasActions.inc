@@ -42,6 +42,20 @@ begin
     FBarsRealItem.Tag := 1; FBarsRealItem.RadioItem := True; FBarsRealItem.GroupIndex := 78;
     FTrayItem.Add(FBarsRealItem);
   end;
+  if Assigned(mnuView) then
+  begin
+    var Screens := NewFeatureItem(Self, 'Audio Screen', 0, nil);
+    mnuView.Add(Screens);
+    FAudioScreen := EnsureRange(FeatureReadInt('AudioScreen', 0), 0, Ord(High(TAudioScreen)));
+    for var I := 0 to Ord(High(TAudioScreen)) do
+    begin
+      var Item := NewFeatureItem(Self, AudioScreenNames[TAudioScreen(I)], 0, FeatureAudioScreenClick);
+      Item.Tag := I; Item.RadioItem := True; Item.GroupIndex := 79;
+      Item.Checked := I = FAudioScreen;
+      Screens.Add(Item);
+    end;
+  end;
+  InstallDockThemes;
   if Assigned(mnuAudio) then
   begin
     var Sep := TMenuItem.Create(Self); Sep.Caption := '-';
@@ -171,6 +185,55 @@ begin
   if not Visible and not FClosing then RestoreFromMiniController;
 end;
 
+// The chosen audio screen covers the classic card while music plays in the main
+// window; the floating and mini players keep their own look.
+procedure TFrmMain.UpdateAudioStage;
+begin
+  // Below this height every choice uses the classic strip: cover, names, bars.
+  var Wanted := FIsAudioOnly and (FAudioScreen > 0) and not FFloatingPlayback and
+    Assigned(cardAudioMode) and cardAudioMode.Visible and
+    (pnlVideoContainer.ClientHeight >= MulDiv(230, CurrentPPI, 96));
+  if not Wanted then
+  begin
+    if FAudioStage <> nil then FAudioStage.Deactivate;
+    Exit;
+  end;
+  if FAudioStage = nil then
+  begin
+    FAudioStage := TAudioStage.Create(Self);
+    FAudioStage.Parent := pnlVideoContainer;
+    FAudioStage.Level := function: Single begin Result := FSignalLevel; end;
+    FAudioStage.Lyric :=
+      function: string
+      begin
+        Result := '';
+        if (lblAudioLyric <> nil) and FLyricsWanted and (Length(FLyrics) > 0) then
+          Result := lblAudioLyric.Caption;
+      end;
+    // Same mouse behaviour as the video surface: pause, full screen, menu, drag.
+    FAudioStage.OnClick := pnlVideoClick;
+    FAudioStage.OnDblClick := pnlVideoDblClick;
+    FAudioStage.OnMouseDown := pnlVideoMouseDown;
+    FAudioStage.OnMouseMove := pnlVideoMouseMove;
+    FAudioStage.OnMouseUp := pnlVideoMouseUp;
+  end;
+  FAudioStage.SetBounds(0, 0, pnlVideoContainer.ClientWidth, pnlVideoContainer.ClientHeight);
+  var Album := '';
+  if FCurrentMedia <> nil then
+    Album := LibVLCMetadataText(FCurrentMedia, Ord(libvlc_meta_Album));
+  FAudioStage.SetTrack(lblAudioTitle.Caption, lblAudioArtist.Caption, Album, FCoverFile,
+    PlayerUIFont, PlayerIsArabic);
+  FAudioStage.Activate(TAudioScreen(FAudioScreen));
+end;
+
+procedure TFrmMain.FeatureAudioScreenClick(Sender: TObject);
+begin
+  FAudioScreen := (Sender as TMenuItem).Tag;
+  (Sender as TMenuItem).Checked := True;
+  FeatureWriteInt('AudioScreen', FAudioScreen);
+  UpdateAudioStage;
+end;
+
 procedure TFrmMain.FeatureBarsModeClick(Sender: TObject);
 begin
   var Real := (Sender as TMenuItem).Tag = 1;
@@ -286,17 +349,8 @@ begin
     lblAudioLyric.Font.Style := [fsBold];
     lblAudioLyric.Font.Color := DP_COLOR_TEXT;
   end;
-  if lblAudioLyric <> nil then
-  begin
-    lblAudioLyric.SetBounds(20, lblAudioAlbum.Top + lblAudioAlbum.Height + 4,
-      cardAudioMode.Width - 40, 28);
-    lblAudioLyric.Visible := Show;
-    lblAudioLyric.Caption := '';
-  end;
-  // Visualizer moves under the lyric line while lyrics are shown.
-  var BaseTop := lblAudioAlbum.Top + lblAudioAlbum.Height + 14;
-  if Show then pbVisualizer.SetBounds(pbVisualizer.Left, BaseTop + 22, pbVisualizer.Width, cardAudioMode.Height - (BaseTop + 22) - 12)
-  else pbVisualizer.SetBounds(pbVisualizer.Left, BaseTop, pbVisualizer.Width, cardAudioMode.Height - BaseTop - 36);
+  if lblAudioLyric <> nil then lblAudioLyric.Caption := '';
+  LayoutAudioCard;
 end;
 
 procedure TFrmMain.FeatureLyricsToggleClick(Sender: TObject);

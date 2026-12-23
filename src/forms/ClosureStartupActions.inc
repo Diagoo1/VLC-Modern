@@ -26,6 +26,13 @@ begin
         end;
       except Ready:=False;ErrorText:='The playback components could not be prepared.';end;
       if Cancel.Cancelled then Exit;
+      if Ready and not PlayerSafeMode then
+        StartPlaybackWarmUp(Folder,Plugins,
+          procedure
+          begin
+            TThread.Queue(nil,TThreadProcedure(procedure
+              begin if Alive() and not FClosing then PreparePlaybackEngine;end));
+          end);
       TThread.Queue(nil,
         TThreadProcedure(procedure
         begin
@@ -56,6 +63,13 @@ begin
     FPlaybackRuntimePending:=False;
     ShowOSD('The playback component check could not be queued.');
   end;
+end;
+
+// Nothing was opened with the player: create the engine while the user is still
+// choosing a film instead of after the choice.
+procedure TFrmMain.PreparePlaybackEngine;
+begin
+  if FPlaybackStartupReady and (FMediaPlayer=nil) and (FPlaylistPaths.Count=0) then EnsurePlaybackEngine;
 end;
 
 procedure TFrmMain.QueueInitialPlayback;

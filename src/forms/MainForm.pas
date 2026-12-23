@@ -6,7 +6,7 @@ uses PlayerChrome, FloatingIconLayer, SettingsStore, PlayerLanguage, PlaylistSou
   Winapi.Windows, Winapi.Messages, Winapi.UxTheme, System.SysUtils, System.Classes, System.Types, System.Math,
   System.UITypes, System.Generics.Collections, Vcl.Graphics, Vcl.Controls, Vcl.Forms, Vcl.Dialogs, Vcl.ExtCtrls,
   Vcl.StdCtrls, Vcl.ComCtrls, Vcl.Menus, Vcl.Themes, Vcl.FileCtrl, Vcl.AppEvnts,
-  Winapi.ShellAPI, Winapi.ActiveX, Winapi.GDIPAPI, Winapi.GDIPOBJ, LibVLC, Lut3D, D3D11ShaderRenderer, CurvedControls, TaskbarManager, SeekPreview, PlayerSettings, PlayerFlyout, AudioMeter, MediaImport, OpenSubtitlesDownloader, PlaybackResumeStore, WebRemoteServer, YtDlpResolver, VideoSaveProgress, SrtTools;
+  Winapi.ShellAPI, Winapi.ActiveX, Winapi.GDIPAPI, Winapi.GDIPOBJ, LibVLC, Lut3D, D3D11ShaderRenderer, CurvedControls, TaskbarManager, SeekPreview, PlayerSettings, PlayerFlyout, AudioStage, DockThemes, AudioMeter, MediaImport, OpenSubtitlesDownloader, PlaybackResumeStore, WebRemoteServer, YtDlpResolver, VideoSaveProgress, SrtTools;
 
 const
   WM_USER_VIDEO_RIGHTCLICK = WM_USER + 101;
@@ -29,10 +29,13 @@ type
   private
     FLiveText: string;
     FLiveActive: Boolean;
+    FOnLiveChanged: TNotifyEvent;
   protected
     procedure Paint; override;
   public
     procedure SetLive(const Status: string; Active: Boolean);
+    function IsLive: Boolean;
+    property OnLiveChanged: TNotifyEvent read FOnLiveChanged write FOnLiveChanged;
     function RequiredWidth: Integer;
   end;
 
@@ -713,6 +716,12 @@ type
     FFloatingBounds: TRect;
     FFloatingState: TWindowState;
     FFloatingMinWidth, FFloatingMinHeight: Integer;
+    FAudioHidMenu: Boolean;
+    FAudioStage: TAudioStage;
+    FAudioScreen: Integer;
+    FDockStyle: TDockStyle;
+    FDockShown: string;
+    FCoverFile: string;
     FFloatingMenuItem: TMenuItem;
     FLoopMode: TLoopMode;
     FOldWindowState: TWindowState;
@@ -725,6 +734,7 @@ type
     FClosing: Boolean;
     FQuitAtEnd: Boolean;
     FPendingResume: Int64;
+    FMediaStartMS: Int64; // :start-time of FCurrentMedia
     FInitialSeekMS: Int64;
     FInitialSubtitlePath: string;
     FCmdPlaylistImports: TStringList;
@@ -794,7 +804,8 @@ type
     FSeekDecoder: TSeekPreview;
     FSeekHoverActive, FSeekPictureCapable, FSeekLocalVideo: Boolean;
     FSeekHoverTarget: Int64;
-    FSeekWarmFile: string; FSeekWarmNext: UInt64;
+    FJumpFiles: TArray<string>; FJumpListDue: UInt64;
+    FSeekWarmFile: string; FSeekWarmNext, FSeekHoverMoved, FOpenPollUntil, FOpenNoticeAt: UInt64;
     FNoVideoSince: UInt64;
     FSeekRevealDue: UInt64;
     FSeekRevealTimer: TTimer;
@@ -1045,6 +1056,25 @@ type
 
     procedure InitAudioModeUI;
     procedure SwitchToAudioMode(const AFilePath: string);
+    procedure LayoutAudioCard;
+    procedure ApplyAudioChrome;
+    procedure UpdateAudioStage;
+    procedure InstallDockThemes;
+    procedure FeatureAccentClick(Sender: TObject);
+    procedure ApplyDockStyle;
+    procedure DockLiveChanged(Sender: TObject);
+    procedure DockProgressMoved(Sender: TObject);
+    function DockTitle: string;
+    procedure DockFillSeek(X: Integer);
+    procedure DockFillHover(X: Integer);
+    procedure OnDockMouseLeave(Sender: TObject);
+    function SavedLocalPosition(const Path: string): Int64;
+    procedure SetMediaStartTime(PositionMS: Int64);
+    function ResumeStartPosition(const Path: string; PositionMS: Int64): Int64;
+    procedure LayoutDockTheme(DockW: Integer);
+    procedure DecorateDock(Sender: TObject; Canvas: TCanvas);
+    procedure FeatureDockStyleClick(Sender: TObject);
+    procedure FeatureAudioScreenClick(Sender: TObject);
     procedure SwitchToVideoMode;
     procedure RenderVectorMusicArt;
     procedure RoundAlbumArt(Src: TGraphic);
@@ -1179,6 +1209,7 @@ type
     procedure ShowSystemMediaStatus;
     procedure OpenIsolatedPlayback;
     procedure BeginPlaybackRuntimeInitialization;
+    procedure PreparePlaybackEngine;
     procedure QueueInitialPlayback;
     procedure InitClosureOnline;
     procedure CloseClosureOnline;
@@ -1386,7 +1417,7 @@ var
 implementation
 
 uses
-  EffectsForm, MediaInfoForm, JumpTimeForm, PreferencesForm, BookmarksForm, OpenMediaForm, ConvertForm, IPTVForm, MessagesForm, CustomizeForm, AboutForm, System.IniFiles, System.StrUtils, PlayerDialogs, VideoInput, PlayerMenu, CommandPalette, Vcl.Clipbrd, Vcl.Imaging.pngimage, Vcl.Imaging.jpeg, Winapi.Dwmapi, WatermarkOSD, InstanceBroker, DualSubtitles, System.IOUtils, ThumbnailSheet, GifMaker, RuntimeComponents, PlayerPaths, OnlineVideoSave, System.Net.URLClient, System.Hash, Winapi.CommCtrl, IPTVChannelPolicy, IPTVLibraryServices, IPTVLibraryRuntime, System.DateUtils, System.NetEncoding, IPTVUserStateQueue, IPTVCatalogSupport, IPTVSubsystem, MediaIdentity, MediaServiceSettings, IPTVMetadata, GeneratedMediaFile, System.JSON, IPTVEPGStore, IPTVBackgroundRecording, MediaToolRuntime, MediaToolProbe, PlatformRuntimeCatalog, PlaybackRuntimeCatalog, IPTVMuxProducer, IPTVDVRService, IPTVDVRServiceConfig, PowerActions, System.Generics.Defaults, JumpList, IPTVSecrets;
+  EffectsForm, MediaInfoForm, JumpTimeForm, PreferencesForm, BookmarksForm, OpenMediaForm, ConvertForm, IPTVForm, MessagesForm, CustomizeForm, AboutForm, System.IniFiles, System.StrUtils, PlayerDialogs, VideoInput, PlayerMenu, CommandPalette, Vcl.Clipbrd, Vcl.Imaging.pngimage, Vcl.Imaging.jpeg, Winapi.Dwmapi, WatermarkOSD, InstanceBroker, MP4KeyFrames, MKVKeyFrames, PlaybackWarmUp, SeekPreviewFrames, DualSubtitles, System.IOUtils, ThumbnailSheet, GifMaker, RuntimeComponents, PlayerPaths, OnlineVideoSave, System.Net.URLClient, System.Hash, Winapi.CommCtrl, IPTVChannelPolicy, IPTVLibraryServices, IPTVLibraryRuntime, System.DateUtils, System.NetEncoding, IPTVUserStateQueue, IPTVCatalogSupport, IPTVSubsystem, MediaIdentity, MediaServiceSettings, IPTVMetadata, GeneratedMediaFile, System.JSON, IPTVEPGStore, IPTVBackgroundRecording, MediaToolRuntime, MediaToolProbe, PlatformRuntimeCatalog, PlaybackRuntimeCatalog, IPTVMuxProducer, IPTVDVRService, IPTVDVRServiceConfig, PowerActions, System.Generics.Defaults, JumpList, IPTVSecrets;
 
 {$R *.dfm}
 // ExtractFileName splits at the scheme colon ("//host/..."); for URLs show
@@ -1455,11 +1486,18 @@ end;
 
 procedure TPlaybackTimeLabel.SetLive(const Status: string; Active: Boolean);
 begin
+  var Was := FLiveText <> '';
   Active := Active and (Status <> '');
   if (FLiveText = Status) and (FLiveActive = Active) and not Active then Exit;
   FLiveText := Status;
   FLiveActive := Active;
   if Visible then Invalidate;
+  if (Was <> (FLiveText <> '')) and Assigned(FOnLiveChanged) then FOnLiveChanged(Self);
+end;
+
+function TPlaybackTimeLabel.IsLive: Boolean;
+begin
+  Result := FLiveText <> '';
 end;
 
 procedure TPlaybackTimeLabel.Paint;
@@ -1533,7 +1571,8 @@ procedure TFrmMain.WMCopyData(var Msg: TWMCopyData);
 var Sources: TStringList; Text: string; First: Integer;
 begin
   Msg.Result := 0;
-  if FClosing or not FUIReady or (Msg.CopyDataStruct = nil) then Exit;
+  // Zero = not accepted: the new process then starts on its own.
+  if FClosing or FCloseAfterPremiumJobs or not FUIReady or (Msg.CopyDataStruct = nil) then Exit;
   var AddOnly := Msg.CopyDataStruct.dwData = PLAYER_ADD_REQUEST;
   if (Msg.CopyDataStruct.dwData <> PLAYER_OPEN_REQUEST) and not AddOnly then Exit;
   if (Msg.CopyDataStruct.lpData = nil) or (Msg.CopyDataStruct.cbData < 2) or
@@ -1939,6 +1978,7 @@ begin
     cardBottomDock.BorderColor := DP_COLOR_BORDER;
     cardBottomDock.OnMouseDown := OnDockMouseDown;
     cardBottomDock.OnMouseMove := OnDockMouseMove;
+    cardBottomDock.OnMouseLeave := OnDockMouseLeave;
     cardBottomDock.OnMouseUp := OnDockMouseUp;
     pnlBottom.OnMouseDown := OnDockMouseDown;
     pnlBottom.OnMouseMove := OnDockMouseMove;
@@ -2262,6 +2302,29 @@ begin
   RepositionModernControls;
 end;
 
+// A small audio window keeps the song strip: the menu and then the control dock
+// step aside as it shrinks, and come back as it grows. Only what was hidden
+// here is restored.
+procedure TFrmMain.ApplyAudioChrome;
+begin
+  if (pnlMenuBar = nil) or (pnlBottom = nil) then Exit;
+  var Small := FIsAudioOnly and not FIsFullscreen and not FFloatingPlayback;
+  var W := MulDiv(ClientWidth, 96, CurrentPPI);
+  var H := MulDiv(ClientHeight, 96, CurrentPPI);
+  var NoMenu := Small and ((H < 340) or (W < 640));
+  // The control bar never leaves: the middle shrinks, and the window stops
+  // where the title bar, a one-strip audio card and the whole bar still fit.
+  if FIsAudioOnly and not FFloatingPlayback then
+  begin
+    Constraints.MinWidth := MulDiv(660, CurrentPPI, 96);
+    Constraints.MinHeight := MulDiv(36 + 72 + DockStyleHeights[FDockStyle] + 8, CurrentPPI, 96);
+  end;
+  if NoMenu and pnlMenuBar.Visible then
+  begin pnlMenuBar.Visible := False; FAudioHidMenu := True; end
+  else if not NoMenu and FAudioHidMenu then
+  begin pnlMenuBar.Visible := True; FAudioHidMenu := False; end;
+end;
+
 procedure TFrmMain.RepositionModernControls;
 var
   DockW, CenterX, StartX, CurX: Integer;
@@ -2339,7 +2402,7 @@ begin
   if pnlBottom.Margins.Top <> 0 then pnlBottom.Margins.Top := 0;
   if pnlBottom.Margins.Bottom <> EdgeMargin then pnlBottom.Margins.Bottom := EdgeMargin;
   if pnlBottom.AlignWithMargins <> (not FIsFullscreen) then pnlBottom.AlignWithMargins := not FIsFullscreen;
-  var DockH := MulDiv(94, CurrentPPI, 96);
+  var DockH := MulDiv(DockStyleHeights[FDockStyle], CurrentPPI, 96);
   if FIsFullscreen then
   begin
     if pnlBottom.Align <> alNone then pnlBottom.Align := alNone;
@@ -2420,9 +2483,9 @@ begin
       var AvailableWidth := pnlVideoContainer.ClientWidth;
       DockW := Min(MulDiv(1160, CurrentPPI, 96), AvailableWidth - MulDiv(48, CurrentPPI, 96));
       var DockOrigin := pnlVideoContainer.ClientToScreen(Point((AvailableWidth - DockW) div 2,
-        pnlVideoContainer.ClientHeight - MulDiv(98, CurrentPPI, 96)));
+        pnlVideoContainer.ClientHeight - MulDiv(DockStyleHeights[FDockStyle] + 4, CurrentPPI, 96)));
       FDockWindow.Arrange(Rect(DockOrigin.X, DockOrigin.Y, DockOrigin.X + DockW,
-        DockOrigin.Y + MulDiv(82, CurrentPPI, 96)));
+        DockOrigin.Y + MulDiv(DockStyleHeights[FDockStyle] - 12, CurrentPPI, 96)));
       cardBottomDock.Align := alClient;
       cardBottomDock.CornerRadius := 0;
       // Reparenting defers alignment; size the content before placing children.
@@ -2434,41 +2497,46 @@ begin
       pnlBottom.Parent := Self;
       cardBottomDock.Align := alNone;
       cardBottomDock.CornerRadius := 14;
-      Place(cardBottomDock, 10, 6, Logical(pnlBottom.ClientWidth) - 20, Logical(pnlBottom.ClientHeight) - 12);
+      Place(cardBottomDock, 10, 9, Logical(pnlBottom.ClientWidth) - 20, Logical(pnlBottom.ClientHeight) - 12);
     end;
     if FIsFullscreen then
       DockW := Logical(cardBottomDock.Width)
     else
       DockW := Logical(pnlBottom.ClientWidth) - 20;
 
+    if FDockStyle <> dsClassic then
+      LayoutDockTheme(DockW)
+    else
+    begin
     // Top Seek Row
     // The clock grows with hours / remaining mode; the seek bar yields the
     // space so they never overlap (01:02:55 / 01:52:46 was clipped).
     FTimeLabelW := 120;
     if Assigned(lblTimeDisplay) then FTimeLabelW := Max(120, Logical(lblTimeDisplay.RequiredWidth));
-    PlaceMirrored(modernSeekBar, 14, 8, Max(1, DockW - FTimeLabelW - 34), 24);
-    PlaceMirrored(lblTimeDisplay, DockW - FTimeLabelW - 14, 10, FTimeLabelW, 20);
+    PlaceMirrored(modernSeekBar, 14, 7, Max(1, DockW - FTimeLabelW - 34), 24);
+    PlaceMirrored(lblTimeDisplay, DockW - FTimeLabelW - 14, 9, FTimeLabelW, 20);
 
     // Left Volume Group
-    PlaceMirrored(btnMute, 14, 36, 36, 36);
-    PlaceMirrored(modernVolumeSlider, 54, 42, 80, 24);
-    PlaceMirrored(lblVolPctDisplay, 138, 46, 36, 18);
+    PlaceMirrored(btnMute, 14, 34, 36, 36);
+    PlaceMirrored(modernVolumeSlider, 54, 40, 80, 24);
+    PlaceMirrored(lblVolPctDisplay, 138, 43, 36, 18);
 
     // Center Transport Group
     CenterX := DockW div 2;
     StartX := CenterX - 128;
-    Place(btnPrev, StartX, 36, 36, 36);
-    Place(btnJumpBack, StartX + 42, 36, 36, 36);
-    Place(btnPlay, StartX + 84, 31, 46, 46);
-    Place(btnJumpFwd, StartX + 136, 36, 36, 36);
-    Place(btnNext, StartX + 178, 36, 36, 36);
-    Place(btnStop, StartX + 220, 36, 36, 36);
+    Place(btnPrev, StartX, 34, 36, 36);
+    Place(btnJumpBack, StartX + 42, 34, 36, 36);
+    Place(btnPlay, StartX + 84, 29, 46, 46);
+    Place(btnJumpFwd, StartX + 136, 34, 36, 36);
+    Place(btnNext, StartX + 178, 34, 36, 36);
+    Place(btnStop, StartX + 220, 34, 36, 36);
 
     // Right Features Group
-    PlaceMirrored(btnFullscreen, DockW - 46, 36, 36, 36);
-    PlaceMirrored(btnPlaylistToggle, DockW - 88, 36, 36, 36);
-    PlaceMirrored(btnEqualizer, DockW - 130, 36, 36, 36);
-    PlaceMirrored(btnSpeed, DockW - 172, 36, 36, 36);
+    PlaceMirrored(btnFullscreen, DockW - 46, 34, 36, 36);
+    PlaceMirrored(btnPlaylistToggle, DockW - 88, 34, 36, 36);
+    PlaceMirrored(btnEqualizer, DockW - 130, 34, 36, 36);
+    PlaceMirrored(btnSpeed, DockW - 172, 34, 36, 36);
+    end;
   end;
 
   if (cardPlaylist <> nil) and (pnlPlaylist.Visible or FPlaylistAnimating) then
@@ -2487,16 +2555,7 @@ begin
 
   if Assigned(cardAudioMode) and cardAudioMode.Visible then
   begin
-    var AudioWidth:=pnlVideoContainer.ClientWidth;
-    cardAudioMode.Width:=Min(MulDiv(520,CurrentPPI,96),Max(MulDiv(260,CurrentPPI,96),AudioWidth-MulDiv(32,CurrentPPI,96)));
-    cardAudioMode.Left:=Max(0,(AudioWidth-cardAudioMode.Width) div 2);
-    cardAudioMode.Top:=Max(10,(pnlVideoContainer.ClientHeight-cardAudioMode.Height) div 2);
-    cardAlbumArt.Left:=(cardAudioMode.Width-cardAlbumArt.Width) div 2;
-    lblAudioTitle.Width:=cardAudioMode.Width-40;
-    lblAudioArtist.Width:=cardAudioMode.Width-40;
-    lblAudioAlbum.Width:=cardAudioMode.Width-40;
-    pbVisualizer.Width:=cardAudioMode.Width-40;
-    if Assigned(lblAudioLyric) then lblAudioLyric.Width:=cardAudioMode.Width-40;
+    LayoutAudioCard;
   end;
   finally
     if DeferCount > 0 then
@@ -2752,6 +2811,7 @@ begin
   imgAlbumArt.Parent := cardAlbumArt;
   imgAlbumArt.Align := alClient;
   imgAlbumArt.Proportional := True;
+  imgAlbumArt.Stretch := True;
   imgAlbumArt.Center := True;
 
   // Title Label - with WordWrap and multi-line support
@@ -2833,7 +2893,7 @@ var
   Bmp, Tmp: TBitmap;
   G: TGPGraphics;
 begin
-  var Size := cardAlbumArt.ClientWidth;
+  var Size := MulDiv(170, CurrentPPI, 96); // master size; the image scales down with the card
   Tmp := TBitmap.Create;
   Bmp := TBitmap.Create;
   try
@@ -2868,7 +2928,7 @@ var
   Bmp: TBitmap;
   G: TGPGraphics;
 begin
-  var Size := cardAlbumArt.ClientWidth;
+  var Size := MulDiv(170, CurrentPPI, 96); // master size; the image scales down with the card
   Bmp := TBitmap.Create;
   try
     Bmp.SetSize(Size, Size);
@@ -2949,8 +3009,9 @@ begin
     G.SetSmoothingMode(SmoothingModeAntiAlias);
 
     BarCount := 22;
-    BarW := 10;
-    Gap := 5;
+    var Step := Max(4, Min(15, pbVisualizer.Width div BarCount));
+    BarW := Step * 2 div 3;
+    Gap := Step - BarW;
     TotalW := BarCount * (BarW + Gap) - Gap;
     StartX := (pbVisualizer.Width - TotalW) div 2;
     BaseY := pbVisualizer.Height - 6;
@@ -2964,6 +3025,11 @@ begin
       RCol := Round(0 + 90 * (I / BarCount));
       GCol := Round(162 - 40 * (I / BarCount));
       BCol := 245;
+      if DP_COLOR_ACCENT <> TColor($00FFCD60) then
+      begin
+        var Accent := ColorToRGB(DP_COLOR_ACCENT);
+        RCol := GetRValue(Accent); GCol := GetGValue(Accent); BCol := GetBValue(Accent);
+      end;
 
       Brush := TGPSolidBrush.Create(MakeColor(Alpha, RCol, GCol, BCol));
       try
@@ -2988,12 +3054,107 @@ begin
   end;
 end;
 
+// The audio card follows the space it is given: full column, smaller cover,
+// no spectrum, and on a short window one strip with the cover beside the text.
+procedure TFrmMain.LayoutAudioCard;
+  function S(Value: Integer): Integer;
+  begin Result := MulDiv(Value, CurrentPPI, 96); end;
+begin
+  if not Assigned(cardAudioMode) or not Assigned(pbVisualizer) then Exit;
+  UpdateAudioStage;
+  var AvailW := pnlVideoContainer.ClientWidth;
+  var AvailH := pnlVideoContainer.ClientHeight;
+  var W := Min(S(520), Max(S(260), AvailW - S(32)));
+  var Room := AvailH - S(16);
+  var Lyric := (lblAudioLyric <> nil) and FLyricsWanted and (Length(FLyrics) > 0);
+  var Strip := Room < S(250);
+  var H: Integer;
+  if Strip then
+  begin
+    H := Max(S(56), Min(S(132), Room));
+    W := Max(S(260), Min(S(640), AvailW - S(16)));
+  end
+  else H := Min(S(420), Room);
+  cardAudioMode.SetBounds(Max(0, (AvailW - W) div 2), Max(S(4), (AvailH - H) div 2), W, H);
+  // The large radii turn a short strip into a pill: tighten them with the card.
+  if Strip then
+  begin cardAudioMode.CornerRadius := 8; cardAlbumArt.CornerRadius := 6; end
+  else
+  begin cardAudioMode.CornerRadius := 20; cardAlbumArt.CornerRadius := 16; end;
+
+  var Align := taCenter;
+  if Strip then
+    if PlayerIsArabic then Align := taRightJustify else Align := taLeftJustify;
+  lblAudioTitle.Alignment := Align;
+  lblAudioArtist.Alignment := Align;
+  if lblAudioLyric <> nil then lblAudioLyric.Alignment := Align;
+
+  if Strip then
+  begin
+    // cover | names | moving bars (mirrored for Arabic)
+    var Pad := S(8);
+    var Art := H - Pad * 2;
+    var Bars := Max(S(72), Min(S(170), W div 4));
+    var TextW := W - Art - Bars - Pad * 6;
+    var ArtX := Pad;
+    var TextX := Art + Pad * 3;
+    var BarsX := W - Bars - Pad * 2;
+    if PlayerIsArabic then
+    begin ArtX := W - Art - Pad; BarsX := Pad * 2; TextX := Bars + Pad * 3; end;
+    cardAlbumArt.SetBounds(ArtX, Pad, Art, Art);
+    var TitleH := S(34);
+    var ArtistH := S(28);
+    if H < S(70) then
+    begin TitleH := S(28); ArtistH := S(22); end;
+    var Top := Max(0, (H - TitleH - ArtistH) div 2);
+    lblAudioTitle.SetBounds(TextX, Top, TextW, TitleH);
+    lblAudioArtist.SetBounds(TextX, Top + TitleH, TextW, ArtistH);
+    lblAudioArtist.Visible := not Lyric;
+    if lblAudioLyric <> nil then
+    begin
+      lblAudioLyric.SetBounds(TextX, Top + TitleH, TextW, ArtistH);
+      lblAudioLyric.Visible := Lyric;
+    end;
+    lblAudioAlbum.Visible := False;
+    pbVisualizer.SetBounds(BarsX, Pad, Bars, H - Pad * 2);
+    pbVisualizer.Visible := True;
+    Exit;
+  end;
+
+  var ShowAlbum := H >= S(290);
+  var Roomy := H >= S(360);
+  var Text := S(76);
+  if ShowAlbum then Text := S(105);
+  var Extra := S(56);
+  if Roomy then Extra := S(97);
+  var Art := Max(S(56), Min(S(170), H - S(34) - Text - Extra));
+  cardAlbumArt.SetBounds((W - Art) div 2, S(22), Art, Art);
+  var Y := S(22) + Art + S(12);
+  lblAudioTitle.SetBounds(S(20), Y, W - S(40), S(46));
+  lblAudioArtist.SetBounds(S(20), Y + S(48), W - S(40), S(28));
+  lblAudioArtist.Visible := True;
+  lblAudioAlbum.SetBounds(S(20), Y + S(76), W - S(40), S(29));
+  lblAudioAlbum.Visible := ShowAlbum;
+  Y := Y + Text + S(2);
+  if lblAudioLyric <> nil then
+  begin
+    lblAudioLyric.SetBounds(S(20), Y, W - S(40), S(28));
+    lblAudioLyric.Visible := Lyric;
+  end;
+  if Lyric then Inc(Y, S(34)) else if Roomy then Inc(Y, S(12));
+  var Bottom := S(10);
+  if Roomy and not Lyric then Bottom := S(36);
+  pbVisualizer.SetBounds(S(20), Y, W - S(40), Max(0, H - Y - Bottom));
+  pbVisualizer.Visible := pbVisualizer.Height >= S(14);
+end;
+
 procedure TFrmMain.SwitchToAudioMode(const AFilePath: string);
 var
   Title, Artist, Album, ArtPath, Dir: string;
   P: PAnsiChar;
   ArtLoaded: Boolean;
 begin
+  var Entering := not FIsAudioOnly;
   FIsAudioOnly := True;
   if not Assigned(cardAudioMode) then Exit;
 
@@ -3072,14 +3233,17 @@ begin
     end;
   end;
 
+  if ArtLoaded then FCoverFile := ArtPath else FCoverFile := '';
   if not ArtLoaded then
     RenderVectorMusicArt;
 
   pnlVideo.Visible := False;
   cardAudioMode.Visible := True;
   cardAudioMode.BringToFront;
+  ApplyAudioChrome;
 
-  if (WindowState = wsNormal) and not FIsFullscreen then
+  // Only on entering: the next song must not blow a small window back up.
+  if Entering and (WindowState = wsNormal) and not FIsFullscreen then
   begin
     if FOldVideoWidth = 0 then
     begin
@@ -3091,6 +3255,7 @@ begin
   end;
 
   RepositionModernControls;
+  UpdateAudioStage;
 end;
 
 procedure TFrmMain.SwitchToVideoMode;
@@ -3099,6 +3264,13 @@ begin
   FIsAudioOnly := False;
   if Assigned(cardAudioMode) then
     cardAudioMode.Visible := False;
+  UpdateAudioStage;
+  ApplyAudioChrome;
+  if not FFloatingPlayback then
+  begin
+    Constraints.MinWidth := MulDiv(660, CurrentPPI, 96);
+    Constraints.MinHeight := MulDiv(380, CurrentPPI, 96);
+  end;
 
   pnlVideo.Visible := True;
   pnlVideo.BringToFront;
@@ -4097,6 +4269,9 @@ begin
   OnlineSave.OnClick := SaveOnlineVideoClick;
   mnuTools.Add(OnlineSave);
 
+  // The runtime check runs beside the interface setup; its result is queued
+  // to this thread and handled after FormCreate.
+  BeginPlaybackRuntimeInitialization;
   // Initialize Modern Interface
   InitModernPlayerUI;
   UsePlayerColors(Self);
@@ -4128,7 +4303,6 @@ begin
   RepositionModernControls;
   UpdateRecentMediaMenu;
 
-  BeginPlaybackRuntimeInitialization;
   FPendingVolume := FSettings.StartupVolume;
   modernVolumeSlider.Volume := FSettings.StartupVolume;
   tbVolume.Position := FSettings.StartupVolume;
@@ -4311,14 +4485,21 @@ begin
     if (FMultiviewWindow<>nil) and not FMultiviewWindow.Idle then FMultiviewWindow.BeginClose;
     if (FIsolatedPlayer<>nil) and not FIsolatedPlayer.IsIdle then FIsolatedPlayer.BeginClose;
     if (FClipExportJob<>nil) and not FClipExportJob.Snapshot.Finished then FClipExportJob.Cancel;
-    if ((FSeekDecoder<>nil) and not FSeekDecoder.Finished) or
-      ((FTimeShiftDraining<>nil) and not FTimeShiftDraining.InputStopped) or
+    // The preview decoder is not waited for: its worker owns the service and
+    // pins LibVLC, and process shutdown joins it. Waiting kept the window up.
+    if ((FTimeShiftDraining<>nil) and not FTimeShiftDraining.InputStopped) or
       ((FMultiviewWindow<>nil) and not FMultiviewWindow.Idle) or
       ((FIsolatedPlayer<>nil) and not FIsolatedPlayer.IsIdle) or
       ((FClipExportJob<>nil) and not FClipExportJob.Snapshot.Finished) then
     begin
+      // The viewer closed the player: leave the screen and go silent now, and
+      // finish these connections out of sight.
       CanClose:=False;FCloseAfterPremiumJobs:=True;
-      ShowOSD('Closing background playback connections...');Exit;
+      if Assigned(FDockWindow) then FDockWindow.Dismiss;
+      ClosePlayerMenus;CloseAllOSDWindows;
+      ShowWindow(Handle,SW_HIDE);
+      if FMediaPlayer<>nil then libvlc_media_player_set_pause(FMediaPlayer,1);
+      Exit;
     end;
   end;
   if Assigned(FOnlineVideoSaveProgress) and (FOnlineVideoSaveProgress.Task <> nil) then
@@ -4334,7 +4515,7 @@ begin
     Exit;
   end;
   if FFloatingPlayback then ToggleFloatingPlayback(nil);
-  FClosing := True;
+  FClosing := True; SeekPreviewClosing := True;
   GAppClosing := True;
   FUIReady := False;
 
@@ -4366,6 +4547,8 @@ begin
   // 2. Detach video input and save playback / window state
   DetachVideoInput;
   SavePlaybackPosition;
+  // Native stop comes later in teardown; the sound must end with the window.
+  if FMediaPlayer<>nil then libvlc_media_player_set_pause(FMediaPlayer,1);
 
   if FSettings.RememberWindow then
   begin
@@ -4457,6 +4640,14 @@ begin
   FreeAndNil(FrmIPTV);
   FreeAndNil(FrmOpenMedia);
 
+  // Everything a new start reads is saved. An open IPTV library keeps its
+  // single writer until process end, so that start still waits for it.
+  if not IPTVSubsystemReady then
+  begin
+    UnpublishPlayerWindow(Handle);
+    EndPlayerSession(True);
+    ReleasePlayerInstance;
+  end;
   CanClose := True;
 end;
 
@@ -4514,9 +4705,10 @@ begin
            // path (hover -> OnSeekBarHover -> seek preview) at LParam/1000 of the bar.
            var Bar := modernSeekBar;
            var HoverX := EnsureRange(MulDiv(Bar.Width, Integer(Message.LParam), 1000), 0, Bar.Width - 1);
-           TQASeekBarCrack(Bar).MouseMove([], HoverX, Bar.Height div 2);
+           if FDockStyle = dsFill then OnDockMouseMove(cardBottomDock, [], MulDiv(cardBottomDock.Width, Integer(Message.LParam), 1000), 10)
+           else TQASeekBarCrack(Bar).MouseMove([], HoverX, Bar.Height div 2);
          end;
-      21: modernSeekBar.Perform(CM_MOUSELEAVE, 0, 0);
+      21: if FDockStyle = dsFill then OnDockMouseLeave(cardBottomDock) else modernSeekBar.Perform(CM_MOUSELEAVE, 0, 0);
       22: begin
            var D := 'hoverActive=' + BoolToStr(FSeekHoverActive, True) + ' ready=' + BoolToStr(FPlaybackStartupReady, True) +
              ' previewWnd=' + BoolToStr(Assigned(FPreviewWindow) and FPreviewWindow.Visible, True) +
@@ -4541,7 +4733,7 @@ begin
            end;
            TFile.AppendAllText(ExtractFilePath(ParamStr(0)) + 'qa_ts.txt', 'children ' + CW + ' pnl=' + IntToStr(pnlVideo.Width) + 'x' + IntToStr(pnlVideo.Height) + sLineBreak);
          end;
-      23: begin
+      23: if FPlaybackStartupReady and (FMediaPlayer <> nil) then begin
            var TS := 'tick=' + IntToStr(GetTickCount64) + ' session=' + BoolToStr(FTimeShiftSession <> nil, True);
            if FTimeShiftSession <> nil then
            begin
@@ -4562,6 +4754,11 @@ begin
          end;
       25: if Assigned(FrmIPTV) then
             TFile.WriteAllText(ExtractFilePath(ParamStr(0)) + 'qa_iptv.txt', FrmIPTV.QAState, TEncoding.UTF8);
+      34: begin var Choice := TMenuItem.Create(nil); try Choice.Tag := Message.LParam; FeatureDockStyleClick(Choice); finally Choice.Free; end; end;
+      30: mnuPlayPauseClick(nil);
+      31: mnuStopClick(nil);
+      32: if (mnuRecentMedia <> nil) and (Message.LParam < mnuRecentMedia.Count) then mnuRecentMedia.Items[Message.LParam].Click;
+      33: OnModernSeek(nil, Message.LParam / 1000);
       12: if Assigned(FrmIPTV) then FrmIPTV.btnWatchClick(nil);
       13: if FMediaPlayer <> nil then
           begin
@@ -4884,7 +5081,7 @@ begin
             G := TGPGraphics.Create(FSplashBitmap);
             try
               G.SetSmoothingMode(SmoothingModeAntiAlias);
-              G.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+              G.SetInterpolationMode(InterpolationModeNearestNeighbor); // a 1:1 copy
               G.DrawImage(TempBmp, 0, 0, TempBmp.GetWidth, TempBmp.GetHeight);
             finally
               G.Free;
@@ -5075,6 +5272,8 @@ begin
     FSeekWarmFile := FCurrentFile; // '?' + file: requested, picture not there yet
   if (FSeekWarmFile <> FCurrentFile) and (GetTickCount64 >= FSeekWarmNext) and HasMedia and not IsLive and (Duration > 0) and
      (FMediaPlayer <> nil) and (libvlc_media_player_get_state(FMediaPlayer) = libvlc_Playing) and
+     // The film's own first picture comes first; a real hover does not wait.
+     (CurrentTime > FMediaStartMS + 40) and
      not FSeekHoverActive and not PlayerSafeMode and not FIsAudioOnly and (FPCMContinuity = nil) and
      (FTimeShiftSession = nil) and (FCurrentFile <> '') and not FCurrentFile.Contains('://') and
      FileExists(FCurrentFile) then
@@ -5096,7 +5295,9 @@ begin
   var SeekRetry := FSeekHoverActive and FSeekPictureCapable and
     ((FSeekDecoder = nil) or not FSeekDecoder.HasFrame or
      (Abs(FSeekDecoder.ImagePositionMS - FSeekHoverTarget) > 1500));
-  if CanSeek and (not FSeekHoverActive or SeekRetry) and HasMedia and not IsLive and (Duration > 0) and
+  if (FDockStyle = dsFill) and SeekRetry and CanSeek and HasMedia and not IsLive and (Duration > 0) then
+    DockFillHover(cardBottomDock.ScreenToClient(FSeekHoverPoint).X)
+  else if CanSeek and (not FSeekHoverActive or SeekRetry) and HasMedia and not IsLive and (Duration > 0) and
      Assigned(modernSeekBar) and modernSeekBar.Visible and IsWindowVisible(Handle) then
   begin
     var Cursor := Mouse.CursorPos;
@@ -5838,13 +6039,44 @@ begin
     Result := Format('%.2d:%.2d', [M, S]);
 end;
 
+// Saved position of a local file, 0 when there is nothing worth resuming.
+function TFrmMain.SavedLocalPosition(const Path: string): Int64;
+var State: TFilePlaybackState;
+begin
+  if (Path = '') or Path.Contains('://') or (FSettings.ResumeMode = 2) then Exit(0);
+  if ResumeStore.LoadState(Path, State) and (State.Position > 15000) then Exit(State.Position);
+  var Ini := TAppSettings.Create(ExtractFilePath(ParamStr(0)) + 'VLCModern.ini');
+  try Result := Ini.ReadInteger('Positions', ExtractFileName(Path), 0);
+  finally Ini.Free; end;
+  if Result <= 15000 then Result := 0;
+end;
+
+// The last value given to a media wins, so a retained media can restart at
+// another position, or at zero.
+// Resume on the picture LibVLC can show at once (at most 15 s earlier).
+function TFrmMain.ResumeStartPosition(const Path: string; PositionMS: Int64): Int64;
+var StartMS: Int64;
+begin
+  Result := PositionMS;
+  if (PositionMS <= 0) or Path.Contains('://') or MediaPathNeedsBackgroundIO(Path) then Exit;
+  var Extension := ExtractFileExt(Path);
+  if (MatchText(Extension, ['.mp4', '.m4v', '.mov']) and MP4QuickStart(Path, PositionMS, 15000, StartMS)) or
+    (MatchText(Extension, ['.mkv', '.webm']) and MKVQuickStart(Path, PositionMS, 15000, StartMS)) then
+    Result := StartMS;
+end;
+
+procedure TFrmMain.SetMediaStartTime(PositionMS: Int64);
+begin
+  if (PositionMS <= 0) and (FMediaStartMS <= 0) then Exit;
+  FMediaStartMS := Max(Int64(0), PositionMS);
+  var Option := UTF8Encode(':start-time=' + FormatFloat('0.000', FMediaStartMS / 1000, TFormatSettings.Invariant));
+  libvlc_media_add_option(FCurrentMedia, PAnsiChar(Option));
+end;
+
 procedure TFrmMain.PlayFile(const AFilePath: string; AOptions: TStrings;
   const SourceURL: string; NativeGeometry: Boolean; const MediaName, IPTVResumeKey, IPTVPolicyKey: string);
 var
   Utf8Path: UTF8String;
-  Ini: TAppSettings;
-  SavedTime: Int64;
-  ResumeMode: Integer;
   StoredOptions: TStringList;
 begin
   FTimeShiftDeferredOpen:=nil;
@@ -6207,6 +6439,7 @@ begin
         FPreparedPlatformMedia.Referrer, FPlatformBridgeAudio);
   end;
 
+  FMediaStartMS := 0;
   if Pos('://', AFilePath) > 0 then
     FCurrentMedia := libvlc_media_new_location(FVlcInstance, PAnsiChar(Utf8Path))
   else
@@ -6270,6 +6503,13 @@ begin
         if libvlc_media_slaves_add(FCurrentMedia,1,4,PAnsiChar(AudioURI))<>0 then
         begin FPlaybackFailed:=True; ShowOSD('The selected audio stream could not be attached.'); Exit; end;
       end;
+      // Open a resumed local file at its saved position. Opening at zero and
+      // seeking a moment later showed the start of the film first.
+      var OpenAtMS: Int64 := 0;
+      if (FNetResumeMS = 0) and (IPTVResumeKey = '') and not AFilePath.Contains('://') and
+        (FSettings.ResumeMode = 0) then 
+        OpenAtMS := ResumeStartPosition(AFilePath, SavedLocalPosition(AFilePath));
+      SetMediaStartTime(OpenAtMS);
       libvlc_media_player_set_media(FMediaPlayer, FCurrentMedia);
       libvlc_video_set_aspect_ratio(FMediaPlayer, nil);
       libvlc_video_set_crop_geometry(FMediaPlayer, nil);
@@ -6289,6 +6529,7 @@ begin
           FActiveRendererIndex:=-1;libvlc_media_player_set_renderer(FMediaPlayer,nil);
           ShowOSD('The cast renderer is unavailable. Using local output.');
         end;
+      YieldPlaybackWarmUp;
       if libvlc_media_player_play(FMediaPlayer) <> 0 then
       begin
         FPlaybackFailed := True;
@@ -6308,6 +6549,14 @@ begin
                      (Ext = '.wma') or (Ext = '.opus') or (Ext = '.alac') or
                      (Ext = '.aiff') or (Ext = '.ape') or (Ext = '.mid');
       if FPreparedPlatformValid and FPreparedPlatformMedia.AudioOnly then IsAudio:=True;
+      // The seek preview opens as soon as the file's length is known: look
+      // for it often during the first moments instead of four times a second.
+      if not IsAudio and not AFilePath.Contains('://') then
+      begin
+        FOpenPollUntil := GetTickCount64 + 3000;
+        FOpenNoticeAt := GetTickCount64 + 600;
+        tmrUpdate.Interval := 50;
+      end;
       if IsAudio then
         SwitchToAudioMode(AFilePath)
       else
@@ -6342,31 +6591,11 @@ begin
       // Local file history applies to files opened outside the IPTV library.
       else if (IPTVResumeKey = '') and not AFilePath.Contains('://') then
       begin
-        var ResumeState: TFilePlaybackState;
-        if ResumeStore.LoadState(AFilePath, ResumeState) and (ResumeState.Position > 15000) and (FSettings.ResumeMode <> 2) then
-        begin
-          if FSettings.ResumeMode = 0 then
-            FPendingResume := ResumeState.Position
-          else
-            FPendingResume := -ResumeState.Position;
-        end
-        else
-        begin
-          Ini := TAppSettings.Create(ExtractFilePath(ParamStr(0)) + 'VLCModern.ini');
-          try
-            ResumeMode := FSettings.ResumeMode;
-            SavedTime := Ini.ReadInteger('Positions', ExtractFileName(AFilePath), 0);
-            if (SavedTime > 15000) and (ResumeMode <> 2) then
-            begin
-              if ResumeMode = 0 then
-                FPendingResume := SavedTime
-              else
-                FPendingResume := -SavedTime;
-            end;
-          finally
-            Ini.Free;
-          end;
-        end;
+        // Mode 0 already opened at the saved position (:start-time above).
+        if OpenAtMS > 0 then
+          ShowOSD(Translate('Resume Playback Position:') + ' ' + FormatTime(OpenAtMS))
+        else if FSettings.ResumeMode = 1 then
+          FPendingResume := -SavedLocalPosition(AFilePath);
       end;
     except
       on E: Exception do
@@ -7591,6 +7820,17 @@ begin
         FEndingSkipped := False;
         FPlaybackFailed := False;
         libvlc_media_player_set_media(FMediaPlayer, nil);
+        // Play after Stop continues where the viewer stopped. Starting at zero
+        // also overwrote the saved position after 15 seconds.
+        if (FActiveIPTVPolicy.Scope = '') and (FPlatformMedia.StableID = '') and
+          not FCurrentFile.Contains('://') then
+        begin
+          var ResumeAt := SavedLocalPosition(FCurrentFile);
+          if FSettings.ResumeMode = 1 then
+          begin FPendingResume := -ResumeAt; ResumeAt := 0; end;
+          SetMediaStartTime(ResumeStartPosition(FCurrentFile, ResumeAt));
+          FStoppedLengthMS := 0; FStoppedFile := '';
+        end;
         libvlc_media_player_set_media(FMediaPlayer, FCurrentMedia);
         libvlc_video_set_aspect_ratio(FMediaPlayer, nil);
         libvlc_video_set_crop_geometry(FMediaPlayer, nil);
@@ -11714,6 +11954,8 @@ end;
 procedure TFrmMain.FormResize(Sender: TObject);
 begin
   if WindowState = wsMinimized then Exit;
+  // Before alignment is suspended: a panel shown again must get its width now.
+  if FUIReady and not FClosing then ApplyAudioChrome;
   DisableAlign;
   if Assigned(pnlRoot) then pnlRoot.DisableAlign;
   if Assigned(pnlBottom) then pnlBottom.DisableAlign;
@@ -11724,6 +11966,9 @@ begin
     if Assigned(pnlRoot) then pnlRoot.EnableAlign;
     EnableAlign;
   end;
+  // Panels hidden or shown for the small audio window realign only now.
+  if FUIReady and FIsAudioOnly and Assigned(cardAudioMode) and cardAudioMode.Visible then
+    LayoutAudioCard;
 end;
 
 procedure TFrmMain.ApplyResizeLayout;
@@ -11799,6 +12044,11 @@ end;
 
 procedure TFrmMain.OnDockMouseDown(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
 begin
+  if (Button = mbLeft) and (FDockStyle = dsFill) then
+  begin
+    DockFillSeek(X);
+    Exit;
+  end;
   if (Button <> mbLeft) or FIsFullscreen or (WindowState <> wsNormal) then Exit;
   FDockDragging := GetCursorPos(FDockDragStart);
   FDockWindowStart := Point(Left, Top);
@@ -11807,6 +12057,12 @@ end;
 procedure TFrmMain.OnDockMouseMove(Sender: TObject; Shift: TShiftState; X, Y: Integer);
 var Cursor: TPoint;
 begin
+  if (FDockStyle = dsFill) and (ssLeft in Shift) then
+  begin
+    DockFillSeek(X);
+    Exit;
+  end;
+  if (FDockStyle = dsFill) and (Sender = cardBottomDock) then DockFillHover(X);
   if not FDockDragging then Exit;
   if not (ssLeft in Shift) then
   begin
@@ -12206,10 +12462,30 @@ var
   Muted: Boolean;
 begin
   if FClosing then Exit;
+  if (FJumpListDue <> 0) and (GetTickCount64 >= FJumpListDue) then
+  begin
+    FJumpListDue := 0;
+    var Files := FJumpFiles; var Title := Translate('Recent');
+    CancelIPTVTasks('ui:jump-list');
+    ScheduleIPTVTask('ui:jump-list', tpBackground,
+      procedure(const Cancel: IIPTVCancelToken)
+      begin if not Cancel.Cancelled then UpdatePlayerJumpList(Files, Title); end);
+  end;
+  // Only a slow opening gets a notice; normally the picture is there first.
+  if (FOpenNoticeAt <> 0) and (GetTickCount64 >= FOpenNoticeAt) then
+  begin
+    FOpenNoticeAt := 0;
+    if (FMediaPlayer <> nil) and (FCurrentMedia <> nil) and
+      (libvlc_media_player_get_state(FMediaPlayer) in [libvlc_Opening, libvlc_Buffering, libvlc_Playing]) and
+      Assigned(libvlc_media_player_has_vout) and (libvlc_media_player_has_vout(FMediaPlayer) = 0) then
+      ShowOSD(Translate('Opening: ') + ExtractFileName(FCurrentFile));
+  end;
+  if (FOpenPollUntil <> 0) and ((GetTickCount64 >= FOpenPollUntil) or
+    ((FSeekDecoder <> nil) and FSeekDecoder.HasFrame)) then
+  begin FOpenPollUntil := 0; tmrUpdate.Interval := 250; end;
   if FCloseAfterPremiumJobs then
   begin
-    if ((FSeekDecoder=nil) or FSeekDecoder.Finished) and
-      ((FTimeShiftDraining=nil) or FTimeShiftDraining.InputStopped) and
+    if ((FTimeShiftDraining=nil) or FTimeShiftDraining.InputStopped) and
       ((FMultiviewWindow=nil) or FMultiviewWindow.Idle) and
       ((FIsolatedPlayer=nil) or FIsolatedPlayer.IsIdle) and
       ((FClipExportJob=nil) or FClipExportJob.Snapshot.Finished) then
@@ -12339,6 +12615,15 @@ begin
       if RetryStalkerPlayback then Exit;
       if not FPlaybackStarted then
       begin
+        // A replaced, shorter file can end before its saved position.
+        if (FMediaStartMS > 0) and not FCurrentFile.Contains('://') then
+        begin
+          ResumeStore.DeleteState(FCurrentFile);
+          var Store := TAppSettings.Create(ExtractFilePath(ParamStr(0)) + 'VLCModern.ini');
+          try Store.DeleteKey('Positions', ExtractFileName(FCurrentFile)); finally Store.Free; end;
+          RestartCurrentMedia;
+          Exit;
+        end;
         FPlaybackFailed := True;
         mnuStopClick(nil);
         ShowOSD('No playable media was received from this source.');
@@ -12766,7 +13051,10 @@ begin
     var JumpFiles: TArray<string>;
     if FSettings.SaveHistory then
       for I := 0 to List.Count - 1 do JumpFiles := JumpFiles + [List.ValueFromIndex[I]];
-    UpdatePlayerJumpList(JumpFiles, Translate('Recent'));
+    // Building it takes the shell 0.1-0.4 s: never while a film is opening.
+    FJumpFiles := JumpFiles;
+    FJumpListDue := GetTickCount64 + 4000;
+    if Length(JumpFiles) = 0 then FJumpListDue := 1; // cleared history goes at once
   finally
     List.Free;
     Ini.Free;
@@ -12780,7 +13068,20 @@ begin
   if Sender is TMenuItem then
   begin
     Path := TMenuItem(Sender).Hint;
-    if (Path <> '') then
+    if Path = '' then Exit;
+    // A local file joins the playlist like Open file does. Playing it beside
+    // the list left the list, Next and Play pointing at the previous item.
+    if not Path.Contains('://') and (MediaPathNeedsBackgroundIO(Path) or FileExists(Path)) then
+    begin
+      var Index := FPlaylistPaths.IndexOf(Path);
+      if Index < 0 then
+      begin
+        Index := FPlaylistPaths.Add(Path);
+        lstPlaylist.Items.Add(ExtractFileName(Path));
+      end;
+      PlayMediaAtIndex(Index);
+    end
+    else
       PlayFile(Path, nil, '', True);
   end;
 end;
@@ -13789,6 +14090,7 @@ end;
 
 {$I FeaturePackActions.inc}
 {$I AudioExtrasActions.inc}
+{$I DockThemeActions.inc}
 {$I ListenBrainzActions.inc}
 
 initialization

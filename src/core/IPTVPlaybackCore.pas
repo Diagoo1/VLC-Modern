@@ -32,7 +32,7 @@ type
   private
     FSource, FItem, FReason: string;
     FActive, FLive, FFreshLink, FWaiting, FExhausted: Boolean;
-    FStartedAt, FLastSampleAt, FActivityAt, FVideoAt, FRetryAt: UInt64;
+    FStartedAt, FLastSampleAt, FActivityAt, FVideoAt, FRetryAt, FStableSince: UInt64;
     FLast: TPlaybackSample;
     FAttempts, FStalls: Integer;
     FCacheMS: Cardinal;
@@ -67,7 +67,7 @@ implementation
 uses Winapi.Windows, System.SyncObjs, System.Generics.Collections,
   System.Math, System.Hash, System.JSON, System.RegularExpressions, IPTVAccountBudget;
 
-const MaxAttempts=6; StallMS=20000; VideoStallMS=30000; OpenTimeoutMS=25000;
+const MaxAttempts=6; StableMS=30000; StallMS=20000; VideoStallMS=30000; OpenTimeoutMS=25000;
 
 type
   TConnectionEntry = class
@@ -305,7 +305,7 @@ procedure TPlaybackRecovery.NotifyRestarted(Tick:UInt64);
 begin
   if Tick=0 then Tick:=GetTickCount64;
   FStartedAt:=Tick;FActivityAt:=Tick;FVideoAt:=Tick;FLastSampleAt:=0;
-  FLast:=Default(TPlaybackSample);FWaiting:=False;FRetryAt:=0;
+  FLast:=Default(TPlaybackSample);FWaiting:=False;FRetryAt:=0;FStableSince:=0;
 end;
 
 procedure TPlaybackRecovery.StopSession;
@@ -325,7 +325,7 @@ begin
   FLastSampleAt:=Tick;
   if Sample.State in [psIdle,psPaused,psStopped] then
   begin
-    FActivityAt:=Tick;FVideoAt:=Tick;FWaiting:=False;FLast:=Sample;Exit;
+    FActivityAt:=Tick;FVideoAt:=Tick;FWaiting:=False;FStableSince:=0;FLast:=Sample;Exit;
   end;
   // Natural VOD completion must never become an automatic replay.
   if (Sample.State=psEnded) and not FLive and
@@ -353,6 +353,15 @@ begin
   else if (Sample.State=psPlaying) and Sample.StatsAvailable and Sample.VideoExpected and
     (FLast.DecodedVideo>0) and (Tick-FVideoAt>=VideoStallMS) then Reason:='video-stalled';
   FLast:=Sample;
+  // The attempt budget belongs to one outage. Providers close healthy live
+  // connections for hours on end; only a stream that keeps failing runs out.
+  if (Reason='') and (Sample.State=psPlaying) and (Tick-FActivityAt<5000) then
+  begin
+    if FStableSince=0 then FStableSince:=Tick
+    else if (FAttempts>0) and (Tick-FStableSince>=StableMS) then
+    begin FAttempts:=0;Event('stable-again',Tick);end;
+  end
+  else FStableSince:=0;
   if Reason='' then
   begin
     if (Sample.State=psPlaying) and Progress then FWaiting:=False;

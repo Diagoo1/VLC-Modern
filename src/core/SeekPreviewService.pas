@@ -504,7 +504,7 @@ begin
   CacheKey:='';
   if LocalCache then
   begin
-    CacheKey:=THashSHA2.GetHashString('local-frame-v2'+#0+Request.SourceID+#0+Identity+#0+IntToStr(Request.TargetMS)+#0+
+    CacheKey:=THashSHA2.GetHashString('local-frame-v4'+#0+Request.SourceID+#0+Identity+#0+IntToStr(Request.TargetMS)+#0+
       UIntToStr(Request.SourceWidth)+':'+UIntToStr(Request.SourceHeight)+':'+
       UIntToStr(Request.SourceSARNum)+':'+UIntToStr(Request.SourceSARDen)+':'+IntToStr(Request.SourceOrientation));
     if MemoryGet(FFrameCache,CacheKey,Pixels) or ((FDisk<>nil) and FDisk.Read(pckFrame,CacheKey,Pixels)) then

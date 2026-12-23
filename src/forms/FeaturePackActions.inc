@@ -211,7 +211,11 @@ begin
   else if (FMediaPlayer = nil) and (FMarkerFile <> '') then
   begin
     FMarkerFile := '';
-    if Assigned(modernSeekBar) then modernSeekBar.Markers := nil;
+    if Assigned(modernSeekBar) then
+  begin
+    modernSeekBar.ChapterNames := nil;
+    modernSeekBar.Markers := nil;
+  end;
     if Assigned(FFloatingSeek) then FFloatingSeek.Markers := nil;
   end;
 
@@ -322,7 +326,7 @@ end;
 { ---------- chapter markers ---------- }
 
 procedure TFrmMain.RefreshChapterMarkers;
-var Chapters: Pointer; Marks: TArray<Single>;
+var Chapters: Pointer; Marks: TArray<Single>; Names: TArray<string>;
 begin
   var Duration := PlaybackDurationMS;
   if Duration <= 0 then Exit; // not known yet; retry next tick
@@ -338,7 +342,13 @@ begin
       for var I := 0 to Min(Count, 512) - 1 do
       begin
         var Entry := PPlibvlc_chapter_description_t(NativeUInt(List) + NativeUInt(I) * SizeOf(Pointer))^;
-        if Entry <> nil then Marks := Marks + [Entry^.i_time_offset / Duration];
+        if Entry <> nil then
+        begin
+          Marks := Marks + [Entry^.i_time_offset / Duration];
+          var Name := '';
+          if Entry^.psz_name <> nil then Name := UTF8ToString(Entry^.psz_name);
+          Names := Names + [Name];
+        end;
       end;
     finally
       libvlc_chapter_descriptions_release(Chapters, Cardinal(Count));
@@ -349,8 +359,16 @@ begin
   // Online videos (YouTube etc.) publish chapters through yt-dlp, not the demuxer.
   if (Length(Marks) = 0) and (FPlatformMedia.OriginalURL <> '') and (Length(FPlatformMedia.Chapters) > 1) then
     for var C in FPlatformMedia.Chapters do
-      if (C.StartMS > 0) and (C.StartMS < Duration) then Marks := Marks + [C.StartMS / Duration];
-  if Assigned(modernSeekBar) then modernSeekBar.Markers := Marks;
+      if (C.StartMS > 0) and (C.StartMS < Duration) then
+      begin
+        Marks := Marks + [C.StartMS / Duration];
+        Names := Names + [C.Title];
+      end;
+  if Assigned(modernSeekBar) then
+  begin
+    modernSeekBar.ChapterNames := Names;
+    modernSeekBar.Markers := Marks;
+  end;
   if Assigned(FFloatingSeek) then FFloatingSeek.Markers := Marks;
 end;
 

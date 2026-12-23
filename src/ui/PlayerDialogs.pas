@@ -33,6 +33,9 @@ const
   // theming: the LibVLC video host must keep its black surface and its HWND.
   PlayerThemeSkipTag = $7E5C;
 
+// Changes only the accent colours, leaving the current theme as it is.
+// Choice is a TColor, or -1 for the player's own light blue.
+procedure ApplyPlayerAccent(Choice: Integer);
 procedure InitializePlayerAppearance;
 procedure ApplyPlayerAppearance(Form: TForm; MirrorChildren: Boolean = False);
 procedure PreparePlayerPageAppearance(Page: TTabSheet; Refresh: Boolean = False);
@@ -1761,15 +1764,66 @@ begin
   // Hint tracking handled by VCL hint window.
 end;
 
+// Replaces the light blue with the user's colour, kept readable on the theme.
+procedure ApplyAccentChoice(Choice: Integer);
+
+  function Mix(A, B: TColor; Part: Single): TColor;
+  begin
+    Result := RGB(Round(GetRValue(A) + (GetRValue(B) - GetRValue(A)) * Part),
+      Round(GetGValue(A) + (GetGValue(B) - GetGValue(A)) * Part),
+      Round(GetBValue(A) + (GetBValue(B) - GetBValue(A)) * Part));
+  end;
+
+  function Luma(C: TColor): Integer;
+  begin
+    Result := (GetRValue(C) * 3 + GetGValue(C) * 6 + GetBValue(C)) div 10;
+  end;
+
+begin
+  if (Choice < 0) or (Choice > $FFFFFF) then Exit;
+  var Colour := TColor(Choice);
+  if PlayerLightTheme then
+  begin
+    while Luma(Colour) > 110 do Colour := Mix(Colour, clBlack, 0.12);
+    DP_COLOR_ACCHOVER := Mix(Colour, clBlack, 0.1);
+    DP_COLOR_ACCPRESS := Mix(Colour, clBlack, 0.2);
+    DP_COLOR_ACCSOFT := Mix(Colour, clWhite, 0.86);
+  end
+  else
+  begin
+    while Luma(Colour) < 120 do Colour := Mix(Colour, clWhite, 0.12);
+    DP_COLOR_ACCHOVER := Mix(Colour, clWhite, 0.22);
+    DP_COLOR_ACCPRESS := Mix(Colour, clBlack, 0.18);
+  end;
+  DP_COLOR_ACCENT := Colour;
+end;
+
+procedure ApplyPlayerAccent(Choice: Integer);
+begin
+  if PlayerLightTheme then
+  begin
+    DP_COLOR_ACCENT := $00A06200; DP_COLOR_ACCHOVER := $00945600;
+    DP_COLOR_ACCPRESS := $00854B00; DP_COLOR_ACCSOFT := $00F9E7D5;
+  end
+  else
+  begin
+    DP_COLOR_ACCENT := $00FFCD60; DP_COLOR_ACCHOVER := $00FFDA85;
+    DP_COLOR_ACCPRESS := $00D8A842; DP_COLOR_ACCSOFT := $00383838;
+  end;
+  ApplyAccentChoice(Choice);
+end;
+
 procedure LoadPlayerPalette;
 var
   Settings: TAppSettings;
+  Accent: Integer;
   Registry: TRegistry;
   Theme: Integer;
 begin
   Settings := TAppSettings.Create(ExtractFilePath(ParamStr(0)) + 'VLCModern.ini');
   try
     Theme := Settings.ReadInteger('Interface', 'Theme', 0);
+    Accent := Settings.ReadInteger('Interface', 'AccentColor', -1);
   finally
     Settings.Free;
   end;
@@ -1809,6 +1863,7 @@ begin
     DeleteObject(GDarkElevatedBrush);
     GDarkSurfaceBrush := CreateSolidBrush(ColorToRGB(DP_COLOR_SURFACE));
     GDarkElevatedBrush := CreateSolidBrush(ColorToRGB(DP_COLOR_ELEVATED));
+    ApplyAccentChoice(Accent);
     Exit;
   end;
 
@@ -1830,6 +1885,7 @@ begin
   DeleteObject(GDarkElevatedBrush);
   GDarkSurfaceBrush := CreateSolidBrush(ColorToRGB(DP_COLOR_SURFACE));
   GDarkElevatedBrush := CreateSolidBrush(ColorToRGB(DP_COLOR_ELEVATED));
+  ApplyAccentChoice(Accent);
 end;
 
 procedure DismissPlayerHint;

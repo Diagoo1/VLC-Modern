@@ -10,6 +10,7 @@ uses
   System.SysUtils,
   InstanceBroker,
   PortableUpdate,
+  PlaybackWarmUp,
   IPTVTaskScheduler,
   IPTVSubsystem,
   IPTVBackgroundRecording,
@@ -48,8 +49,13 @@ uses
 
 var BackgroundExitCode:Integer;
 begin
+  if RunPrecheckCommand then Halt(0);
   if TryRunIPTVDVRServiceCommand(BackgroundExitCode) then Halt(BackgroundExitCode);
   if TryRunIPTVBackgroundRecordingWorker(BackgroundExitCode) then Halt(BackgroundExitCode);
+  // Compilers, scans and exports at normal priority otherwise delay opening,
+  // seeking and picture timing when they keep every core busy.
+  if GetPriorityClass(GetCurrentProcess) = NORMAL_PRIORITY_CLASS then
+    SetPriorityClass(GetCurrentProcess, ABOVE_NORMAL_PRIORITY_CLASS);
   Application.Initialize;
   Application.Title := 'VLC Modern';
   try

@@ -188,6 +188,11 @@ begin
     var Exact := (FSeekDecoder <> nil) and FSeekDecoder.HasFrame and
       (Abs(FSeekDecoder.ImagePositionMS - FSeekHoverTarget) <= 1500);
     var HasPicture := (FSeekDecoder <> nil) and FSeekDecoder.HasFrame;
+    // A sweeping pointer leaves every exact position before its picture is
+    // ready; the picture it just passed opens the card, the next one follows.
+    if not Exact and HasPicture and (GetTickCount64 - FSeekHoverMoved < 250) then
+      Exact := Abs(FSeekDecoder.ImagePositionMS - FSeekHoverTarget) <=
+        libvlc_media_player_get_length(FMediaPlayer) div 25;
     // Never show an empty picture card: wait for the exact frame, accept any
     // frame of this file after the short grace, and only after a long silence
     // (decoder unable to open the file) fall back to the time bubble alone.
@@ -260,6 +265,7 @@ begin
   if TotalMS <= 0 then begin OnSeekBarLeave(nil); Exit; end;
   TargetMS := EnsureRange(Round(Pos * TotalMS), Int64(0), Max(Int64(0), TotalMS - 1));
   FSeekHoverPoint := ScreenPt;
+  if Abs(FSeekHoverTarget - TargetMS) > 1500 then FSeekHoverMoved := GetTickCount64;
   FSeekHoverTarget := TargetMS;
   // A fresh hover waits briefly for the exact picture instead of showing an
   // empty card or another position first; moving along a shown card keeps

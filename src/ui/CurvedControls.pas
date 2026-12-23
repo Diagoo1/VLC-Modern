@@ -3,7 +3,7 @@ unit CurvedControls;
 interface
 
 uses
-  Winapi.Windows, Winapi.Messages, System.Classes, System.Types, System.SysUtils,
+  DockThemes, Winapi.Windows, Winapi.Messages, System.Classes, System.Types, System.SysUtils,
   System.UITypes, Vcl.Controls, Vcl.Graphics, Vcl.Forms, Vcl.StdCtrls, Vcl.Menus, Vcl.ExtCtrls,
   Winapi.GDIPAPI, Winapi.GDIPOBJ, System.Math;
 
@@ -290,6 +290,8 @@ type
     FBuffered: Single;     // 0.0 to 1.0
     FTotalTimeMs: Int64;
     FIsDragging: Boolean;
+    FHoverAmount: Single;
+    FEase: TTimer;
     FIsHovered: Boolean;
     FHoverPos: Single;
     FDragSeekX: Integer; // last X sent while dragging
@@ -298,6 +300,15 @@ type
     FOnLeave: TNotifyEvent;
     FLeaveCheck: TTimer;
     FMarkers: TArray<Single>;
+    FDockStyle: TDockStyle;
+    FChapterNames: TArray<string>;
+    FOnMoved: TNotifyEvent;
+    FTextColour, FTrackColour: TColor;
+    FFontName: string;
+    FRightToLeft: Boolean;
+    procedure StartHoverEase;
+    procedure EaseTick(Sender: TObject);
+    procedure SetDockStyle(Value: TDockStyle);
     procedure SetMarkers(const Value: TArray<Single>);
     procedure ConfirmMouseLeave(Sender: TObject);
     procedure SetPosition(const Value: Single);
@@ -316,6 +327,14 @@ type
     procedure HandleMouseWheel(WheelDelta: Integer);
     // Chapter/bookmark ticks, 0..1 of the duration (empty = none).
     property Markers: TArray<Single> read FMarkers write SetMarkers;
+    // Control bar theme drawing; dsClassic leaves the standard bar.
+    property DockStyle: TDockStyle read FDockStyle write SetDockStyle;
+    property ChapterNames: TArray<string> read FChapterNames write FChapterNames;
+    property OnMoved: TNotifyEvent read FOnMoved write FOnMoved;
+    property TextColour: TColor read FTextColour write FTextColour;
+    property TrackColour: TColor read FTrackColour write FTrackColour;
+    property FontName: string read FFontName write FFontName;
+    property RightToLeft: Boolean read FRightToLeft write FRightToLeft;
   published
     property Position: Single read FPosition write SetPosition;
     property Buffered: Single read FBuffered write SetBuffered;
@@ -364,6 +383,8 @@ type
   end;
 
   // 4. Modern Curved Card Panel Container
+  TDockDecorate = procedure(Sender: TObject; Canvas: TCanvas) of object;
+
   TModernCardPanel = class(TCustomControl)
   private
     FCornerRadius: Single;
@@ -371,6 +392,7 @@ type
     FCardColor: TColor;
     FFlushRight: Boolean;
     FFlushLeft: Boolean;
+    FOnDecorate: TDockDecorate;
     procedure SetCornerRadius(const Value: Single);
     procedure SetBorderColor(const Value: TColor);
     procedure SetCardColor(const Value: TColor);
@@ -387,6 +409,7 @@ type
   published
     property Align;
     property Anchors;
+    property OnDecorate: TDockDecorate read FOnDecorate write FOnDecorate;
     property CornerRadius: Single read FCornerRadius write SetCornerRadius;
     property BorderColor: TColor read FBorderColor write SetBorderColor default $00383838;
     property CardColor: TColor read FCardColor write SetCardColor default $00202020;
@@ -395,6 +418,7 @@ type
     property Visible;
     property OnMouseDown;
     property OnMouseMove;
+    property OnMouseLeave;
     property OnMouseUp;
   end;
 
@@ -1377,6 +1401,9 @@ end;
 constructor TModernSeekBar.Create(AOwner: TComponent);
 begin
   inherited Create(AOwner);
+  FTextColour := clWhite;
+  FTrackColour := clGray;
+  FFontName := 'Segoe UI';
   ControlStyle := [csCaptureMouse, csClickEvents];
   FPosition := 0.0;
   FBuffered := 0.0;
@@ -1392,6 +1419,27 @@ procedure TModernSeekBar.CMMouseEnter(var Msg: TMessage);
 begin
   if Assigned(FLeaveCheck) then FLeaveCheck.Enabled := False;
   FIsHovered := True;
+  StartHoverEase;
+  Invalidate;
+end;
+
+procedure TModernSeekBar.StartHoverEase;
+begin
+  if FDockStyle = dsClassic then Exit;
+  if FEase = nil then
+  begin
+    FEase := TTimer.Create(Self);
+    FEase.Interval := 16;
+    FEase.OnTimer := EaseTick;
+  end;
+  FEase.Enabled := True;
+end;
+
+procedure TModernSeekBar.EaseTick(Sender: TObject);
+begin
+  if FIsHovered or FIsDragging then FHoverAmount := Min(1.0, FHoverAmount + 0.16)
+  else FHoverAmount := Max(0.0, FHoverAmount - 0.16);
+  FEase.Enabled := (FHoverAmount > 0) and (FHoverAmount < 1);
   Invalidate;
 end;
 
@@ -1407,6 +1455,7 @@ begin
   if CursorOverBar then Exit;
   if Assigned(FLeaveCheck) then FLeaveCheck.Enabled := False;
   FIsHovered := False;
+  StartHoverEase;
   Invalidate;
   if Assigned(FOnLeave) then FOnLeave(Self);
 end;
@@ -1520,6 +1569,7 @@ begin
     FPosition := Clamped;
     Invalidate;
   end;
+  if Assigned(FOnMoved) then FOnMoved(Self);
 end;
 
 procedure TModernSeekBar.SetBuffered(const Value: Single);
@@ -1538,8 +1588,26 @@ begin
   Invalidate;
 end;
 
+procedure TModernSeekBar.SetDockStyle(Value: TDockStyle);
+begin
+  if FDockStyle = Value then Exit;
+  FDockStyle := Value;
+  Invalidate;
+end;
+
 procedure TModernSeekBar.Paint;
 begin
+  if FDockStyle <> dsClassic then
+  begin
+    var Info: TDockSeekInfo;
+    Info.Position := FPosition; Info.Buffered := FBuffered; Info.TotalMs := FTotalTimeMs;
+    Info.Markers := FMarkers; Info.Names := FChapterNames;
+    Info.Hover := FHoverAmount;
+    Info.PPI := CurrentPPI; Info.RightToLeft := FRightToLeft;
+    Info.Track := FTrackColour; Info.Text := FTextColour; Info.FontName := FFontName;
+    PaintDockSeek(Canvas, Width, Height, FDockStyle, Info);
+    Exit;
+  end;
   PaintMediaSlider(Canvas.Handle, ClientRect, FPosition, FBuffered, -1, False,
     FIsHovered or FIsDragging, Enabled, CurrentPPI);
   if Length(FMarkers) = 0 then Exit;
@@ -1852,6 +1920,7 @@ begin
   finally
     G.Free;
   end;
+  if Assigned(FOnDecorate) then FOnDecorate(Self, Canvas);
 end;
 
 { TModernTitleBar }

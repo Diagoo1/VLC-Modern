@@ -161,6 +161,8 @@ Root: {#RegRoot}; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string;
 Root: {#RegRoot}; Subkey: "Software\Classes\.pls\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
 
 [Run]
+; Windows checks a new program and its files at first use, for seconds: do it now, not at the first opening.
+Filename: "{app}\VLCModern.exe"; Parameters: "/precheck"; WorkingDir: "{app}"; StatusMsg: "Preparing VLC Modern..."; Flags: runhidden
 ; In-app update runs Setup with /SILENT /RELAUNCH=1: start the player again as the signed-in user.
 Filename: "{app}\VLCModern.exe"; WorkingDir: "{app}"; Flags: nowait runasoriginaluser; Check: RelaunchAfterUpdate
 Filename: "{app}\VLCModern.exe"; WorkingDir: "{app}"; Description: "Launch VLC Modern"; Flags: nowait postinstall skipifsilent runasoriginaluser

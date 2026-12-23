@@ -15,6 +15,7 @@ function SeekPreviewDecodeAllowed(LowResource,PlaybackBusy,ForegroundActive:Bool
 // Local previews keep one paused decoder open between hover positions (worker
 // thread only). The service releases it when the pointer has been idle.
 procedure ReleaseIdleSeekPreviewDecoder(IdleMS:UInt64);
+var SeekPreviewClosing:Boolean; // set once when the player closes: stop at once
 function ExtractSeekPreviewFrame(const Request: TSeekPreviewRequest;
   const Cancel: TFunc<Boolean>; out Frame: TSeekPreviewFrame): Boolean;
 
@@ -136,6 +137,7 @@ type
   TWarmPreview = record
     Key:string;Module:HMODULE;API:TPreviewVLCBindings;Instance:Plibvlc_instance_t;
     Media:Plibvlc_media_t;Player:Plibvlc_media_player_t;Context:TPreviewVLCContext;LastUse:UInt64;
+    LastPixels:TBytes;LastTargetMS:Int64;
   end;
 var
   Warm:TWarmPreview;
@@ -189,39 +191,59 @@ end;
 // Seek the paused warm decoder: LibVLC 3 renders one forced picture for a seek
 // while paused, so a new position costs one seek+decode, not a new instance,
 // a new file open and an index parse (0.5-1 s for a large MP4).
+// The decoder must stay paused: get_time reports the target at once, while a
+// running output first shows the pictures still queued from the OLD position.
+// Accepting one of those showed the wrong scene for most hover positions.
+function SamePreviewPicture(const A,B:TBytes):Boolean;
+begin
+  if (Length(A)=0) or (Length(A)<>Length(B)) then Exit(False);
+  var Sum:=Int64(0);var Count:=0;var I:=0;
+  while I<Length(A) do begin Inc(Sum,Abs(Integer(A[I])-B[I]));Inc(Count);Inc(I,7);end;
+  Result:=Sum<Int64(Count)*3;
+end;
+
 function WarmVLCFrame(const Request:TSeekPreviewRequest;const Cancel:TFunc<Boolean>;
   out Pixels:TBytes;out Reason:string):Boolean;
-var Started,SeekSerial:UInt64;Nudged:Boolean;
+var Started,SeekSerial,DoubtUntil:UInt64;Nudges:Integer;Dropped:Boolean;
 begin
-  Result:=False;Pixels:=nil;Reason:='warm_timeout';Nudged:=False;
+  Result:=False;Pixels:=nil;Reason:='warm_timeout';Nudges:=0;DoubtUntil:=0;Dropped:=False;
   var Context:=Warm.Context;
   Context.Guard.Enter;try Context.Ready:=False;SeekSerial:=Context.FrameSerial;finally Context.Guard.Leave;end;
   Warm.API.SetTime(Warm.Player,Request.TargetMS);
-  // Run until the first picture at the target, then pause again: LibVLC 3
-  // sometimes drops the forced picture of a paused seek (500 ms + reopen).
-  Warm.API.SetPause(Warm.Player,0);
   Started:=GetTickCount64;
   repeat
-    if Assigned(Cancel) and Cancel() then
-    begin Reason:='cancelled';Warm.API.SetPause(Warm.Player,1);Warm.LastUse:=GetTickCount64;Exit;end;
+    // A cancelled seek still delivers its picture. Wait for it (briefly), or it
+    // would arrive during the next request and be taken for that position.
+    if Assigned(Cancel) and Cancel() then Dropped:=True;
+    if Dropped and (GetTickCount64-Started>=400) then
+    begin Reason:='cancelled';Pixels:=nil;Warm.LastUse:=GetTickCount64;Exit;end;
     if PreviewShouldYield(Request) then begin Reason:='yield';ReleaseWarmPreview;Exit;end;
-    var FrameTimeMS:=Warm.API.GetTime(Warm.Player);
+    var Fresh:=False;
     Context.Guard.Enter;
     try
-      if Context.Ready and (Context.FrameSerial>SeekSerial) and (FrameTimeMS>=0) and
-        (Abs(FrameTimeMS-Request.TargetMS)<=700) then
-      begin CopyPreviewPixels(Context,Pixels);Result:=True;end;
+      if Context.Ready and (Context.FrameSerial>SeekSerial) then
+      begin CopyPreviewPixels(Context,Pixels);SeekSerial:=Context.FrameSerial;Fresh:=True;end;
     finally Context.Guard.Leave;end;
-    if Result then begin Warm.API.SetPause(Warm.Player,1);Warm.LastUse:=GetTickCount64;Exit;end;
-    // LibVLC 3 occasionally drops the forced picture of a paused seek: seek
-    // once more, then let the caller reopen instead of waiting it out.
-    if not Nudged and (GetTickCount64-Started>=500) then
+    // The same picture as the previous, distant position is probably a late one
+    // of that position (or both share a key picture): wait a moment for another.
+    if Fresh and (DoubtUntil=0) and (Abs(Request.TargetMS-Warm.LastTargetMS)>2000) and
+      SamePreviewPicture(Pixels,Warm.LastPixels) then
+    begin DoubtUntil:=GetTickCount64+120;Fresh:=False;end;
+    if Fresh or ((DoubtUntil<>0) and (GetTickCount64>=DoubtUntil)) then
     begin
-      Context.Guard.Enter;try Context.Ready:=False;finally Context.Guard.Leave;end;
-      Warm.API.SetTime(Warm.Player,Request.TargetMS);Nudged:=True;
+      Warm.LastUse:=GetTickCount64;Warm.LastPixels:=Pixels;Warm.LastTargetMS:=Request.TargetMS;
+      if Dropped then begin Pixels:=nil;Reason:='cancelled';Exit;end;
+      Exit(True);
+    end;
+    // LibVLC 3 occasionally drops the forced picture of a paused seek: seek again.
+    if (Nudges<2) and (GetTickCount64-Started>=UInt64(700*(Nudges+1))) then
+    begin
+      Inc(Nudges);
+      Warm.API.SetTime(Warm.Player,Request.TargetMS);
     end;
     Sleep(5);
-  until GetTickCount64-Started>=1100;
+  until GetTickCount64-Started>=2000;
+  Pixels:=nil;
   Reason:=Format('warm_timeout_f%d_t%d',[Context.FrameSerial-SeekSerial,Warm.API.GetTime(Warm.Player)]);
   // A paused seek that never rendered leaves the decoder in an unknown state.
   ReleaseWarmPreview;
@@ -232,7 +254,7 @@ function LockedLocalVLCFrame(const Request:TSeekPreviewRequest;const Cancel:TFun
 var Module:HMODULE;API:TPreviewVLCBindings;Instance:Plibvlc_instance_t;
   Media:Plibvlc_media_t;Player:Plibvlc_media_player_t;Context:TPreviewVLCContext;
   Names:array[0..6] of UTF8String;Args:array[0..6] of PAnsiChar;
-  Source,Option:UTF8String;Started,SeekSerial:UInt64;DidSeek:Boolean;WarmKey:string;
+  Source,Option:UTF8String;Started,SeekSerial,DroppedAt,Limit:UInt64;DidSeek:Boolean;WarmKey:string;
 begin
   Pixels:=nil;Result:=False;
   Reason:=Format('gate_w%dh%do%d_l%d_b%d',[Request.SourceWidth,Request.SourceHeight,Request.SourceOrientation,
@@ -280,11 +302,11 @@ begin
     Reason:='open';
     Names[0]:='--no-audio';Names[1]:='--no-spu';Names[2]:='--no-osd';
     Names[3]:='--no-video-title-show';Names[4]:='--no-sub-autodetect-file';
-    // Local previews decode with all cores and no deblocking (invisible at
-    // 176x100): a hover seek decodes from the previous keyframe, and this is
-    // the latency the owner sees. Remote previews stay single-threaded.
-    if (Request.Kind=pskLocal) and not Request.LowResource then Names[5]:='--avcodec-threads=0'
-    else Names[5]:='--avcodec-threads=1';
+    // Local previews show the key picture at or before the pointer, as mpv's
+    // thumbfast and MPC-HC do. The exact position needs every picture since
+    // that one decoded first, up to seconds of work on a slow machine. One
+    // thread: frame threading holds the first picture back until all are fed.
+    Names[5]:='--avcodec-threads=1';
     Names[6]:='--quiet';
     for var I:=Low(Names) to High(Names) do Args[I]:=PAnsiChar(Names[I]);
     Instance:=API.NewInstance(Length(Args),@Args[0]);if Instance=nil then Exit;
@@ -296,12 +318,13 @@ begin
     if Media=nil then Exit;
     Option:=':no-audio';API.AddOption(Media,PAnsiChar(Option));
     Option:=':no-spu';API.AddOption(Media,PAnsiChar(Option));
-    if (Request.Kind=pskLocal) and not Request.LowResource then
+    Option:=':avcodec-threads=1';API.AddOption(Media,PAnsiChar(Option));
+    if Request.Kind=pskLocal then
     begin
-      Option:=':avcodec-threads=0';API.AddOption(Media,PAnsiChar(Option));
-    end
-    else begin Option:=':avcodec-threads=1';API.AddOption(Media,PAnsiChar(Option));end;
-    if Request.Kind=pskLocal then begin Option:=':avcodec-skiploopfilter=4';API.AddOption(Media,PAnsiChar(Option));end;
+      Option:=':input-fast-seek';API.AddOption(Media,PAnsiChar(Option));
+      Option:=':avcodec-fast';API.AddOption(Media,PAnsiChar(Option));
+      Option:=':avcodec-skiploopfilter=4';API.AddOption(Media,PAnsiChar(Option));
+    end;
     Option:=':avcodec-hw=none';API.AddOption(Media,PAnsiChar(Option));
     Option:=':start-time='+UTF8Encode(FormatFloat('0.000',Request.TargetMS/1000,TFormatSettings.Invariant));
     API.AddOption(Media,PAnsiChar(Option));
@@ -326,9 +349,20 @@ begin
     API.SetCallbacks(Player,@PreviewVLCLock,@PreviewVLCUnlock,nil,Context);
     API.SetFormat(Player,'RV32',Context.Width,Context.Height,Context.Width*4);
     API.SetMedia(Player,Media);if API.Play(Player)<>0 then Exit;
-    Started:=GetTickCount64;DidSeek:=False;SeekSerial:=0;Reason:='timeout';
+    // A local file already opens at the target (:start-time). Seeking there
+    // again decoded the same group of pictures twice before the first picture.
+    Started:=GetTickCount64;DidSeek:=(Request.Kind=pskLocal);SeekSerial:=0;Reason:='timeout';
+    // A slow or busy machine may need seconds for the first picture. Giving up
+    // (or dropping everything because the pointer left the bar) only starts
+    // the same work again, so a local decoder is opened to the end and kept.
+    DroppedAt:=0;Limit:=2500;if WarmKey<>'' then Limit:=9000;
     repeat
-      if Assigned(Cancel) and Cancel() then begin Reason:='cancelled';Exit;end;
+      if Assigned(Cancel) and Cancel() then
+      begin
+        if DroppedAt=0 then DroppedAt:=GetTickCount64;
+        if (WarmKey='') or SeekPreviewClosing or (GetTickCount64-DroppedAt>=3000) then
+        begin Reason:='cancelled';Exit;end;
+      end;
       if PreviewShouldYield(Request) then begin Reason:='yield';Exit;end;
       if not DidSeek and (API.Seekable(Player)<>0) then
       begin
@@ -340,22 +374,27 @@ begin
       var FrameTimeMS:=API.GetTime(Player);
       Context.Guard.Enter;
       try
-        if DidSeek and Context.Ready and (Context.FrameSerial>=SeekSerial+2) and (FrameTimeMS>=0) and
-          (Abs(FrameTimeMS-Request.TargetMS)<=700) then
+        // A local decoder starts on the key picture of its :start-time, so its
+        // first picture is the right one however late it comes.
+        if DidSeek and Context.Ready and ((WarmKey<>'') or ((Context.FrameSerial>=SeekSerial+2) and
+          (FrameTimeMS>=0) and (Abs(FrameTimeMS-Request.TargetMS)<=700))) then
         begin CopyPreviewPixels(Context,Pixels);Result:=True;end;
       finally Context.Guard.Leave;end;
       if Result then Break;
       Sleep(15);
-    until GetTickCount64-Started>=2500;
+    until GetTickCount64-Started>=Limit;
     if not Result then
       Reason:=Format('timeout_s%d_f%d_t%d',[Ord(DidSeek),Context.FrameSerial-SeekSerial,API.GetTime(Player)])
     else if WarmKey<>'' then
     begin
       // Keep this local decoder paused for the next hover position.
-      API.SetPause(Player,1);
+      // Let the pause land: a late picture must not answer the next request.
+      API.SetPause(Player,1);Sleep(40);
       Warm.Key:=WarmKey;Warm.Module:=Module;Warm.API:=API;Warm.Instance:=Instance;Warm.Media:=Media;
       Warm.Player:=Player;Warm.Context:=Context;Warm.LastUse:=GetTickCount64;
+      Warm.LastPixels:=Pixels;Warm.LastTargetMS:=Request.TargetMS;
       Module:=0;Instance:=nil;Media:=nil;Player:=nil;Context:=nil;
+      if DroppedAt<>0 then begin Pixels:=nil;Reason:='cancelled';Result:=False;end;
     end;
   finally
     ReleasePreviewParts(API,Module,Instance,Media,Player,Context);

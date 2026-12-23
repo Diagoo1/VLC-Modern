@@ -186,6 +186,7 @@ var
   libvlc_clearerr: procedure; cdecl;
   libvlc_free: procedure(ptr: Pointer); cdecl;
   libvlc_media_player_is_seekable: function(p_mi: Plibvlc_media_player_t): Integer; cdecl;
+  libvlc_media_player_has_vout: function(p_mi: Plibvlc_media_player_t): Cardinal; cdecl; // optional
   libvlc_media_get_stats: function(p_md: Plibvlc_media_t; Stats: PLibVLCMediaStats): Integer; cdecl;
 
   // Media
@@ -403,6 +404,7 @@ begin
   @libvlc_new := nil;
   @libvlc_free := nil;
   @libvlc_media_player_is_seekable := nil;
+  @libvlc_media_player_has_vout := nil;
   @libvlc_media_get_stats := nil;
   @libvlc_video_set_mouse_input := nil;
   @libvlc_video_set_key_input := nil;
@@ -800,6 +802,7 @@ begin
     @libvlc_new := GetProc('libvlc_new');
     @libvlc_free := GetProc('libvlc_free');
     @libvlc_media_player_is_seekable := GetProc('libvlc_media_player_is_seekable');
+    @libvlc_media_player_has_vout := GetProc('libvlc_media_player_has_vout');
     @libvlc_media_get_stats := GetProc('libvlc_media_get_stats');
     @libvlc_video_set_mouse_input := GetProc('libvlc_video_set_mouse_input');
     @libvlc_video_set_key_input := GetProc('libvlc_video_set_key_input');
