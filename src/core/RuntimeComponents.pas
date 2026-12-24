@@ -33,7 +33,7 @@ var RuntimeComponentsManager:TProc;
 
 const
   DownloadBase = 'https://github.com/Diagoo1/VLC-Modern/releases/download/components-v1/';
-  // Bundled LibVLC 3.0.24 (official libvlc.dll; libvlccore + libvpx rebuilt, see docs/ai/LIBVLC_UPSTREAM.md).
+  // Bundled LibVLC 3.0.24 (official files; only the VP8/VP9 plugin is ours, see tools/engine_update.ps1).
   // A plugin package is accepted only for this exact libvlc.dll; update both lines together.
   BundledLibVLCDigest = '0EAC5CCD4C57A52318D4872D54921A226BB1EC2663EDBFE20A0FB4C930BD9444';
   PluginsAsset = 'VLC-Modern-LibVLC3-0EAC5CCD-x86-Plugins.zip';

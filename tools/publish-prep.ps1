@@ -11,9 +11,11 @@
 param(
   [string]$Stage,
   [string]$Out = 'D:\VLCModern\Build',
+  [string]$RuntimeStore = 'D:\VLCModern\Build\runtime',
   [string]$Iscc
 )
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'env.ps1')
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
 $src = Split-Path $PSScriptRoot -Parent
 $commit = (git -C $src rev-parse --short HEAD).Trim()
@@ -48,7 +50,8 @@ foreach ($f in $stageManifest.files) {
 & (Join-Path $src 'installer\prepare-lite.ps1') -FullPlugins (Join-Path $full 'plugins') -LitePackage $lite
 # Lite keeps only some plugins: give it its own plugin cache (otherwise LibVLC loads
 # every plugin at each start). cache-gen must sit beside libvlccore.dll; it is removed.
-$cacheGen = 'D:\VLCModern\Build\libvlc-3.0.24\out\vlc-cache-gen.exe'
+$runtime = $stageManifest.runtime
+$cacheGen = Join-Path $RuntimeStore "$(if ($runtime.dir) { $runtime.dir } else { "libvlc-$($runtime.version)-x86" })\vlc-cache-gen.exe"
 if (-not (Test-Path $cacheGen)) { throw "vlc-cache-gen.exe not found: $cacheGen" }
 $liteGen = Join-Path $lite 'vlc-cache-gen.exe'; Copy-Item $cacheGen $liteGen -Force
 try { & $liteGen (Join-Path $lite 'plugins'); if ($LASTEXITCODE) { throw 'vlc-cache-gen failed (Lite)' } } finally { Remove-Item $liteGen -Force }
@@ -90,15 +93,21 @@ foreach ($e in 'Full', 'Lite') {
 Step 'plugin component (Lite download)'
 $libvlc = (Get-FileHash (Join-Path $full 'libvlc.dll')).Hash
 $pluginsZip = "VLC-Modern-LibVLC3-$($libvlc.Substring(0,8))-x86-Plugins.zip"
-$pinned = Select-String -Path (Join-Path $src 'src\core\RuntimeComponents.pas') -Pattern "PluginsAsset = '([^']+)'" | ForEach-Object { $_.Matches[0].Groups[1].Value }
-if ($pinned -ne $pluginsZip) { throw "RuntimeComponents.pas pins $pinned but this runtime needs $pluginsZip" }
-New-Zip (Join-Path $pub $pluginsZip) (Join-Path $full 'plugins') ''
-$pluginsSha = (Get-FileHash (Join-Path $pub $pluginsZip)).Hash.ToLowerInvariant()
-# Setup Lite downloads this asset and checks the pinned hash. Once it is on components-v1
-# a rebuilt ZIP differs (plugins.dat), so pin the published file, not the new one.
+# The program and Setup Lite accept only the package pinned in RuntimeComponents.pas. A ZIP made again differs
+# (plugins.dat), so use the pinned one: already on components-v1, or the one engine_update.ps1 made, to be uploaded.
+$rc = [IO.File]::ReadAllText((Join-Path $src 'src\core\RuntimeComponents.pas'))
+if ([regex]::Match($rc, "PluginsAsset = '([^']+)'").Groups[1].Value -ne $pluginsZip) { throw "RuntimeComponents.pas does not pin $pluginsZip" }
+$pluginsSha = [regex]::Match($rc, "PluginsDigest = 'sha256:([0-9a-f]{64})'").Groups[1].Value
 $published = ((gh release view components-v1 -R Diagoo1/VLC-Modern --json assets | ConvertFrom-Json).assets | Where-Object name -eq $pluginsZip).digest
 if ($LASTEXITCODE) { throw 'cannot read components-v1 (gh)' }
-if ($published) { $pluginsSha = $published -replace '^sha256:', ''; Remove-Item -LiteralPath (Join-Path $pub $pluginsZip) }
+if ($published) {
+  if ($published -ne "sha256:$pluginsSha") { throw "$pluginsZip on components-v1 is not the pinned one" }
+} else {
+  $made = Join-Path $RuntimeStore $pluginsZip
+  if (-not (Test-Path $made) -or (Get-FileHash $made).Hash -ne $pluginsSha) { throw "$made is missing or is not the pinned package" }
+  Copy-Item $made $pub
+  Write-Warning "upload $pluginsZip to components-v1 before publishing this version"
+}
 
 Step 'installers'
 if (-not $Iscc) {

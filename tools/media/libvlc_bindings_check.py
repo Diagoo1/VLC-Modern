@@ -16,3 +16,4 @@ for rt in sys.argv[2:]:
     ex = set(pe.exports(os.path.join(rt, 'libvlc.dll'))) | set(pe.exports(os.path.join(rt, 'libvlccore.dll')))
     report[rt] = {'missing': sorted(n for n in names if n not in ex)}
 print(json.dumps(report, indent=1))
+sys.exit(1 if report[sys.argv[-1]]['missing'] else 0)   # the last runtime is the new one

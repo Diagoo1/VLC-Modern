@@ -1,49 +1,66 @@
 #!/usr/bin/env python3
-"""Assemble a VLCModern LibVLC candidate: official VideoLAN package + locally rebuilt overlays.
-Usage: libvlc_assemble_candidate.py OFFICIAL_ZIP BUILD_OUT_DIR DEST_PARENT VERSION
-BUILD_OUT_DIR holds libvlccore.dll, libvpx_plugin.dll, vlc-cache-gen.exe (from scripts/30-build.sh).
-Never overwrites; regenerates plugins.dat with the matching vlc-cache-gen; writes provenance + manifest + zip."""
-import hashlib, json, os, shutil, subprocess, sys, zipfile
+"""Assemble the engine package: the official VideoLAN Win32 ZIP, plus our VP8/VP9 plugin only if theirs has no codec.
+Usage: libvlc_assemble_candidate.py OFFICIAL_ZIP VPX_PLUGIN DEST VERSION CURRENT_RUNTIME
+Stops if our plugin does not fit the new core (then rebuild it: tools/media/libvlc-build/README.md) or a file needs
+more than Windows 7. DEST is rebuilt on every run (it is only the intermediate package)."""
+import hashlib, json, os, re, shutil, struct, subprocess, sys, zipfile
 from pathlib import Path, PurePosixPath
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from package_runtime import emit
+import pe_exports as pe
 
+VPX = 'plugins/codec/libvpx_plugin.dll'; REF = 'plugins/codec/libx264_plugin.dll'; MARK = 'RUNTIME_PROVENANCE.json'
 def sha(p): return hashlib.sha256(Path(p).read_bytes()).hexdigest()
+def codecs(p): return {m.decode() for m in re.findall(rb'WebM Project VP[89] (?:En|De)coder', Path(p).read_bytes())}
+def entry(p): return [e for e in pe.exports(p) if re.fullmatch(r'vlc_entry__[0-9A-Za-z_]+', e)]
+def header(p):
+    d = Path(p).read_bytes()[:4096]; o = struct.unpack_from('<I', d, 0x3C)[0]
+    return struct.unpack_from('<H', d, o + 4)[0], struct.unpack_from('<HH', d, o + 24 + 48)   # machine, subsystem version
+def system_imports(root):
+    out = set()
+    for p in [root / 'libvlc.dll', root / 'libvlccore.dll', *sorted((root / 'plugins').rglob('*.dll'))]:
+        for dll, names in pe.imports(str(p)).items():
+            if not dll.startswith('libvlc'): out |= {f'{dll}!{n}' for n in names}
+    return out
 
-off_zip, out, parent, ver = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4]
-dest = parent / f'vlc-{ver}-vlcmodern-x86'
-if dest.exists(): raise SystemExit(f'refusing to overwrite {dest}')
-dest.mkdir(parents=True)
+off_zip, ours, dest, ver, current = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4], Path(sys.argv[5])
+if dest.exists():
+    if any(dest.iterdir()) and not (dest / 'libvlc.dll').is_file(): raise SystemExit(f'{dest} is not an engine package')
+    shutil.rmtree(dest)
+dest.mkdir(parents=True); base = dest.resolve()
 with zipfile.ZipFile(off_zip) as z:
     for e in z.infolist():
         if e.is_dir(): continue
-        rel = PurePosixPath(*PurePosixPath(e.filename).parts[1:])
-        t = dest.joinpath(*rel.parts); t.parent.mkdir(parents=True, exist_ok=True); t.write_bytes(z.read(e))
-overlays = {'libvlccore.dll': out / 'libvlccore.dll', 'plugins/codec/libvpx_plugin.dll': out / 'libvpx_plugin.dll'}
-replaced = {}
-for rel, src in overlays.items():
-    t = dest / rel; replaced[rel] = {'official_sha256': sha(t), 'built_sha256': sha(src)}; shutil.copyfile(src, t)
-# plugins.dat must describe the shipped plugin files
-gen = dest / 'vlc-cache-gen.exe'; shutil.copyfile(out / 'vlc-cache-gen.exe', gen)
-try:
-    r = subprocess.run([str(gen), str(dest / 'plugins')], cwd=dest, capture_output=True, timeout=300)
-    if r.returncode: raise SystemExit('vlc-cache-gen failed: ' + r.stderr.decode(errors='replace')[-400:])
-finally:
-    gen.unlink()
-build = Path(out).parent
-prov = {
-    'publisher': 'VideoLAN (official package) + VLCModern local rebuild of two files', 'version': ver, 'architecture': 'x86',
+        t = dest.joinpath(*PurePosixPath(e.filename).parts[1:]).resolve()
+        if not t.is_relative_to(base): raise SystemExit(f'unsafe path {e.filename}')
+        t.parent.mkdir(parents=True, exist_ok=True); t.write_bytes(z.read(e))
+
+overlays = {}; vpx = dest / VPX; core = dest / 'libvlccore.dll'
+if len(codecs(vpx)) == 4: print('official VP8/VP9 plugin is complete: used as published')
+else:
+    if len(codecs(ours)) != 4: raise SystemExit(f'{ours} has no VP8/VP9 codecs')
+    imp = pe.imports(str(ours)); ref = {d for p in (REF, 'plugins/codec/libavcodec_plugin.dll') for d in pe.imports(str(dest / p))}
+    bad = {'plugin interface': entry(ours) != entry(dest / REF), 'missing in core': sorted(set(imp['libvlccore.dll']) - set(pe.exports(str(core)))),
+           'new libraries': sorted(set(imp) - ref)}
+    if any(bad.values()): raise SystemExit(f'our VP8/VP9 plugin does not fit LibVLC {ver}: {bad}. Rebuild it (tools/media/libvlc-build/README.md) and pass -VpxPlugin')
+    overlays[VPX] = {'official_sha256': sha(vpx), 'built_sha256': sha(ours)}; shutil.copyfile(ours, vpx)
+    print('official VP8/VP9 plugin is empty: ours added')
+
+for p in [dest / 'libvlc.dll', core, *(dest / 'plugins').rglob('*.dll')]:
+    m, v = header(p)
+    if m != 0x14C or v > (6, 1): raise SystemExit(f'{p.name}: machine {m:#x}, needs Windows {v}')
+fresh = sorted(system_imports(dest) - system_imports(current))
+print(f'Windows functions not used by the current engine: {len(fresh)}', *fresh, sep='\n  ')
+
+# plugins.dat records plugin times; ZIP keeps 2-second steps, so an odd time would make every cache entry stale.
+for p in (dest / 'plugins').rglob('*.dll'):
+    t = int(p.stat().st_mtime) // 2 * 2; os.utime(p, (t, t))
+r = subprocess.run([str(dest / 'vlc-cache-gen.exe'), str(dest / 'plugins')], cwd=dest, capture_output=True, timeout=300)
+if r.returncode or not (dest / 'plugins/plugins.dat').is_file(): raise SystemExit('vlc-cache-gen failed: ' + r.stderr.decode(errors='replace')[-400:])
+
+(dest / MARK).write_text(json.dumps({
+    'publisher': 'VideoLAN (official package)' + (' + VP8/VP9 plugin built by VLC Modern' if overlays else ''), 'version': ver, 'architecture': 'x86',
     'official_archive': off_zip.name, 'official_archive_sha256': sha(off_zip),
-    'corresponding_source': f'vlc-{ver}.tar.xz (sha256 in Build/libvlc-{ver}/sources/SHA256SUMS) + patches/',
-    'overlays': replaced, 'plugins_dat_regenerated_with': 'vlc-cache-gen from the same build',
-    'toolchain': (build / 'TOOLCHAIN_VERSIONS.txt').read_text().strip().splitlines() if (build / 'TOOLCHAIN_VERSIONS.txt').exists() else [],
-    'license': 'LGPLv2.1+ (libvlccore), BSD (libvpx), see COPYING.txt; modified source and patches are kept with the build recipe',
-    'minimum_windows': '6.1.7601',
-}
-(dest / 'RUNTIME_PROVENANCE.json').write_text(json.dumps(prov, indent=2) + '\n', encoding='utf-8')
-manifest = emit(dest, 'playback', f'vlcmodern-vlc-{ver}-x86', ver, prov['official_archive'], prov['license'], '6.1.7601')
-zpath = parent / f'VLCModern_LibVLC_{ver}_x86_candidate.zip'
-with zipfile.ZipFile(zpath, 'x', zipfile.ZIP_DEFLATED, compresslevel=6) as zz:
-    for p in sorted(dest.rglob('*')):
-        if p.is_file(): zz.write(p, (Path(dest.name) / p.relative_to(dest)).as_posix())
-print(json.dumps({'dir': str(dest), 'zip': str(zpath), 'zip_sha256': sha(zpath), 'overlays': replaced, **manifest}, indent=1))
+    'corresponding_source': f'https://download.videolan.org/pub/videolan/vlc/{ver}/vlc-{ver}.tar.xz',
+    'overlays': overlays, 'overlay_source': 'vlc-3.0.24.tar.xz + libvpx 1.16.0, recipe tools/media/libvlc-build' if overlays else None,
+    'plugins_dat_regenerated_with': 'vlc-cache-gen.exe of the same official package',
+    'license': 'LGPLv2.1+ (LibVLC), BSD (libvpx), see COPYING.txt', 'minimum_windows': '6.1.7601'}, indent=2) + '\n', encoding='utf-8')

@@ -2,9 +2,7 @@
 #   .\tools\release.ps1                      # current engine (tools/media/libvlc-runtime.json 'current')
 #   .\tools\release.ps1 -Runtime rollback    # same app with the previous engine (rollback build)
 # Status is FINAL only when the acceptance matrix has no open gate; otherwise CANDIDATE (never auto-approved).
-# Engine update (new LibVLC): tools/media/libvlc_update.ps1 -> build/verify/assemble -> add a runtime folder under
-# D:\VLCModern\Build\runtime + new 'current' slot in libvlc-runtime.json + BundledLibVLCDigest/PluginsAsset in
-# src/core/RuntimeComponents.pas -> re-test only docs/ai/LIBVLC_ENGINE_GATES.json -> run this script.
+# Engine update (new LibVLC): tools\engine_update.ps1 -Adopt, re-test docs/ai/LIBVLC_ENGINE_GATES.json, then run this script.
 [CmdletBinding()]
 param(
   [ValidateSet('current','rollback')][string]$Runtime = 'current',
@@ -14,6 +12,7 @@ param(
   [switch]$SkipBuild
 )
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'env.ps1')
 $src = Split-Path $PSScriptRoot -Parent
 $pinFile = Join-Path $src 'tools\media\libvlc-runtime.json'
 $tree = Join-Path $src 'tools\media\runtime_tree.py'
@@ -60,7 +59,7 @@ python -I $tree install $runtimeDir $pinFile $stage $Runtime; if ($LASTEXITCODE)
 # The pinned plugins.dat predates the plugin files' timestamps, so LibVLC found every
 # entry stale and loaded all plugins at each start. Regenerate it for the staged files
 # (cache-gen must sit beside the staged libvlccore.dll; it is removed again).
-$cacheGen = 'D:\VLCModern\Build\libvlc-3.0.24\out\vlc-cache-gen.exe'
+$cacheGen = Join-Path $runtimeDir 'vlc-cache-gen.exe'
 if (-not (Test-Path $cacheGen)) { throw "vlc-cache-gen.exe not found: $cacheGen" }
 # ZIP stores times in 2-second steps: give every plugin an even-second time first, or
 # an extracted portable copy sees odd-second plugins as modified (stale cache again).
@@ -80,8 +79,9 @@ foreach ($n in 'LibVLC-COPYING.txt', 'RUNTIME_PROVENANCE.json') { $p = Join-Path
 @"
 LibVLC $($pin.version) runtime shipped with VLC Modern.
 Source: $($pin.source)
-Modified binaries: libvlccore.dll and plugins/codec/libvpx_plugin.dll (rebuilt; LGPL-2.1-or-later).
-Corresponding source, patches and build recipe: VLC Modern source tree tools/media/libvlc-patches and tools/media/libvlc-build.
+Unmodified files: https://download.videolan.org/pub/videolan/vlc/$($pin.version)/vlc-$($pin.version).tar.xz
+Files built by VLC Modern: $(if ($pin.modified) { $pin.modified -join ', ' } else { 'none' }) (LGPL-2.1-or-later).
+Their source, patches and build recipe: VLC Modern source tree tools/media/libvlc-patches and tools/media/libvlc-build.
 "@ | Set-Content (Join-Path $stage 'licenses\LIBVLC-SOURCE.txt') -Encoding UTF8
 
 # 5 Manifest + zip
