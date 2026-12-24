@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Will the program work with another LibVLC? Compares what the program uses with the public headers of both versions, and,
 when a package is given, with its real exports, option names and plugins.
-Usage: libvlc_report.py SOURCE REF CACHE [--package DIR --current RUNTIME_DIR] [--brief] [--json OUT]
+Usage: libvlc_report.py SOURCE REF CACHE [--package DIR --current RUNTIME_DIR] [--brief] [--json OUT] [--port DIR]
+--port writes what a port needs: port.md (each point, its places in the code, old and new form) and port.inc (Delphi declarations).
 Exit 0 = fits, 3 = the program must be ported first (each point is explained by libvlc-guide.json, or marked as new).
 The version the Delphi declarations follow is 'bindings' in libvlc-runtime.json: change it when LibVLC.pas is ported."""
 import argparse, json, os, re, sys, urllib.request
@@ -77,9 +78,73 @@ def runtime_strings(root):
     return out
 
 
+PASCAL = {'void *': 'Pointer', 'char *': 'PAnsiChar', 'char **': 'PPAnsiChar', 'int': 'Integer', 'unsigned': 'Cardinal', 'unsigned int': 'Cardinal', 'unsigned *': 'PCardinal', 'unsigned int *': 'PCardinal',
+          'int *': 'PInteger', 'bool': 'Boolean', 'bool *': 'PBoolean', 'float': 'Single', 'double': 'Double', 'libvlc_time_t': 'Int64', 'int64_t': 'Int64', 'uint64_t': 'UInt64', 'uint32_t': 'Cardinal', 'uint64_t *': 'Pointer',
+          'size_t': 'NativeUInt', 'size_t *': 'PNativeUInt', 'ssize_t': 'NativeInt', 'ptrdiff_t': 'NativeInt', 'void **': 'PPointer', 'uintptr_t': 'NativeUInt', 'unsigned char *': 'PByte', 'uint8_t *': 'PByte'}
+
+
+def split(params):   # commas outside brackets
+    out, depth, cur = [], 0, ''
+    for c in params:
+        depth += (c == '(') - (c == ')')
+        if c == ',' and not depth: out.append(cur); cur = ''
+        else: cur += c
+    return [x.strip() for x in out + [cur] if x.strip() not in ('', 'void')]
+
+
+def pascal_type(c, enums):
+    c = re.sub(r'\b(const|struct|enum|LIBVLC_API|LIBVLC_DEPRECATED)\b', ' ', c); c = re.sub(r'\s*\*', '*', re.sub(r'\s+', ' ', c)).strip(); stars = c.count('*'); name = c.rstrip('*').strip(); c = name + (' ' + '*' * stars if stars else '')
+    if c in PASCAL: return PASCAL[c]
+    if name in enums and not stars: return 'Integer {%s}' % name
+    if re.fullmatch(r'libvlc_\w+_t', name) and stars == 1 and name not in enums: return 'Pointer {P%s}' % name
+    return ('Pointer {%s}' if stars or name.endswith('_cb') else 'Integer {%s: check the size}') % c
+
+
+def pascal(name, ret, params, enums, sep=': '):
+    args = []
+    for i, a in enumerate(split(params)):
+        if m := re.fullmatch(r'(.*?\(\s*\*)\s*(\w+)\s*\).*', a, re.S): args.append(f'{m[2]}: Pointer {{callback}}'); continue
+        m = re.fullmatch(r'(.*?[\s*])(\w+)\s*(\[\w*\])?', a, re.S)
+        if not m or re.fullmatch(r'\s*(const|struct|enum)?\s*', m[1]) or a in PASCAL: n, c = f'p{i + 1}', a
+        else: n, c = m[2], m[1] + ('*' if m[3] else '')
+        if n.lower() in ('type', 'var', 'on', 'in', 'to', 'end', 'set', 'array', 'file', 'string', 'label', 'unit', 'object', 'out', 'program', 'function'): n += '_'
+        args.append(f'{n}: {pascal_type(c, enums)}')
+    r = pascal_type(ret, enums) if re.sub(r'\b(LIBVLC_API|LIBVLC_DEPRECATED)\b|\s', '', ret) != 'void' else ''
+    return f"{name}{sep}{'function' if r else 'procedure'}{'(' + '; '.join(args) + ')' if args else ''}{': ' + r if r else ''}; cdecl;"
+
+
+def port(out, src, result, old, new):
+    out.mkdir(parents=True, exist_ok=True); decl = lambda t: {m[2]: (bare(m[1]), bare(m[3])) for m in re.finditer(r'((?:LIBVLC_API|LIBVLC_DEPRECATED)[^;{}/]*?)\b(libvlc_\w+)\s*\(([^;{}]*)\)\s*;', re.sub(r'/\*.*?\*/', '', t, flags=re.S))}
+    od, nd = decl(old), decl(new); clean = re.sub(r'/\*.*?\*/|//[^\n]*', '', new, flags=re.S); enums = {n for m in re.finditer(r'\benum\s*(\w*)\s*\{[^{}]*\}\s*(\w*)\s*;', clean) for n in m.groups() if n} | set(re.findall(r'typedef\s+enum\s+\w+\s+(\w+)\s*;', clean))
+    code = {p: p.read_text(encoding='utf-8', errors='ignore').splitlines() for p in sorted((src / 'src').rglob('*.pas'))}
+    want, md = {}, [f"# Moving to LibVLC {result['ref']} (our declarations follow {result['bindings']})", '', 'Work through the points; port.inc has the new declarations for `src/core/LibVLC.pas`. When done, set `bindings` in `tools/media/libvlc-runtime.json`.', '']
+    points = {}
+    for i in result['issues']: points.setdefault(i['name'], []).append(i)
+    for n, l in points.items():
+        g = l[0]['guide'] or {}; md += [f"## {n} [{', '.join(i['kind'] for i in l)}]", g.get('do', 'Not in the guide yet: study it, then add it to libvlc-guide.json.'), '']
+        for u in dict.fromkeys(([n] if n in nd else []) + g.get('use', [])):
+            if u in nd: want[u] = nd[u]
+        c = lambda d, k: f"{re.sub(r'LIBVLC_(API|DEPRECATED) *', '', d[k][0])} {k}({d[k][1]})"
+        rows = ([f'- was: `{c(od, n)}`'] if n in od else []) + [f'- now: `{c(nd, u)}`' for u in dict.fromkeys([n] + g.get('use', [])) if u in nd] + [f"- {i['detail']}" for i in l if i['detail'] and i['kind'] != 'changed']
+        at = [f"{p.relative_to(src).as_posix()}:{k}" for p, ls in code.items() for k, s in enumerate(ls, 1) if re.search(rf'\b{re.escape(n)}\b', s)]
+        md += rows + ([f"- in our code: {', '.join(at)}"] if at else []) + ['']
+    # the callback tables those functions take
+    tables = []
+    for t in sorted({x for r, p in want.values() for x in re.findall(r'\b(libvlc_\w+_cbs)\b', p)}):
+        if m := re.search(rf'struct\s+{t}\s*\{{(.*?)\n\}}', clean, re.S):
+            rows = []
+            for f in m[1].split(';'):
+                f = bare(f)
+                if x := re.fullmatch(r'(.*?)\(\s*\*\s*(\w+)\s*\)\s*\((.*)\)', f, re.S): rows.append('    ' + pascal(x[2], x[1], x[3], enums))
+                elif x := re.fullmatch(r'(.+?)\s*(\w+)', f, re.S): rows.append(f'    {x[2]}: {pascal_type(x[1], enums)};')
+            tables += [f'  T{t} = record // must stay alive as long as LibVLC uses it; version = 0', *rows, '  end;']
+    inc = [f"// Made by libvlc_report.py --port from the headers of LibVLC {result['ref']}. A start for src/core/LibVLC.pas: look at each Pointer {{...}}.", *(['type', *tables] if tables else []), 'var'] + ['  ' + pascal(n, r, p, enums) for n, (r, p) in sorted(want.items())]
+    (out / 'port.md').write_text('\n'.join(md), encoding='utf-8'); (out / 'port.inc').write_text('\n'.join(inc) + '\n', encoding='utf-8')
+
+
 def main():
     a = argparse.ArgumentParser(); a.add_argument('source', type=Path); a.add_argument('ref'); a.add_argument('cache', type=Path)
-    a.add_argument('--package', type=Path); a.add_argument('--current', type=Path); a.add_argument('--brief', action='store_true'); a.add_argument('--json', type=Path)
+    a.add_argument('--package', type=Path); a.add_argument('--current', type=Path); a.add_argument('--brief', action='store_true'); a.add_argument('--json', type=Path); a.add_argument('--port', type=Path)
     a = a.parse_args(); here = Path(__file__).parent
     base = json.loads((here / 'libvlc-runtime.json').read_text(encoding='utf-8'))['bindings']
     guide = json.loads((here / 'libvlc-guide.json').read_text(encoding='utf-8'))
@@ -120,6 +185,7 @@ def main():
     broken = [f'{n}: {r}' for n, *_ in issues if advice(n) for r in advice(n).get('use', []) if r not in nf]
     result = {'ref': a.ref, 'bindings': base, 'fits': not issues, 'issues': [dict(zip(('name', 'kind', 'detail'), i)) | {'places': names.get(i[0], 0), 'guide': advice(i[0])} for i in issues],
               'notes': [i[0] for i in notes], 'not_in_guide': [i[0] for i in fresh], 'guide_out_of_date': broken}
+    if a.port and issues: port(a.port, a.source, result, headers(base, a.cache), headers(a.ref, a.cache))
     if a.json: a.json.write_text(json.dumps(result, indent=1, ensure_ascii=False) + '\n', encoding='utf-8')
     if a.brief: print(json.dumps({'fits': not issues, 'issues': len({i[0] for i in issues}), 'not_in_guide': len(fresh), 'guide_out_of_date': len(broken)}))
     else:

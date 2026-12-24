@@ -2,6 +2,7 @@
 """The three LibVLC lines VideoLAN publishes for 32-bit Windows, and verified downloads from them. Never executes anything.
   libvlc_fetch.py find LINE|VERSION        -> JSON {line, version, build, ref, date, url, preview}
   libvlc_fetch.py get  LINE|VERSION CACHE  -> the same + {path, sha256}; checked against VideoLAN's checksum file
+  libvlc_fetch.py newer VERSION            -> one line when VideoLAN has published a newer 3.0.x, else nothing
   release  newest published 3.0.x                       download.videolan.org
   next     nightly of the 3.0.x branch (coming 3.0.x)   artifacts.videolan.org
   v4       newest published 4.x, else nightly of master artifacts.videolan.org
@@ -74,6 +75,10 @@ def download(r, cache):
 
 
 if __name__ == '__main__':
+    if sys.argv[1] == 'newer':
+        v = find('release')['version']; n = lambda s: tuple(map(int, s.split('.')))
+        if n(v) > n(sys.argv[2]): print(f'LibVLC {v} is published (this program ships {sys.argv[2]}): tools\\engine_update.ps1 -Line release')
+        sys.exit()
     r = find(sys.argv[2])
     if sys.argv[1] == 'get': p, h = download(r, Path(sys.argv[3])); r |= {'path': str(p), 'sha256': h}
     print(json.dumps(r))

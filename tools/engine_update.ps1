@@ -72,12 +72,20 @@ if (Test-Path $rt) {
 
   Step 'does the program fit it'
   $report = Join-Path $work 'report.txt'
-  Tool 'libvlc_report.py' (0, 3) $src $found.ref $headers --package $pkg --current $currentDir --json (Join-Path $work 'report.json') | Tee-Object -FilePath $report
-  if ($LASTEXITCODE -eq 3) {
-    Write-Host "Engine $build works by itself, but the program must be ported first. Nothing was staged or changed.`nReport: $report"
+  Tool 'libvlc_report.py' (0, 3) $src $found.ref $headers --package $pkg --current $currentDir --json (Join-Path $work 'report.json') --port (Join-Path $work 'port') | Tee-Object -FilePath $report
+  $fits = $LASTEXITCODE -eq 0
+  Step 'what is new in it, and what the program can do with it'
+  Tool 'libvlc_whatsnew.py' 0 $src $found.ref $headers $current.version $pkg $currentDir (Join-Path $work 'new.md')
+  Write-Host "Details: $(Join-Path $work 'new.md')"
+  if (-not $fits) {
+    Write-Host "Engine $build works by itself, but the program must be ported first. Nothing was staged or changed.`nReport: $report`nPort: $(Join-Path $work 'port\port.md') (every point with its places in the code) and port.inc (Delphi declarations)"
     if ($Adopt) { throw 'not adopted: the program does not fit this engine yet' }
     $global:LASTEXITCODE = 0; return
   }
+
+  Step 'does it play as the current engine does'
+  Tool 'libvlc_play_test.py' (0, 3) $pkg $currentDir (Join-Path $work 'play-test')
+  if ($LASTEXITCODE -eq 3) { throw "engine $build plays worse than the current one (LOST lines above): nothing was staged or changed" }
 
   Step 'stage runtime'
   Tool 'libvlc_stage.py' 0 $pkg $RuntimeStore $slot

@@ -19,9 +19,14 @@ Each run:
 3. Encodes and decodes a VP8 and a VP9 clip with the result.
 4. Compares what the program uses with the new version (`libvlc_report.py`): missing functions, changed parameters or results,
    changed units (LibVLC 4 counts time in microseconds), records, state numbers, option names, Lite plugins.
-5. If the program fits: stages `<RuntimeStore>\libvlc-<build>-x86` and its Lite plugin package, never overwriting one.
-   If not: writes `report.txt` and changes nothing; `-Adopt` is refused.
-6. `-Adopt`: the current engine becomes `rollback` (a nightly never does); `libvlc-runtime.json`, the pins in
+5. Lists what is new (`new.md`): VideoLAN's notes sorted into "comes by itself" and "needs a switch in the program", new plugins with
+   the place in our code where each kind is added, new options and functions.
+6. If the program fits: plays a generated clip with the current engine and the new one, as the program does (`libvlc_play_test.py`, 31 checks: start options,
+   seek with the right picture, speed, equalizer, effects, subtitles, end of film, web address, HLS, conversion). Stops if
+   something the current engine does was lost. No window, no sound.
+7. Stages `<RuntimeStore>\libvlc-<build>-x86` and its Lite plugin package, never overwriting one.
+   A program that does not fit gets `report.txt` and `port\`, and nothing changes; `-Adopt` is refused.
+8. `-Adopt`: the current engine becomes `rollback` (a nightly never does); `libvlc-runtime.json`, the pins in
    `src/core/RuntimeComponents.pas` and the version texts change together, or not at all.
 
 Then: build, test the program (`docs/ai/LIBVLC_ENGINE_GATES.json`), commit, `tools\release.ps1`, `tools\publish-prep.ps1`.
@@ -29,6 +34,8 @@ publish-prep adds the Lite plugin package when it is not online yet: upload it t
 Previous engine: `tools\release.ps1 -Runtime rollback`.
 
 ## Moving to LibVLC 4
+The run also writes `port\port.md` (each point: what to do, old and new form, file and line in our code) and `port\port.inc` (the new
+declarations and callback tables in Delphi, ready for `LibVLC.pas`).
 `tools/media/libvlc-guide.json` says, for each function, record and value we use, what replaces it and what to change. Every run
 checks the guide against that day's LibVLC 4: "NOT IN THE GUIDE" or "guide names a function this version does not have" means
 VideoLAN changed something since. The work is in `src/core/LibVLC.pas` plus the player events. When it is ported, set `bindings`

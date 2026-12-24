@@ -19,6 +19,9 @@ $tree = Join-Path $src 'tools\media\runtime_tree.py'
 $pin = (Get-Content $pinFile -Raw | ConvertFrom-Json).$Runtime
 $runtimeDir = Join-Path $RuntimeStore $(if ($pin.dir) { $pin.dir } else { 'libvlc-' + $pin.version + '-x86' })
 
+# A newer engine is only mentioned: releases never change it, and work without a connection
+try { $n = python -I (Join-Path $src 'tools\media\libvlc_fetch.py') newer $pin.version 2>$null; if ($n -and $Runtime -eq 'current') { Write-Host "NOTE: $n" } } catch {}
+
 # 1 Build (release configuration only; QA_HOOK is never defined here)
 if (-not $SkipBuild) { & (Join-Path $PSScriptRoot 'build.ps1') -Platform Win32; if (-not $?) { throw 'build failed' } }
 $bin = Join-Path $src 'bin\Win32'; $exe = Join-Path $bin 'VLCModern.exe'
