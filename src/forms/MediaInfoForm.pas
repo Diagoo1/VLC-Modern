@@ -2,23 +2,23 @@ unit MediaInfoForm;
 
 interface
 
-uses PlayerChrome, CurvedControls, Winapi.Windows, Winapi.Messages, System.SysUtils, System.Classes,
+uses SheetWindow, FactSheet, CurvedControls, Winapi.Windows, Winapi.Messages, System.SysUtils, System.Classes,
   Vcl.Graphics, Vcl.Controls, Vcl.Forms, Vcl.Dialogs, Vcl.StdCtrls,
   Vcl.ComCtrls, Vcl.ExtCtrls, LibVLC;
 
 type
-  TFrmMediaInfo = class(TPlayerWindow)
-    pnlBottom: TPanel;
-    btnClose: TPlayerTextButton;
-    mmoDetails: TMemo;
-    lblTitle: TLabel;
-    procedure btnCloseClick(Sender: TObject);
-    procedure FormShow(Sender: TObject);
+  TFrmMediaInfo = class(TSheetWindow)
   private
-    FDetailsCard: TModernCardPanel;
-    procedure LayoutInfo(Sender: TObject);
+    FFacts: TFactSheet;
+    FCopy: TPlayerTextButton;
+    FText, FName: string;
+    procedure CopyClick(Sender: TObject);
+    procedure Tell(Lines: TStrings);
+  protected
+    function Arrange: Integer; override;
+    procedure DrawSheet(Canvas: TCanvas); override;
   public
-    procedure AfterConstruction; override;
+    constructor Create(AOwner: TComponent); override;
     procedure UpdateMediaInfo(const AFilePath: string; AMedia: Plibvlc_media_t; APlayer: Plibvlc_media_player_t);
   end;
 
@@ -27,58 +27,68 @@ var
 
 implementation
 
-uses PlayerDialogs, PlayerLanguage, System.Math, VideoPlaybackPolicy;
+uses PlayerDialogs, PlayerLanguage, IconSets, Vcl.Clipbrd, System.Math, VideoPlaybackPolicy;
 
-{$R *.dfm}
-
-procedure TFrmMediaInfo.AfterConstruction;
+constructor TFrmMediaInfo.Create(AOwner: TComponent);
 begin
-  inherited;
-  BorderStyle := bsSizeable;
-  ClientWidth:=MulDiv(720,CurrentPPI,96);
-  ClientHeight:=MulDiv(540,CurrentPPI,96);
-  Constraints.MinWidth:=Width;
-  Constraints.MinHeight:=Height;
-  FDetailsCard := TModernCardPanel.Create(Self);
-  FDetailsCard.Parent := Self;
-  FDetailsCard.CardColor := DP_COLOR_SURFACE;
-  FDetailsCard.BorderColor := DP_COLOR_BORDER;
-  FDetailsCard.CornerRadius := 12;
-  mmoDetails.Parent := FDetailsCard;
-  mmoDetails.AlignWithMargins := True;
-  mmoDetails.Margins.SetBounds(6,6,4,6); // clear the 12 px rounded corners
-  mmoDetails.Align := alClient;
-  OnResize:=LayoutInfo;
-  ApplyPlayerAppearance(Self);
-  mmoDetails.Font.Charset := DEFAULT_CHARSET;
-  mmoDetails.Font.Name:=PlayerUIFont;
-  mmoDetails.Font.Size:=9;
-  lblTitle.Font.Name := PlayerUIFont;
-  lblTitle.Font.Size := 13;
-  lblTitle.Font.Style := [fsBold];
-  lblTitle.AutoSize := False;
-  if PlayerIsArabic then lblTitle.Alignment := taRightJustify;
-  LayoutInfo(nil);
-end;
-procedure TFrmMediaInfo.LayoutInfo(Sender: TObject);
-  function S(Value: Integer): Integer;
-  begin Result:=MulDiv(Value,CurrentPPI,96); end;
-begin
-  lblTitle.SetBounds(S(24),S(52),ClientWidth-S(48),S(28));
-  if Assigned(FDetailsCard) then
-    FDetailsCard.SetBounds(S(24),S(92),ClientWidth-S(48),ClientHeight-S(164));
-  pnlBottom.Height:=S(56);
-  btnClose.SetBounds(ClientWidth-S(128),S(12),S(104),S(32));
-  if PlayerIsArabic then btnClose.Left := S(24);
-end;
-procedure TFrmMediaInfo.btnCloseClick(Sender: TObject);
-begin
-  Close;
+  CreateSheet(AOwner, 'Media information', 720);
+  FHigh := 540;
+  FSizable := True;
+  FFacts := TFactSheet.Create(Self);
+  FFacts.Parent := FSheet;
+  FCopy := NewButton('Copy', CopyClick);
+  FCopy.UseGlyph(ugPaste);
+  Dress([]);
 end;
 
-procedure TFrmMediaInfo.FormShow(Sender: TObject);
+function TFrmMediaInfo.Arrange: Integer;
 begin
-  //
+  Place(FFacts, SheetEdge - 4, StripHigh, FWide - SheetEdge, FHigh - StripHigh - SheetEdge + 4);
+  Strip([FCopy]);
+  Result := FHigh;
+end;
+
+procedure TFrmMediaInfo.DrawSheet(Canvas: TCanvas);
+begin
+  if FName = '' then DrawStrip(Canvas, Translate('Nothing is playing.')) else DrawStrip(Canvas, FName);
+end;
+
+procedure TFrmMediaInfo.CopyClick(Sender: TObject);
+begin Clipboard.AsText := FText; end;
+
+// 'Audio Track #1': the words are translated, the number stays.
+function NameOf(const Text: string): string;
+begin
+  var At := Pos(' #', Text);
+  if At = 0 then Exit(Translate(Text));
+  Result := Translate(Copy(Text, 1, At - 1)) + Copy(Text, At, MaxInt);
+end;
+
+// The report in groups: an empty line, then the name of the next one.
+procedure TFrmMediaInfo.Tell(Lines: TStrings);
+const
+  Glyphs: array[0..6] of TUiGlyph = (ugFileLink, ugLayers, ugFilm, ugAudio, ugCaptions, ugChip, ugInfo);
+begin
+  FText := Lines.Text;
+  FFacts.Clear;
+  FFacts.Group(Translate('File'), ugFilm);
+  var Which := 0; var Head := False;
+  for var I := 0 to Lines.Count - 1 do
+  begin
+    var Line := Lines[I].Trim;
+    if Line = '' then begin Head := True; Continue; end;
+    if Head then
+    begin
+      Head := False;
+      Which := Min(Which + 1, High(Glyphs));
+      FFacts.Group(Line, Glyphs[Which]);
+      Continue;
+    end;
+    var At := Pos(': ', Line);
+    if Line.StartsWith('- ') then FFacts.Add('', Copy(Line, 3, MaxInt))
+    else if (At > 1) and (At < 48) then FFacts.Add(NameOf(Copy(Line, 1, At - 1)), Copy(Line, At + 2, MaxInt))
+    else FFacts.Add('', Line);
+  end;
 end;
 
 procedure TFrmMediaInfo.UpdateMediaInfo(const AFilePath: string; AMedia: Plibvlc_media_t; APlayer: Plibvlc_media_player_t);
@@ -97,9 +107,12 @@ var
     if Value <> '' then S.Add(Caption + LibVLCDiagnosticLocation(Value));
   end;
 begin
+  FName := '';
+  if AFilePath <> '' then FName := ExtractFileName(LibVLCDiagnosticLocation(AFilePath).Replace('/', '\'));
+  FSheet.Invalidate;
   S := TStringList.Create;
   try
-    if AFilePath <> '' then S.Add(Translate('File Path: ') + LibVLCDiagnosticLocation(AFilePath));
+    if AFilePath <> '' then S.Add('File Path: ' + LibVLCDiagnosticLocation(AFilePath));
     if FileExists(AFilePath) then
     begin
       var LSize: Int64 := 0;
@@ -205,7 +218,7 @@ begin
       W := 0;
       H := 0;
       if libvlc_video_get_size(APlayer, 0, @W, @H) = 0 then
-        S.Add(Format('Active Output Resolution: %d x %d pixels', [W, H]))
+        S.Add(Format('Resolution: %d x %d', [W, H]))
       else
         S.Add(Translate('Resolution: N/A (Audio or stream loading)'));
 
@@ -308,7 +321,7 @@ begin
     S.Add(Translate('VLC Engine'));
     if IsLibVLCLoaded then
     begin
-      S.Add(Translate('VLC Core Version: ') + LibVLCLoadedVersion);
+      S.Add('VLC Core Version: ' + LibVLCLoadedVersion);
       S.Add('Decoder: not reported by the LibVLC 3 public statistics API');
       S.Add('Output precision / HDR: not reported by this LibVLC 3 public track ABI');
       S.Add('Native Direct3D11 can handle HDR output / tone mapping; source, display and driver still determine the result');
@@ -324,7 +337,7 @@ begin
     for var I:=S.Count-1 downto 0 do
       if S[I].StartsWith('===') then S.Delete(I)
       else if S[I].StartsWith('--- ') then S[I]:=S[I].Replace('---','').Trim;
-    mmoDetails.Lines.Assign(S);
+    Tell(S);
   finally
     S.Free;
   end;

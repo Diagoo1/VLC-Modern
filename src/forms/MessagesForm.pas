@@ -2,27 +2,25 @@
 
 interface
 
-uses PlayerChrome,
+uses SheetWindow,
   Winapi.Windows, Winapi.Messages, System.SysUtils, System.Classes,
   Vcl.Graphics, Vcl.Controls, Vcl.Forms, Vcl.Dialogs, Vcl.StdCtrls,
   Vcl.ExtCtrls, Vcl.Clipbrd, CurvedControls;
 
 type
-  TFrmMessages = class(TPlayerWindow)
-    pnlBottom: TPanel;
-    btnCopy: TPlayerTextButton;
-    btnClear: TPlayerTextButton;
-    btnSave: TPlayerTextButton;
-    btnClose: TPlayerTextButton;
+  TFrmMessages = class(TSheetWindow)
+  private
+    FCard: TModernCardPanel;
     memoLog: TMemo;
-    SaveDialogLog: TSaveDialog;
-
-    procedure btnCopyClick(Sender: TObject);
-    procedure btnClearClick(Sender: TObject);
-    procedure btnSaveClick(Sender: TObject);
-    procedure btnCloseClick(Sender: TObject);
+    FCopy, FClear, FSave: TPlayerTextButton;
+    procedure CopyClick(Sender: TObject);
+    procedure ClearClick(Sender: TObject);
+    procedure SaveClick(Sender: TObject);
+  protected
+    function Arrange: Integer; override;
+    procedure DrawSheet(Canvas: TCanvas); override;
   public
-    procedure AfterConstruction; override;
+    constructor Create(AOwner: TComponent); override;
     procedure LogMsg(const AMsg: string);
   end;
 
@@ -33,9 +31,7 @@ procedure GlobalLog(const AMsg: string);
 
 implementation
 
-uses PlayerDialogs, PlayerLanguage;
-
-{$R *.dfm}
+uses PlayerDialogs, PlayerLanguage, IconSets;
 
 var
   GLogBuffer: TStringList = nil;
@@ -56,26 +52,53 @@ begin
     FrmMessages.memoLog.Lines.Add(Timestamped);
 end;
 
-procedure TFrmMessages.AfterConstruction;
+constructor TFrmMessages.Create(AOwner: TComponent);
 begin
-  inherited;
-  LocalizeDialogs(Self);
-  // Same rounded card as the other text windows (no flat edge-to-edge box).
-  var Card := TModernCardPanel.Create(Self);
-  Card.Parent := Self;
-  Card.CardColor := DP_COLOR_SURFACE;
-  Card.BorderColor := DP_COLOR_BORDER;
-  Card.CornerRadius := 12;
-  Card.AlignWithMargins := True;
-  Card.Margins.SetBounds(16, 12, 16, 12);
-  Card.Align := alClient;
-  memoLog.Parent := Card;
+  CreateSheet(AOwner, 'Messages', 720);
+  FSizable := True;
+  FHigh := 500;
+  FCard := TModernCardPanel.Create(Self);
+  FCard.Parent := FSheet;
+  FCard.CardColor := DP_COLOR_ELEVATED;
+  FCard.BorderColor := DP_COLOR_ELEVATED;
+  FCard.CornerRadius := 12;
+  memoLog := TMemo.Create(Self);
+  memoLog.Parent := FCard;
   memoLog.AlignWithMargins := True;
-  memoLog.Margins.SetBounds(6, 6, 4, 6);
+  memoLog.Margins.SetBounds(12, 10, 6, 10);
   memoLog.Align := alClient;
-  ApplyPlayerAppearance(Self, True);
-  if GLogBuffer <> nil then
-    memoLog.Lines.Assign(GLogBuffer);
+  memoLog.BorderStyle := bsNone;
+  memoLog.ReadOnly := True;
+  memoLog.ScrollBars := ssVertical;
+  FCopy := NewButton('Copy', CopyClick);
+  FCopy.UseGlyph(ugPaste);
+  FSave := NewButton('Save', SaveClick);
+  FSave.UseGlyph(ugDownload);
+  FClear := NewButton('Clear', ClearClick);
+  FClear.UseGlyph(ugDelete);
+  for var Tool in TArray<TPlayerTextButton>.Create(FCopy, FSave, FClear) do
+  begin
+    Tool.IconOnly := True;
+    Tool.Hint := Tool.Caption;
+    Tool.ShowHint := True;
+  end;
+  ReadsFromLeft(memoLog);
+  Dress([]);
+  memoLog.Font.Name := 'Consolas';
+  memoLog.Font.Size := 9;
+  if GLogBuffer <> nil then memoLog.Lines.Assign(GLogBuffer);
+end;
+
+function TFrmMessages.Arrange: Integer;
+begin
+  Place(FCard, SheetEdge - 4, StripHigh, FWide - 2 * SheetEdge + 8, FHigh - StripHigh - SheetEdge + 4);
+  Strip([FClear, FSave, FCopy]);
+  Result := FHigh;
+end;
+
+procedure TFrmMessages.DrawSheet(Canvas: TCanvas);
+begin
+  DrawStrip(Canvas, Translate('What the player did since it was opened.'));
 end;
 
 procedure TFrmMessages.LogMsg(const AMsg: string);
@@ -83,27 +106,27 @@ begin
   GlobalLog(AMsg);
 end;
 
-procedure TFrmMessages.btnCopyClick(Sender: TObject);
+procedure TFrmMessages.CopyClick(Sender: TObject);
 begin
   Clipboard.AsText := memoLog.Text;
 end;
 
-procedure TFrmMessages.btnClearClick(Sender: TObject);
+procedure TFrmMessages.ClearClick(Sender: TObject);
 begin
   memoLog.Clear;
   if GLogBuffer <> nil then
     GLogBuffer.Clear;
 end;
 
-procedure TFrmMessages.btnSaveClick(Sender: TObject);
+procedure TFrmMessages.SaveClick(Sender: TObject);
 begin
-  if ExecutePlayerFileDialog(SaveDialogLog) then
-    memoLog.Lines.SaveToFile(SaveDialogLog.FileName, TEncoding.UTF8);
-end;
-
-procedure TFrmMessages.btnCloseClick(Sender: TObject);
-begin
-  Close;
+  var Dialog := TSaveDialog.Create(Self);
+  try
+    Dialog.DefaultExt := 'txt';
+    Dialog.FileName := 'VLC-Modern-log.txt';
+    Dialog.Filter := LocalizeFilter('Text Files (*.txt)|*.txt|All Files (*.*)|*.*');
+    if ExecutePlayerFileDialog(Dialog) then memoLog.Lines.SaveToFile(Dialog.FileName, TEncoding.UTF8);
+  finally Dialog.Free; end;
 end;
 
 initialization

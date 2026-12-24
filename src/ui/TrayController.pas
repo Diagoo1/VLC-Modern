@@ -471,7 +471,7 @@ begin
     var Bmp := TGPBitmap.Create(W, H, W * 4, PixelFormat32bppPARGB, Bits);
     var G := TGPGraphics.Create(Bmp);
     try
-      G.SetSmoothingMode(SmoothingModeAntiAlias);
+      G.SetSmoothingMode(SmoothingModeAntiAlias); G.SetSmoothingMode(SmoothingModeAntiAlias8x8);
       G.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
       G.SetInterpolationMode(InterpolationModeHighQualityBicubic);
       G.ScaleTransform(FScale, FScale);
@@ -725,7 +725,7 @@ begin
   B.Canvas.FillRect(B.ClientRect);
   var G := TGPGraphics.Create(B.Canvas.Handle);
   try
-    G.SetSmoothingMode(SmoothingModeAntiAlias);
+    G.SetSmoothingMode(SmoothingModeAntiAlias); G.SetSmoothingMode(SmoothingModeAntiAlias8x8);
     G.SetInterpolationMode(InterpolationModeHighQualityBicubic);
     var T := DP_COLOR_TEXT;
     DrawArt(G, FCtl.FArt, 0, 0, B.Width, B.Height, MulDiv(10, CurrentPPI, 96), ARGB(DP_COLOR_MUTED),
@@ -959,7 +959,7 @@ begin
     FillChar(Bmp.ScanLine[Size - 1]^, Size * Size * 4, 0);
     G := TGPGraphics.Create(Bmp.Canvas.Handle);
     try
-      G.SetSmoothingMode(SmoothingModeAntiAlias);
+      G.SetSmoothingMode(SmoothingModeAntiAlias); G.SetSmoothingMode(SmoothingModeAntiAlias8x8);
       FillCircle(G, Size / 2, Size / 2, Size / 2 - 0.5, ARGB(DP_COLOR_ACCENT));
       if Playing then DrawDockIcon(G, ikPause, Size / 2, Size / 2, Size * 0.85, 1.0, MakeColor(255, 24, 24, 24))
       else DrawDockIcon(G, ikPlay, Size / 2, Size / 2, Size * 0.85, 1.0, MakeColor(255, 24, 24, 24));

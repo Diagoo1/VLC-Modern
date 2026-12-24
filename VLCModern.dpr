@@ -27,6 +27,7 @@ uses
   VideoInput in 'src\core\VideoInput.pas',
   CurvedControls in 'src\ui\CurvedControls.pas',
   PlayerDialogs in 'src\ui\PlayerDialogs.pas',
+  PromptWindows in 'src\ui\PromptWindows.pas',
   PlayerListSkin in 'src\ui\PlayerListSkin.pas',
   PlayerMenu in 'src\ui\PlayerMenu.pas',
   WatermarkOSD in 'src\ui\WatermarkOSD.pas',

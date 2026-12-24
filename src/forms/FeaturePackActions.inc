@@ -274,10 +274,8 @@ procedure TFrmMain.FeatureSchedulePowerClick(Sender: TObject);
 begin
   var Items: TArray<string>;
   for var A in PowerActionLabels do Items := Items + [Translate(A)];
-  var Pick := PlayerChooseSubtitle(Items, Translate('Schedule Power Action'));
-  if Pick < 0 then Exit;
-  var Value := FormatDateTime('hh:nn', IncMinute(Now, 60));
-  if not PlayerInput(Translate('Schedule Power Action'), Translate('Time (24-hour, HH:MM) or minutes from now (e.g. 90):'), Value, True) then Exit;
+  var Pick: Integer; var Value: string;
+  if not AskPower(Translate('Schedule Power Action'), Items, Pick, Value) then Exit;
   Value := Trim(Value);
   var Minutes: Integer; var At: TDateTime;
   if TryStrToInt(Value, Minutes) and (Minutes > 0) and (Minutes <= 24 * 60) then
@@ -852,10 +850,15 @@ begin
   if TDirectory.Exists(Folder) then
     for var F in TDirectory.GetFiles(Folder, '*.ini') do Names := Names + [TPath.GetFileNameWithoutExtension(F)];
   TArray.Sort<string>(Names);
-  var Items: TArray<string> := [Translate('Save current settings as a profile...')];
-  for var N in Names do Items := Items + [Translate('Load profile: ') + N];
-  for var N in Names do Items := Items + [Translate('Delete profile: ') + N];
-  var Pick := PlayerChooseSubtitle(Items, Translate('Settings Profiles'));
+  var Options: TArray<TOption> := [OptionOf(Translate('Save current settings as a profile...'), ugAdd, 0)];
+  for var I := 0 to High(Names) do
+  begin
+    var Option := OptionOf(Names[I], ugOptions, I + 1);
+    Option.Removable := True;
+    Options := Options + [Option];
+  end;
+  var Removed: Boolean;
+  var Pick := ChooseOption(Translate('Settings Profiles'), Options, Removed);
   if Pick < 0 then Exit;
   if Pick = 0 then
   begin
@@ -887,7 +890,7 @@ begin
     finally Keys.Free; Store.Free; Profile.Free; end;
     ShowOSD('Profile saved: ' + Name);
   end
-  else if Pick <= Length(Names) then
+  else if not Removed then
   begin
     var Name := Names[Pick - 1];
     if not PlayerConfirm(Translate('Settings Profiles'),
@@ -927,8 +930,8 @@ begin
   end
   else
   begin
-    var Name := Names[Pick - 1 - Length(Names)];
-    if not PlayerConfirm(Translate('Settings Profiles'), Format(Translate('Delete profile %s?'), [Name])) then Exit;
+    var Name := Names[Pick - 1];
+    if not PlayerConfirm('Delete profile', Format(Translate('Delete profile %s?'), [Name])) then Exit;
     System.SysUtils.DeleteFile(TPath.Combine(Folder, Name + '.ini'));
     ShowOSD('Profile deleted: ' + Name);
   end;
@@ -937,108 +940,35 @@ end;
 { ---------- network browser (SMB / FTP) ---------- }
 
 procedure TFrmMain.FeatureBrowseNetworkClick(Sender: TObject);
-var NoFtp: TFtpLocation;
 begin
-  var Choice := PlayerChooseSubtitle([Translate('Windows network folder (SMB)...'),
-    Translate('FTP server...')], Translate('Browse Network'));
-  if Choice = 0 then
-  begin
-    var Folder := FFeatureLastSmb;
-    if Folder = '' then Folder := '\\';
-    if not PlayerInput(Translate('Browse Network'), Translate('Network folder (\\server\share):'), Folder, True) then Exit;
-    Folder := Trim(Folder);
-    if not StartsStr('\\', Folder) or StartsStr('\\?\', Folder) or StartsStr('\\.\', Folder) or
-      (Length(Folder) < 3) or (Length(Folder) > 2048) or Folder.Contains(#0) then
-    begin ShowOSD('Enter a network path such as \\server\share'); Exit; end;
-    FFeatureLastSmb := Folder;
-    BrowseNetworkFolder(Folder, NoFtp, False, '', '');
-  end
-  else if Choice = 1 then
-  begin
-    var Address := FFeatureLastFtp;
-    if Address = '' then Address := 'ftp://';
-    if not PlayerInput(Translate('Browse Network'), Translate('FTP address (ftp://server/folder):'), Address, True) then Exit;
-    var Loc: TFtpLocation; var User: string;
-    if not ParseFtpAddress(Address, Loc, User) then begin ShowOSD('The FTP address is not valid.'); Exit; end;
-    FFeatureLastFtp := 'ftp://' + Loc.Host + IfThen(Loc.Port <> 21, ':' + IntToStr(Loc.Port), '') + Loc.Dir;
-    var Password := '';
-    if not PlayerInput(Translate('Browse Network'), Translate('User name (empty = anonymous):'), User, True) then Exit;
-    if (User <> '') and not PlayerInput(Translate('Browse Network'), Translate('Password:'), Password, True, True) then Exit;
-    BrowseNetworkFolder('', Loc, True, User, Password);
-  end;
-end;
-
-procedure TFrmMain.BrowseNetworkFolder(const Folder: string; const Ftp: TFtpLocation; IsFtp: Boolean; const User, Password: string);
-begin
-  var Alive: TFunc<Boolean> := FPremiumAlive;
-  ShowOSD('Reading network folder...');
-  TThread.CreateAnonymousThread(procedure
+  ShowNetworkBrowser(Self, procedure(const Files: TBrowseEntries; Chosen: Integer; const User, Password: string)
     begin
-      var Entries: TBrowseEntries := nil; var ErrorText := '';
-      try
-        if IsFtp then Entries := ListFtpFolder(Ftp, User, Password) else Entries := ListSmbFolder(Folder);
-      except on E: Exception do ErrorText := E.Message; end;
-      TThread.Queue(nil, procedure
-        begin
-          if not Alive() or FClosing then Exit;
-          if ErrorText <> '' then begin ShowOSD(ErrorText); Exit; end;
-          var Here := IfThen(IsFtp, Ftp.Host + Ftp.Dir, Folder);
-          var Labels: TArray<string> := ['..  ' + Translate('Up one folder')];
-          var MediaCount := 0;
-          for var E in Entries do
-            if E.Folder then Labels := Labels + ['[' + E.Name + ']']
-            else begin Labels := Labels + [E.Name]; Inc(MediaCount); end;
-          if MediaCount > 0 then Labels := Labels + ['+  ' + Format(Translate('Add all %d media files'), [MediaCount])];
-          var Choice := PlayerChooseSubtitle(Labels, Here);
-          if (Choice < 0) or not Alive() then Exit;
-          var Next := Ftp;
-          if Choice = 0 then
-          begin
-            if IsFtp then
-            begin
-              if Ftp.Dir = '/' then Exit;
-              Next.Dir := FtpParentDir(Ftp.Dir); BrowseNetworkFolder('', Next, True, User, Password);
-            end
-            else
-            begin
-              var Parent := ExtractFileDir(ExcludeTrailingPathDelimiter(Folder));
-              if (Length(Parent) < 3) or (Pos('\', Copy(Parent, 3, MaxInt)) = 0) then Exit; // stop at \\server\share
-              BrowseNetworkFolder(Parent, Next, False, '', '');
-            end;
-            Exit;
-          end;
-          var AddAll := (MediaCount > 0) and (Choice = High(Labels));
-          if not AddAll then
-          begin
-            var E := Entries[Choice - 1];
-            if E.Folder then
-            begin
-              if IsFtp then begin Next.Dir := Ftp.Dir + E.Name + '/'; BrowseNetworkFolder('', Next, True, User, Password); end
-              else BrowseNetworkFolder(E.Path, Next, False, '', '');
-              Exit;
-            end;
-          end;
-          // Queue the folder's media (all, or from the chosen file on) and play the chosen one.
-          var First := FPlaylistPaths.Count; var PlayAt := -1;
-          for var I := 0 to High(Entries) do
-          begin
-            var E := Entries[I];
-            if E.Folder then Continue;
-            if (not AddAll) and (I = Choice - 1) then PlayAt := FPlaylistPaths.Count;
-            FPlaylistPaths.Add(E.Path);
-            lstPlaylist.Items.Add(E.Name);
-            if IsFtp and (User <> '') then // credentials stay in memory, never in the URL or on disk
-              FIPTVPlaybackOptions.AddOrSetValue(E.Path, [':ftp-user=' + User, ':ftp-pwd=' + Password]);
-          end;
-          if FPlaylistPaths.Count = First then Exit;
-          ShowOSD(Format(Translate('Queued %d items'), [FPlaylistPaths.Count - First]));
-          if PlayAt >= 0 then PlayMediaAtIndex(PlayAt)
-          else if (FCurrentPlaylistIndex < 0) or (FMediaPlayer = nil) then PlayMediaAtIndex(First);
-        end);
-    end).Start;
+      // Queue the media of the folder and play the chosen one.
+      var First := FPlaylistPaths.Count; var PlayAt := -1;
+      for var I := 0 to High(Files) do
+      begin
+        if Files[I].Folder then Continue;
+        if I = Chosen then PlayAt := FPlaylistPaths.Count;
+        FPlaylistPaths.Add(Files[I].Path);
+        lstPlaylist.Items.Add(Files[I].Name);
+        if User <> '' then // credentials stay in memory, never in the URL or on disk
+          FIPTVPlaybackOptions.AddOrSetValue(Files[I].Path, [':ftp-user=' + User, ':ftp-pwd=' + Password]);
+      end;
+      if FPlaylistPaths.Count = First then Exit;
+      ShowOSD(Format(Translate('Queued %d items'), [FPlaylistPaths.Count - First]));
+      if PlayAt < 0 then
+        if (FCurrentPlaylistIndex < 0) or (FMediaPlayer = nil) then PlayAt := First;
+      if PlayAt < 0 then Exit;
+      // Once the window is gone.
+      var Alive: TFunc<Boolean> := FPremiumAlive;
+      TThread.ForceQueue(nil, TThreadProcedure(procedure begin if Alive() and not FClosing then PlayMediaAtIndex(PlayAt); end));
+    end);
 end;
 
 { ---------- Discord status (opt-in) ---------- }
+
+function TFrmMain.DiscordWanted: Boolean;
+begin Result := FDiscordWanted; end;
 
 procedure TFrmMain.FeatureDiscordClick(Sender: TObject);
 begin

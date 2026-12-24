@@ -23,7 +23,7 @@ implementation
 
 uses Winapi.Windows, System.Classes, System.SyncObjs, System.Math, System.StrUtils, System.Hash,
   MediaToolRuntime, MediaToolProbe, MediaToolProcess, MediaWorkCoordinator,
-  MediaIdentity, VideoHDRExport, LibVLC, SeekPreviewRangeBridge;
+  MediaIdentity, VideoHDRExport, LibVLC, SeekPreviewRangeBridge, PlatformStreamBridge;
 
 const
   FrameBytes = SeekPreviewWidth * SeekPreviewHeight * 4;
@@ -137,11 +137,16 @@ type
   TWarmPreview = record
     Key:string;Module:HMODULE;API:TPreviewVLCBindings;Instance:Plibvlc_instance_t;
     Media:Plibvlc_media_t;Player:Plibvlc_media_player_t;Context:TPreviewVLCContext;LastUse:UInt64;
-    LastPixels:TBytes;LastTargetMS:Int64;
+    LastPixels:TBytes;LastTargetMS:Int64;Lease:IInterface;Film:Boolean;
   end;
 var
   Warm:TWarmPreview;
   WarmGuard:TCriticalSection;
+  // The film's address is asked through a bridge of its own. It keeps the
+  // beginning of the file, so a decoder opened again starts sooner.
+  FilmBridge:IPlatformStreamBridge;FilmPath:string;FilmTrouble:Integer;FilmRestUntil:UInt64;
+const
+  FilmIdleMS=20000; // the server's second connection is given back soon
 
 function PreviewShouldYield(const Request:TSeekPreviewRequest):Boolean;
 begin
@@ -173,7 +178,9 @@ procedure ReleaseIdleSeekPreviewDecoder(IdleMS:UInt64);
 begin
   if not WarmGuard.TryEnter then Exit;
   try
+    if Warm.Film then IdleMS:=Min(IdleMS,UInt64(FilmIdleMS));
     if (Warm.Player<>nil) and (GetTickCount64-Warm.LastUse>=IdleMS) then ReleaseWarmPreview;
+    if IdleMS=0 then begin FilmBridge:=nil;FilmPath:='';end;
   finally WarmGuard.Leave;end;
 end;
 
@@ -215,9 +222,11 @@ begin
     // A cancelled seek still delivers its picture. Wait for it (briefly), or it
     // would arrive during the next request and be taken for that position.
     if Assigned(Cancel) and Cancel() then Dropped:=True;
-    if Dropped and (GetTickCount64-Started>=400) then
+    if Dropped and (GetTickCount64-Started>=UInt64(IfThen(Request.Film,2500,400))) then
     begin Reason:='cancelled';Pixels:=nil;Warm.LastUse:=GetTickCount64;Exit;end;
-    if PreviewShouldYield(Request) then begin Reason:='yield';ReleaseWarmPreview;Exit;end;
+    if PreviewShouldYield(Request) then
+      if Request.Film then Dropped:=True
+      else begin Reason:='yield';ReleaseWarmPreview;Exit;end;
     var Fresh:=False;
     Context.Guard.Enter;
     try
@@ -236,13 +245,13 @@ begin
       Exit(True);
     end;
     // LibVLC 3 occasionally drops the forced picture of a paused seek: seek again.
-    if (Nudges<2) and (GetTickCount64-Started>=UInt64(700*(Nudges+1))) then
+    if not Request.Film and (Nudges<2) and (GetTickCount64-Started>=UInt64(700*(Nudges+1))) then
     begin
       Inc(Nudges);
       Warm.API.SetTime(Warm.Player,Request.TargetMS);
     end;
     Sleep(5);
-  until GetTickCount64-Started>=2000;
+  until GetTickCount64-Started>=UInt64(IfThen(Request.Film,7000,2000));
   Pixels:=nil;
   Reason:=Format('warm_timeout_f%d_t%d',[Context.FrameSerial-SeekSerial,Warm.API.GetTime(Warm.Player)]);
   // A paused seek that never rendered leaves the decoder in an unknown state.
@@ -265,8 +274,9 @@ begin
   if not ((Request.Kind=pskLocal) or
     ((Request.Kind in [pskRemote,pskPlatform]) and Request.NetworkDecodeAllowed)) or
     (Request.SourceWidth=0) or (Request.SourceHeight=0) or
-    (Request.SourceWidth>1920) or (Request.SourceHeight>1920) or
-    (UInt64(Request.SourceWidth)*Request.SourceHeight>UInt64(1920)*1080) or
+    (not Request.Film and ((Request.SourceWidth>1920) or (Request.SourceHeight>1920) or
+      (UInt64(Request.SourceWidth)*Request.SourceHeight>UInt64(1920)*1080))) or
+    (Request.SourceWidth>4096) or (Request.SourceHeight>4096) or
     // One 176x100 single-thread decoder is light enough for every machine
     // locally (the installed build had no such gate); remote work still yields.
     (Request.LowResource and (Request.Kind<>pskLocal)) or
@@ -285,7 +295,7 @@ begin
   var KeyWidth,KeyHeight:Integer;
   FitPreviewDimensions(Request.SourceWidth,Request.SourceHeight,KeySAR,KeyRotation,KeyWidth,KeyHeight);
   WarmKey:='';
-  if Request.Kind=pskLocal then
+  if (Request.Kind=pskLocal) or Request.Film then
     WarmKey:=Format('%s'#0'%dx%d'#0'%d',[Request.MediaPath,KeyWidth,KeyHeight,Request.SourceOrientation]);
   if (Warm.Player<>nil) and (Warm.Key<>WarmKey) then ReleaseWarmPreview;
   if (WarmKey<>'') and (Warm.Player<>nil) then
@@ -293,6 +303,13 @@ begin
     if WarmVLCFrame(Request,Cancel,Pixels,Reason) then Exit(True);
     if Warm.Player<>nil then Exit; // cancelled: the warm decoder stays usable
     if not StartsText('warm_timeout',Reason) then Exit;
+  end;
+  if Request.Film and ((FilmBridge=nil) or (FilmPath<>Request.MediaPath)) then
+  begin
+    FilmBridge:=nil;FilmPath:='';
+    var Agent:=Request.UserAgent;if Agent='' then Agent:='VLC/3.0.24 LibVLC/3.0.24';
+    Reason:='bridge';if not StartFilmBridge(Request.MediaPath,Agent,Request.Referrer,FilmBridge) then Exit;
+    FilmPath:=Request.MediaPath;
   end;
   Reason:='no_module';Module:=PinLibVLCModule;if Module=0 then Exit;
   Instance:=nil;Media:=nil;Player:=nil;Context:=nil;
@@ -313,13 +330,14 @@ begin
     // A URL is an MRL: libvlc_media_new_path would treat it as a file name and
     // never contact the server, so every remote preview timed out.
     Source:=UTF8Encode(Request.MediaPath);
+    if Request.Film then Source:=UTF8Encode(FilmBridge.URL);
     if Request.Kind=pskLocal then Media:=API.NewMedia(Instance,PAnsiChar(Source))
     else Media:=API.NewLocation(Instance,PAnsiChar(Source));
     if Media=nil then Exit;
     Option:=':no-audio';API.AddOption(Media,PAnsiChar(Option));
     Option:=':no-spu';API.AddOption(Media,PAnsiChar(Option));
     Option:=':avcodec-threads=1';API.AddOption(Media,PAnsiChar(Option));
-    if Request.Kind=pskLocal then
+    if WarmKey<>'' then
     begin
       Option:=':input-fast-seek';API.AddOption(Media,PAnsiChar(Option));
       Option:=':avcodec-fast';API.AddOption(Media,PAnsiChar(Option));
@@ -328,7 +346,13 @@ begin
     Option:=':avcodec-hw=none';API.AddOption(Media,PAnsiChar(Option));
     Option:=':start-time='+UTF8Encode(FormatFloat('0.000',Request.TargetMS/1000,TFormatSettings.Invariant));
     API.AddOption(Media,PAnsiChar(Option));
-    if Request.Kind<>pskLocal then
+    if Request.Film then
+    begin
+      // One picture needs little: the film being watched keeps the line.
+      Option:=':network-caching=300';API.AddOption(Media,PAnsiChar(Option));
+      Option:=':prefetch-buffer-size=1024';API.AddOption(Media,PAnsiChar(Option));
+    end
+    else if Request.Kind<>pskLocal then
     begin
       Option:=':network-caching=1500';API.AddOption(Media,PAnsiChar(Option));
       if Request.UserAgent<>'' then
@@ -351,7 +375,7 @@ begin
     API.SetMedia(Player,Media);if API.Play(Player)<>0 then Exit;
     // A local file already opens at the target (:start-time). Seeking there
     // again decoded the same group of pictures twice before the first picture.
-    Started:=GetTickCount64;DidSeek:=(Request.Kind=pskLocal);SeekSerial:=0;Reason:='timeout';
+    Started:=GetTickCount64;DidSeek:=WarmKey<>'';SeekSerial:=0;Reason:='timeout';
     // A slow or busy machine may need seconds for the first picture. Giving up
     // (or dropping everything because the pointer left the bar) only starts
     // the same work again, so a local decoder is opened to the end and kept.
@@ -390,7 +414,7 @@ begin
       // Keep this local decoder paused for the next hover position.
       // Let the pause land: a late picture must not answer the next request.
       API.SetPause(Player,1);Sleep(40);
-      Warm.Key:=WarmKey;Warm.Module:=Module;Warm.API:=API;Warm.Instance:=Instance;Warm.Media:=Media;
+      Warm.Key:=WarmKey;Warm.Film:=Request.Film;Warm.Module:=Module;Warm.API:=API;Warm.Instance:=Instance;Warm.Media:=Media;
       Warm.Player:=Player;Warm.Context:=Context;Warm.LastUse:=GetTickCount64;
       Warm.LastPixels:=Pixels;Warm.LastTargetMS:=Request.TargetMS;
       Module:=0;Instance:=nil;Media:=nil;Player:=nil;Context:=nil;
@@ -521,6 +545,25 @@ begin
         end;
         if Stop() then Exit;
       end;
+      if Request.Film and Remote and Request.NetworkDecodeAllowed and Assigned(Request.AcquireNetworkLease) then
+      begin
+        if GetTickCount64<FilmRestUntil then begin Frame.Status:='preview_film_rest';Exit;end;
+        var Cut:=0;if Assigned(Request.Drops) then Cut:=Request.Drops();
+        var Opened:=Warm.Player=nil;
+        NetworkLease:=Warm.Lease;if NetworkLease=nil then NetworkLease:=Request.AcquireNetworkLease();
+        if NetworkLease=nil then begin Frame.Status:='preview_provider_connection_limit';Exit;end;
+        if FilmPath<>Request.MediaPath then FilmTrouble:=0;
+        Result:=LocalVLCFrame(Request,Stop,Pixels,ErrorText);
+        if Warm.Player<>nil then Warm.Lease:=NetworkLease;
+        if Result then begin Frame.Pixels:=Pixels;Frame.Status:='ready_film';end
+        else Frame.Status:='preview_film_'+ErrorText;
+        // A server that answers with nothing, or cuts the film each time a
+        // picture is asked for, is left alone for a while.
+        if Result and (not Opened or not Assigned(Request.Drops) or (Request.Drops()=Cut)) then FilmTrouble:=0
+        else if Opened and (ErrorText<>'cancelled') and (ErrorText<>'yield') then Inc(FilmTrouble);
+        if FilmTrouble>=5 then begin FilmTrouble:=0;FilmRestUntil:=GetTickCount64+10*60*1000;ReleaseIdleSeekPreviewDecoder(1);end;
+        if Result or not StartsText('gate',ErrorText) then Exit;
+      end;
       if not ResolveMediaToolRuntime(Runtime,ErrorText) then
       begin
         if not OwnedSlice and not Remote then
@@ -634,5 +677,6 @@ initialization
   WarmGuard:=TCriticalSection.Create;
 finalization
   ReleaseWarmPreview;
+  FilmBridge:=nil;
   WarmGuard.Free;
 end.

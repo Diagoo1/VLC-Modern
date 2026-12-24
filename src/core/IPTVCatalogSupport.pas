@@ -209,6 +209,14 @@ end;
 function ValidAddedUTC(const Value: string): Int64;
 begin
   Result := StrToInt64Def(Value,0);
+  // Portals write the day out: 2024-05-31 18:20:00.
+  if (Result=0) and (Length(Value)>=10) and (Value[5]='-') and (Value[8]='-') then
+  begin
+    var Day: TDateTime;
+    if TryEncodeDateTime(StrToIntDef(Copy(Value,1,4),0),StrToIntDef(Copy(Value,6,2),0),StrToIntDef(Copy(Value,9,2),0),
+      EnsureRange(StrToIntDef(Copy(Value,12,2),0),0,23),EnsureRange(StrToIntDef(Copy(Value,15,2),0),0,59),0,0,Day) and
+      (Day>25569) then Result := DateTimeToUnix(Day,True);
+  end;
   if (Result<0) or (Result>253402300799) or
     (Result>DateTimeToUnix(TTimeZone.Local.ToUniversalTime(Now),True)+86400) then Result := 0;
 end;

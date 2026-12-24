@@ -1,38 +1,32 @@
-unit ConvertForm;
+﻿unit ConvertForm;
 
 interface
 
-uses PlayerChrome, CurvedControls, Winapi.Windows, Winapi.Messages, System.SysUtils, System.Classes,
+uses SheetWindow, PremiumParts, ComboMenus, CurvedControls, Winapi.Windows, Winapi.Messages, System.SysUtils, System.Classes,
   Vcl.Graphics, Vcl.Controls, Vcl.Forms, Vcl.Dialogs, Vcl.StdCtrls, Vcl.ComCtrls, Vcl.ExtCtrls,
   LibVLC, MediaWorkCoordinator, VideoHDRExport;
 
 type
-  TFrmConvert = class(TPlayerWindow)
-    lblSource: TLabel;
+  TFrmConvert = class(TSheetWindow)
     edtSource: TEdit;
     btnBrowseSource: TPlayerTextButton;
-    lblProfile: TLabel;
-    cboProfile: TComboBox;
-    lblDestination: TLabel;
+    cboProfile: TPlayerDropList;
     edtDestination: TEdit;
     btnBrowseDest: TPlayerTextButton;
-    pnlProgress: TPanel;
     pbConvert: TPlayerProgress;
-    lblStatus: TLabel;
-    pnlBottom: TPanel;
     btnStart: TPlayerTextButton;
     btnClose: TPlayerTextButton;
     OpenDialogSource: TOpenDialog;
     SaveDialogDest: TSaveDialog;
     tmrMonitor: TTimer;
-
-    procedure FormCreate(Sender: TObject);
-    procedure FormDestroy(Sender: TObject);
     procedure btnBrowseSourceClick(Sender: TObject);
     procedure btnBrowseDestClick(Sender: TObject);
     procedure btnStartClick(Sender: TObject);
     procedure btnCloseClick(Sender: TObject);
     procedure tmrMonitorTimer(Sender: TObject);
+  private
+    FSourceCard, FProfileCard, FTargetCard, FStateCard: TPageCard;
+    procedure Say(const Words: string; const Details: string = '');
   private
     FConvertInstance: Plibvlc_instance_t;
     FConvertPlayer: Plibvlc_media_player_t;
@@ -61,12 +55,14 @@ type
     function PublishOutput: Boolean;
     function HasDiskReserve(MinimumBytes: UInt64): Boolean;
     function ValidateOutputVideo: Boolean;
-    procedure LayoutConvert(Sender: TObject);
     function VerifyOutput: Boolean;
     function DoStart(Options: TStrings): Boolean;
     procedure StopConverting(const AMessage: string);
+  protected
+    function Arrange: Integer; override;
   public
-    procedure AfterConstruction; override;
+    constructor Create(AOwner: TComponent); override;
+    destructor Destroy; override;
     procedure SetSourceFile(const AFilePath: string);
     procedure SelectLighterCopy(MaximumHeight: Cardinal = 1080);
     procedure SetHDRSourcePeak(Nits: Integer);
@@ -86,10 +82,8 @@ var
 
 implementation
 
-uses PlayerDialogs, PlayerLanguage, System.Math, System.IOUtils, System.StrUtils,
+uses IconSets, PlayerDialogs, PlayerLanguage, System.Math, System.IOUtils, System.StrUtils,
   MediaConversionPolicy, MediaIdentity;
-
-{$R *.dfm}
 
 function IsSupportedConversionStream(const Source: string): Boolean;
 begin
@@ -100,60 +94,70 @@ end;
 const LocalConversionScope = 'Conversion uses local disk files and output folders. ' +
   'Copy files from a network share or mapped network drive to a local disk first; HTTP/HTTPS stream sources remain available.';
 
-procedure TFrmConvert.AfterConstruction;
-begin
-  inherited;
-  ClientWidth:=MulDiv(660,CurrentPPI,96);
-  ClientHeight:=MulDiv(450,CurrentPPI,96);
-  Constraints.MinWidth:=MulDiv(600,CurrentPPI,96);
-  Constraints.MinHeight:=MulDiv(440,CurrentPPI,96);
-  OnResize:=LayoutConvert;
-  ApplyPlayerAppearance(Self);
-  LayoutConvert(nil);
-end;
-procedure TFrmConvert.LayoutConvert(Sender: TObject);
-  function S(Value: Integer): Integer;
-  begin Result:=MulDiv(Value,CurrentPPI,96); end;
-  procedure Place(Control: TControl; X,Y,W,H: Integer);
-  begin
-    if (Control is TEdit) and (Control.Parent is TModernCardPanel) then Control:=Control.Parent;
-    PlaceLocalized(Control, S(X), S(Y), W, S(H));
-  end;
-begin
-  pnlBottom.Height:=S(56);
-  PlaceLocalized(btnClose, pnlBottom.ClientWidth-S(128),S(12),S(104),S(32));
-  PlaceLocalized(btnStart, pnlBottom.ClientWidth-S(244),S(12),S(104),S(32));
-  if FIsConverting then btnStart.Caption := Translate('Cancel')
-  else btnStart.Caption := Translate('Convert');
-  Place(lblSource,24,60,S(240),24);
-  Place(edtSource,24,88,ClientWidth-S(172),32);
-  PlaceLocalized(btnBrowseSource, ClientWidth-S(132),S(88),S(108),S(32));
-  Place(lblProfile,24,140,S(240),24);
-  Place(cboProfile,24,168,ClientWidth-S(48),32);
-  Place(lblDestination,24,220,S(240),24);
-  Place(edtDestination,24,248,ClientWidth-S(172),32);
-  PlaceLocalized(btnBrowseDest, ClientWidth-S(132),S(248),S(108),S(32));
-  pnlProgress.SetBounds(S(24),S(304),ClientWidth-S(48),S(64));
-  pbConvert.SetBounds(0,0,pnlProgress.ClientWidth,S(12));
-  lblStatus.AutoSize:=False; lblStatus.WordWrap:=True; // long localized status text wraps instead of being clipped at high DPI
-  lblStatus.SetBounds(0,S(24),pnlProgress.ClientWidth,S(40));
-end;
-procedure TFrmConvert.FormCreate(Sender: TObject);
+constructor TFrmConvert.Create(AOwner: TComponent);
 var Profile: TConversionProfile;
 begin
-  LocalizeDialogs(Self);
-  FIsConverting := False;
-  cboProfile.Items.BeginUpdate;
-  try
-    cboProfile.Items.Clear;
-    for var I := 0 to ConversionProfileCount - 1 do
-      if ConversionProfile(I, Profile) then cboProfile.Items.Add(Profile.Name);
-    cboProfile.ItemIndex := ConvertMP4;
-  finally cboProfile.Items.EndUpdate; end;
+  CreateSheet(AOwner, 'Convert or save', 640);
+  FSourceCard := NewCard(ugFilm, Translate('Source'), Translate('A file on this computer, or a link.'));
+  FProfileCard := NewCard(ugOptions, Translate('Convert to'), Translate('What the new file will be.'));
+  FTargetCard := NewCard(ugFolder, Translate('Save as'), Translate('The original file is not touched.'));
+  FStateCard := NewCard(ugInfo, Translate('Ready'), '');
+  edtSource := NewEdit('', True);
+  btnBrowseSource := NewButton('Browse...', btnBrowseSourceClick);
+  cboProfile := NewDrop([]);
+  for var I := 0 to ConversionProfileCount - 1 do
+    if ConversionProfile(I, Profile) then cboProfile.Items.Add(Translate(Profile.Name));
+  cboProfile.ItemIndex := ConvertMP4;
   cboProfile.OnChange := ProfileChanged;
+  edtDestination := NewEdit('', True);
+  btnBrowseDest := NewButton('Browse...', btnBrowseDestClick);
+  pbConvert := TPlayerProgress.Create(Self);
+  pbConvert.Parent := FSheet;
+  btnStart := NewButton('Convert', btnStartClick);
+  btnStart.IsAccent := True;
+  btnStart.Default := True;
+  btnClose := NewButton('Close', btnCloseClick);
+  btnClose.Cancel := True;
+  OpenDialogSource := TOpenDialog.Create(Self);
+  OpenDialogSource.Filter := LocalizeFilter('All Media Files|*.mp4;*.mkv;*.avi;*.mov;*.flv;*.mp3;*.wav;*.flac;*.ts;*.wmv;*.webm|All Files (*.*)|*.*');
+  SaveDialogDest := TSaveDialog.Create(Self);
+  tmrMonitor := TTimer.Create(Self);
   tmrMonitor.Enabled := False;
-  // Opening the dialog does not allocate another decoder or VLC instance.
-  btnStart.Enabled := True; // HDR worker can use its independent verified toolkit.
+  tmrMonitor.Interval := 500;
+  tmrMonitor.OnTimer := tmrMonitorTimer;
+  // Opening the window does not allocate another decoder or VLC instance.
+  ProfileChanged(nil);
+  Dress([edtSource, btnBrowseSource, cboProfile, edtDestination, btnBrowseDest, pbConvert]);
+end;
+
+function TFrmConvert.Arrange: Integer;
+begin
+  var Wide := FWide - 2 * SheetEdge;
+  Place(FSourceCard, SheetEdge, 10, Wide, 106);
+  Place(edtSource, SheetEdge + 14, 65, Wide - 158, 36);
+  Place(btnBrowseSource, SheetEdge + Wide - 134, 65, 120, 36);
+  Place(FProfileCard, SheetEdge, 126, Wide, 62);
+  Place(cboProfile, SheetEdge + Wide - 374, 140, 360, 34);
+  Place(FTargetCard, SheetEdge, 198, Wide, 106);
+  Place(edtDestination, SheetEdge + 14, 253, Wide - 158, 36);
+  Place(btnBrowseDest, SheetEdge + Wide - 134, 253, 120, 36);
+  Place(FStateCard, SheetEdge, 314, Wide, 88);
+  Place(pbConvert, SheetEdge + 16, 380, Wide - 32, 8);
+  Foot(416, [btnStart, btnClose], []);
+  Result := 464;
+end;
+
+// What is going on; the longer words are the hint of the card.
+procedure TFrmConvert.Say(const Words, Details: string);
+begin
+  var Head := Translate('Ready');
+  var Glyph := ugInfo;
+  if FIsConverting then begin Head := Translate('Working'); Glyph := ugSync; end
+  else if FSucceeded then begin Head := Translate('Done'); Glyph := ugDone; end;
+  FStateCard.Tell(Glyph, Head, LocalizeMessageText(Words));
+  FStateCard.Hint := Translate(Details);
+  if Details = '' then FStateCard.Hint := FStateCard.Note;
+  FStateCard.ShowHint := True;
 end;
 
 function TFrmConvert.EnsureEngine: Boolean;
@@ -180,7 +184,7 @@ begin
   end;
 end;
 
-procedure TFrmConvert.FormDestroy(Sender: TObject);
+destructor TFrmConvert.Destroy;
 begin
   tmrMonitor.Enabled := False;
   StopConverting('Cancelled');
@@ -191,6 +195,7 @@ begin
   FConvertInstance := nil;
   if FEngineModule <> 0 then FreeLibrary(FEngineModule);
   FEngineModule := 0;
+  inherited;
 end;
 
 procedure TFrmConvert.ProfileChanged(Sender: TObject);
@@ -199,32 +204,16 @@ begin
   if FIsConverting or not ConversionProfile(cboProfile.ItemIndex, Profile) then Exit;
   if edtDestination.Text <> '' then
     edtDestination.Text := ChangeFileExt(edtDestination.Text, Profile.Extension);
+  FSucceeded := False;
   if Profile.HDRToneMap then
-  begin
-    lblStatus.Caption := 'HDR to SDR: tagged HDR10/HLG, verified linear-light tone mapping.';
-    lblStatus.Hint := 'Local files; source color metadata and peak luminance are required. Dolby Vision is rejected. Optional FFmpeg toolkit must provide zscale, tonemap and H.264/AAC encoders.';
-  end
+    Say('HDR to SDR: tagged HDR10/HLG, verified linear-light tone mapping.',
+      'Local files; source color metadata and peak luminance are required. Dolby Vision is rejected. Optional FFmpeg toolkit must provide zscale, tonemap and H.264/AAC encoders.')
   else if Profile.MaxHeight > 0 then
-  begin
-    if PlayerIsArabic then
-      lblStatus.Caption := 'مصدر SDR فقط؛ تحويل ألوان HDR غير متاح.'
-    else
-      lblStatus.Caption := 'SDR source required; HDR tone mapping is unavailable.';
-    lblStatus.Hint := 'Use a source you know is SDR. For HDR or an unknown signal, cancel. ' +
-      'These profiles do not preserve HDR or provide HDR-to-SDR tone mapping. ' +
-      'Conversion still has to decode the source.';
-  end
+    Say('SDR source required; HDR tone mapping is unavailable.', 'Use a source you know is SDR. For HDR or an unknown signal, cancel. ' +
+      'These profiles do not preserve HDR or provide HDR-to-SDR tone mapping. Conversion still has to decode the source.')
   else if Profile.Remux then
-  begin
-    lblStatus.Caption := 'Copies supported tracks without re-encoding; unsupported containers fail safely.';
-    lblStatus.Hint := '';
-  end
-  else
-  begin
-    lblStatus.Caption := 'Ready to convert. HDR tone mapping is not provided by these profiles.';
-    lblStatus.Hint := '';
-  end;
-  lblStatus.ShowHint := lblStatus.Hint <> '';
+    Say('Copies supported tracks without re-encoding; unsupported containers fail safely.')
+  else Say('Press Convert to start.', 'Ready to convert. HDR tone mapping is not provided by these profiles.');
 end;
 
 procedure TFrmConvert.SetHDRSourcePeak(Nits: Integer);
@@ -261,7 +250,7 @@ begin
     if FileExists(AFilePath) then edtDestination.Text := ChangeFileExt(AFilePath, '_converted.mp4');
   ProfileChanged(nil);
   if (AFilePath <> '') and not AFilePath.Contains('://') and
-    MediaPathNeedsBackgroundIO(AFilePath) then lblStatus.Caption := LocalConversionScope;
+    MediaPathNeedsBackgroundIO(AFilePath) then Say(LocalConversionScope);
 end;
 
 procedure TFrmConvert.btnBrowseSourceClick(Sender: TObject);
@@ -402,7 +391,7 @@ begin
   edtSource.Enabled := not Value; edtDestination.Enabled := not Value;
   cboProfile.Enabled := not Value;
   btnBrowseSource.Enabled := not Value; btnBrowseDest.Enabled := not Value;
-  lblStatus.Caption := Status;
+  Say(Status);
   tmrMonitor.Enabled := Value;
 end;
 
@@ -649,8 +638,9 @@ begin
       if PublishOutput then
       begin
         FLastError := '';
+        FSucceeded := True;
         SetBusy(False, 'Saved: ' + ExtractFileName(FDestinationPath));
-        FSucceeded := True; pbConvert.Position := 100;
+        pbConvert.Position := 100;
       end
       else StopConverting(FLastError);
     end

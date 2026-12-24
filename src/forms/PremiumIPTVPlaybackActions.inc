@@ -185,6 +185,11 @@ begin
 end;
 
 
+procedure TFrmMain.PickMultiviewChannel(Sender:TObject);
+begin
+  if FrmIPTV=nil then mnuIPTVClick(nil) else ShowIPTVWindow;
+end;
+
 procedure TFrmMain.OpenIPTVMultiview(Index:Integer;const Scope,ItemKey,Category,URL,Title,Portal,MAC:string;
   const Options:TArray<string>);
 begin
@@ -197,7 +202,11 @@ begin
   try if not Policy.MayAccess(Category) then Exit; finally Policy.Free; end;
   if (FMediaPlayer<>nil) and (libvlc_media_player_get_state(FMediaPlayer) in
     [libvlc_Playing,libvlc_Paused,libvlc_Buffering,libvlc_Opening]) then mnuStopClick(nil);
-  if FMultiviewWindow=nil then FMultiviewWindow:=TFrmIPTVMultiview.CreateForPlayer(Self,FVlcInstance);
+  if FMultiviewWindow=nil then
+  begin
+    FMultiviewWindow:=TFrmIPTVMultiview.CreateForPlayer(Self,FVlcInstance);
+    FMultiviewWindow.OnPick:=PickMultiviewChannel;
+  end;
   var ErrorText:string;
   if not FMultiviewWindow.AddChannel(Index,Scope,ItemKey,Category,URL,Title,Portal,MAC,Options,ErrorText) then
     ShowOSD('Multiview: '+RedactIPTVDiagnostic(ErrorText));

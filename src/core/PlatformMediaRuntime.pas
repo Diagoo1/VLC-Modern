@@ -305,7 +305,7 @@ begin
     (GetTickCount64 >= Deadline) or (Assigned(Cancel) and Cancel());
   if Abort or (Expected <= 0) then Exit;
   var Percent := Integer(ReadCount * 100 div Expected);
-  if (Percent >= LastPercent + 5) or (Percent = 100) then
+  if Percent > LastPercent then
   begin
     LastPercent := Percent;
     if Assigned(Progress) then Progress('Downloading verified YouTube components', Percent);

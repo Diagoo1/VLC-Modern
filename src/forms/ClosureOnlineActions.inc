@@ -7,11 +7,15 @@ begin
   var Alive: TFunc<Boolean> := FPremiumAlive;
   SetRuntimeComponentsManager(procedure
     begin if Alive() and not FClosing then ManageOptionalRuntimes;end);
+  SetComponentsNotice(procedure(Text: string)
+    begin if Alive() and not FClosing then ShowOSD(Text); end);
 end;
 
 procedure TFrmMain.CloseClosureOnline;
 begin
   SetRuntimeComponentsManager(nil);
+  SetComponentsNotice(nil);
+  StopComponentDownloads;
   Inc(FPlaybackRuntimeGeneration);
   if FPlaybackRuntimeTask<>nil then FPlaybackRuntimeTask.Cancel;
   FPlaybackRuntimeTask:=nil;FPlaybackRuntimePending:=False;
@@ -71,33 +75,27 @@ begin
   FClosureDownload.Cancel;ShowOSD('Cancelling the platform save and closing its media process.');
 end;
 
+// Words for the open components window, or for the video when it is closed.
+procedure TFrmMain.TellComponents(const Text: string);
+begin
+  if not TellComponentsWindow(Text) then ShowOSD(Text);
+end;
+
 procedure TFrmMain.ManageOptionalRuntimes;
 begin
-  if FClosureRuntimeBusy then begin ShowOSD('An optional component operation is still running.');Exit;end;
-  var Alive: TFunc<Boolean> := FPremiumAlive;
-  var Kind:=PlayerChooseSubtitle(['FFmpeg and ffprobe: mux, video tools and analysis',
-    'YouTube: approved resolver and JavaScript versions','LibVLC 3: complete matching DLLs and plugins'],
-    'Optional components (kept outside the base EXE)');
-  if not Alive() or (Kind<0) then Exit;
-  // Lite: the full plugin pack for the bundled LibVLC is downloaded from GitHub (verified).
-  if (Kind=2) and not FullPlaybackPluginsInstalled then
-  begin
-    var Pick:=PlayerChooseSubtitle([Translate('Download full plugin pack (65 MB)'),
-      Translate('Version management...')],'LibVLC 3');
-    if not Alive() or (Pick<0) then Exit;
-    if Pick=0 then begin DownloadFullPluginsInBackground;Exit;end;
-  end;
-  var Choice:=PlayerChooseSubtitle(['Import an offline package...','Select an approved installed version...',
-    'Roll back to the previous approved version','Use bundled / pinned default (YouTube or LibVLC only)'],
-    'Version management');
-  if not Alive() or (Choice<0) then Exit;
-  case Choice of
-    0: ImportOptionalRuntime(Kind);
-    1: SelectOptionalRuntime(Kind);
-    2: QueueOptionalRuntimeAction(Kind,2,'','','');
-    3: if Kind=0 then ShowOSD('FFmpeg and ffprobe have no executable bundled in the base player.')
-       else QueueOptionalRuntimeAction(Kind,3,'','','');
-  end;
+  var Host := Screen.ActiveCustomForm as TForm;
+  if (Host = nil) or not Host.Visible then Host := Self;
+  ShowComponentsWindow(Host,
+    procedure(Part: TComponentPart; Action: TComponentAction)
+    begin
+      if FClosureRuntimeBusy then begin TellComponents('An optional component operation is still running.'); Exit; end;
+      case Action of
+        caFolder: ImportOptionalRuntime(Ord(Part));
+        caVersions: SelectOptionalRuntime(Ord(Part));
+        caRollBack: QueueOptionalRuntimeAction(Ord(Part), 2, '', '', '');
+        caDefault: QueueOptionalRuntimeAction(Ord(Part), 3, '', '', '');
+      end;
+    end);
 end;
 
 procedure TFrmMain.ImportOptionalRuntime(Kind:Integer);
@@ -143,13 +141,13 @@ begin
         begin
           if not Alive() or Cancel.Cancelled or (Generation<>FClosureRuntimeGeneration) then Exit;
           FClosureRuntimeBusy:=False;FClosureRuntimeTask:=nil;
-          if not Success then begin ShowOSD(ErrorText);Exit;end;
+          if not Success then begin TellComponents(ErrorText);Exit;end;
           var Accepted:=PlayerConfirm('Approve this exact optional runtime?',Description+#13#10+
             'Manifest SHA-256: '+Hash+#13#10+'Files will be verified again. The previous version stays available for rollback.');
           if Accepted and Alive() and (Generation=FClosureRuntimeGeneration) then QueueOptionalRuntimeAction(Kind,0,Folder,Hash,'');
         end));
     end);
-  if FClosureRuntimeTask=nil then begin FClosureRuntimeBusy:=False;ShowOSD('Runtime inspection could not be queued.');end;
+  if FClosureRuntimeTask=nil then begin FClosureRuntimeBusy:=False;TellComponents('Runtime inspection could not be queued.');end;
 end;
 
 procedure TFrmMain.SelectOptionalRuntime(Kind:Integer);
@@ -178,14 +176,14 @@ begin
         begin
           if not Alive() or Cancel.Cancelled or (Generation<>FClosureRuntimeGeneration) then Exit;
           FClosureRuntimeBusy:=False;FClosureRuntimeTask:=nil;
-          if ErrorText<>'' then begin ShowOSD(ErrorText);Exit;end;
-          if Length(Slots)=0 then begin ShowOSD('Import an approved compatible runtime package first.');Exit;end;
+          if ErrorText<>'' then begin TellComponents(ErrorText);Exit;end;
+          if Length(Slots)=0 then begin TellComponents('Import an approved compatible runtime package first.');Exit;end;
           var Choice:=PlayerChooseSubtitle(Labels,'Select a previously approved runtime version');
           if Alive() and (Generation=FClosureRuntimeGeneration) and (Choice>=0) and (Choice<Length(Slots)) then
             QueueOptionalRuntimeAction(Kind,1,'','',Slots[Choice]);
         end));
     end);
-  if FClosureRuntimeTask=nil then begin FClosureRuntimeBusy:=False;ShowOSD('Runtime listing could not be queued.');end;
+  if FClosureRuntimeTask=nil then begin FClosureRuntimeBusy:=False;TellComponents('Runtime listing could not be queued.');end;
 end;
 
 procedure TFrmMain.QueueOptionalRuntimeAction(Kind,Action:Integer;const Folder,Hash,Slot:string);
@@ -223,41 +221,11 @@ begin
         begin
           if not Alive() or Cancel.Cancelled or (Generation<>FClosureRuntimeGeneration) then Exit;
           FClosureRuntimeBusy:=False;FClosureRuntimeTask:=nil;
-          if not Success then ShowOSD(ErrorText)
-          else if Kind=2 then ShowOSD('The verified playback runtime is selected for the next restart.')
-          else ShowOSD('The approved runtime selection is ready.');
+          if not Success then TellComponents(ErrorText)
+          else if Kind=2 then TellComponents('The verified playback runtime is selected for the next restart.')
+          else TellComponents('The approved runtime selection is ready.');
         end));
     end);
-  if FClosureRuntimeTask=nil then begin FClosureRuntimeBusy:=False;ShowOSD('The component operation could not be queued.');end
-  else ShowOSD('Verifying the optional runtime in the background.');
-end;
-
-procedure TFrmMain.DownloadFullPluginsInBackground;
-begin
-  if FClosureRuntimeBusy then begin ShowOSD('An optional component operation is still running.');Exit;end;
-  FClosureRuntimeBusy:=True;
-  var Alive: TFunc<Boolean> := FPremiumAlive;
-  ShowOSD('Downloading the full plugin pack...');
-  TThread.CreateAnonymousThread(procedure
-    begin
-      var ResultText:='';var ErrorText:='';var LastShown:=-10;
-      try
-        ResultText:=DownloadFullPlaybackPlugins(procedure(Msg:string;Percent:Integer)
-          begin
-            if (Percent<LastShown+10) and (Percent<100) then Exit;
-            LastShown:=Percent;
-            TThread.Queue(nil,procedure
-              begin if Alive() and not FClosing then ShowOSD(Format('%s %d%%',[Translate(Msg),Percent]));end);
-          end);
-      except on E:Exception do ErrorText:=E.Message;end;
-      TThread.Queue(nil,procedure
-        begin
-          if not Alive() then Exit;
-          FClosureRuntimeBusy:=False;
-          if FClosing then Exit;
-          if ErrorText<>'' then begin ShowOSD(ErrorText);Exit;end;
-          if SameText(ResultText,Translate('Up to date')) then ShowOSD(ResultText)
-          else PlayerMessage(Translate('The full plugin pack is ready. Restart VLC Modern to use it.'));
-        end);
-    end).Start;
+  if FClosureRuntimeTask=nil then begin FClosureRuntimeBusy:=False;TellComponents('The component operation could not be queued.');end
+  else TellComponents('Verifying the optional runtime in the background.');
 end;

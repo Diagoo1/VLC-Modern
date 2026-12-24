@@ -1138,7 +1138,7 @@ begin
   if (QueryText = '') and (Mode in [lmRecentlyAdded, lmRecommendations]) then
     FromSQL := LibraryAddedPageFromSQL;
   if Mode=lmHistory then FromSQL := LibraryCatalogHistoryFromSQL + LibraryCatalogStateJoinSQL + LibraryCatalogHistoryJoinSQL;
-  var SQL := LibrarySelectSQL + FromSQL;
+  var SQL := LibrarySelectSQL + LibraryCatalogFieldsSQL + FromSQL;
   if (QueryText <> '') and FHasFTS then SQL := SQL + LibraryFTSJoinSQL;
   SQL := SQL + 'WHERE i.missing=0 AND i.source_key IN (' + ScopeSQL + ') ';
   if QueryText <> '' then
@@ -1177,7 +1177,7 @@ begin
     while Query.Step do
     begin
       if Rows.Count = Limit then begin Result.HasMore := True; Break; end;
-      Rows.Add(ReadEntry(Query));
+      Rows.Add(ReadCardEntry(Query));
     end;
     Result.Entries := Rows.ToArray; Result.CachedMatches := Rows.Count;
     Result.NextOffset := Offset + Rows.Count;

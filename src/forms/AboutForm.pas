@@ -1,8 +1,8 @@
-unit AboutForm;
+﻿unit AboutForm;
 
 interface
 
-uses PlayerChrome, System.Classes, Vcl.Forms, Vcl.Controls, Vcl.StdCtrls, Vcl.ExtCtrls, System.Threading, CurvedControls;
+uses PlayerChrome, System.Classes, Vcl.Forms, Vcl.Controls, Vcl.StdCtrls, Winapi.Messages, Vcl.ExtCtrls, System.Threading, CurvedControls;
 
 type
   TFrmAbout = class(TPlayerWindow)
@@ -22,11 +22,13 @@ type
     procedure StartUpdateDownload(const URL, Digest: string);
     procedure StartPortableUpdate(const URL: string; Size: Int64);
     procedure CanCloseDuringUpdate(Sender: TObject; var CanClose: Boolean);
+    procedure CloseOnEscape(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure DragSurface(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
     procedure CheckUpdate(Sender: TObject);
     procedure UpdateFinished(Sender: TObject);
     procedure OpenLink(Sender: TObject);
     procedure OpenShortcuts(Sender: TObject);
+    procedure CMShowingChanged(var Message: TMessage); message CM_SHOWINGCHANGED;
   protected
     procedure CreateParams(var Params: TCreateParams); override;
   public
@@ -36,20 +38,31 @@ type
   end;
 
 procedure StartScheduledUpdateChecks(Owner: TForm);
+function RunningVersionTag: string;
+// Full or Lite for the copy Setup installed, else nothing.
+function InstalledEdition: string;
 
 implementation
 
 uses Winapi.Windows, Winapi.ShellAPI, Winapi.ActiveX, Winapi.GDIPAPI, Winapi.GDIPOBJ,
-  Winapi.Messages, System.Types, System.SysUtils, System.JSON, System.Net.HttpClient, System.Hash,
+  System.Types, System.SysUtils, System.JSON, System.Net.HttpClient, System.Hash,
   System.IOUtils, System.Win.Registry, System.SyncObjs, Vcl.Graphics,
-  PlayerDialogs, MainForm, PlayerLanguage, SettingsStore, System.DateUtils, PortableUpdate;
+  System.Math, IconSets, PremiumParts, LibVLC, PlayerDialogs, MainForm, PlayerLanguage, SettingsStore, System.DateUtils, PortableUpdate;
 
 {$R *.dfm}
 
 procedure TFrmAbout.CreateParams(var Params: TCreateParams);
 begin
   inherited;
-  Params.ExStyle := Params.ExStyle or WS_EX_COMPOSITED;
+  // Not composited: such a window comes up black and is filled in afterwards.
+  Params.Style := Params.Style or WS_CLIPCHILDREN;
+end;
+
+// Drawn in the same breath as it appears, not when its turn comes.
+procedure TFrmAbout.CMShowingChanged(var Message: TMessage);
+begin
+  inherited;
+  if Showing then RedrawWindow(Handle, nil, 0, RDW_INVALIDATE or RDW_ALLCHILDREN or RDW_UPDATENOW);
 end;
 
 const
@@ -61,110 +74,188 @@ const
     'https://github.com/Diagoo1/VLC-Modern/issues/new');
 
 type
-  TAboutArtwork = class(TGraphicControl)
+  // The whole page in one drawing: the banner, the developer, the updates.
+  // Only what can be pressed is a control of its own.
+  TAboutSheet = class(TCustomControl)
   private
-    FSource: IStream;
-    FImage, FRendered: TGPBitmap;
-    FFramed: Boolean;
-    procedure RenderArtwork;
+    FBanner, FPortrait: TGPBitmap;
+    FReady: TRect;
+    function S(Value: Single): Single;
+    function Place(X, Y, W, H: Single): TRect;
+    procedure PrepareBanner(const R: TRect);
+    procedure PreparePortrait(Side: Integer);
+    procedure WMEraseBkgnd(var Msg: TWMEraseBkgnd); message WM_ERASEBKGND;
   protected
     procedure Paint; override;
   public
-    constructor CreateResource(AOwner: TComponent; const ResourceName: string;
-      Framed: Boolean);
+    Version, Engine: string;
+    constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
+    procedure Prepare; // the pictures, before the window is on the screen
   end;
 
-constructor TAboutArtwork.CreateResource(AOwner: TComponent;
-  const ResourceName: string; Framed: Boolean);
+const
+  SheetWidth = 608; SheetHeight = 470;
+  Edge = 14; // the window itself adds 6
+  BannerTop = 6; BannerHeight = 164;
+  DeveloperTop = 182; DeveloperHeight = 126;
+  TilesTop = 320; TilesHeight = 76;
+  UpdateTop = 408; UpdateHeight = 56;
+
+constructor TAboutSheet.Create(AOwner: TComponent);
 begin
-  inherited Create(AOwner);
-  FFramed := Framed;
-  FSource := TStreamAdapter.Create(
-    TResourceStream.Create(HInstance, ResourceName, RT_RCDATA), soOwned);
-  FImage := TGPBitmap.Create(FSource);
+  inherited;
+  ControlStyle := ControlStyle + [csOpaque];
+  DoubleBuffered := True;
 end;
 
-destructor TAboutArtwork.Destroy;
+destructor TAboutSheet.Destroy;
 begin
-  FRendered.Free;
-  FImage.Free;
-  FSource := nil;
+  FBanner.Free;
+  FPortrait.Free;
   inherited;
 end;
 
-procedure TAboutArtwork.RenderArtwork;
-const
-  QualityScale = 3;
-var
-  HiRes: TGPBitmap;
-  Graphics: TGPGraphics;
-  Frame: TGPLinearGradientBrush;
-  Mask: TGPGraphicsPath;
-  W, H, Inset: Integer;
+procedure TAboutSheet.WMEraseBkgnd(var Msg: TWMEraseBkgnd);
+begin Msg.Result := 1; end;
+
+function TAboutSheet.S(Value: Single): Single;
+begin Result := Value * CurrentPPI / 96; end;
+
+// Design units to pixels, mirrored for a right-to-left language.
+function TAboutSheet.Place(X, Y, W, H: Single): TRect;
 begin
-  FreeAndNil(FRendered);
-  W := Width * QualityScale;
-  H := Height * QualityScale;
-  HiRes := TGPBitmap.Create(W, H, PixelFormat32bppPARGB);
-  try
-    Graphics := TGPGraphics.Create(HiRes);
-    try
-      Graphics.Clear(0);
-      Graphics.SetSmoothingMode(SmoothingModeAntiAlias);
-      Graphics.SetInterpolationMode(InterpolationModeHighQualityBicubic);
-      Graphics.SetPixelOffsetMode(PixelOffsetModeHighQuality);
-      Inset := 0;
-      if FFramed then
-      begin
-        Frame := TGPLinearGradientBrush.Create(MakeRect(0, 0, W, H),
-          MakeColor(255, 96, 205, 255), MakeColor(255, 23, 58, 89),
-          LinearGradientModeForwardDiagonal);
-        try
-          Graphics.FillEllipse(Frame, 3, 3, W - 6, H - 6);
-        finally
-          Frame.Free;
-        end;
-        Inset := MulDiv(4, CurrentPPI, 96) * QualityScale;
-        Mask := TGPGraphicsPath.Create;
-        try
-          Mask.AddEllipse(Inset, Inset, W - 2 * Inset, H - 2 * Inset);
-          Graphics.SetClip(Mask);
-        finally
-          Mask.Free;
-        end;
-      end;
-      Graphics.DrawImage(FImage, Inset, Inset, W - 2 * Inset, H - 2 * Inset);
-    finally
-      Graphics.Free;
-    end;
-    FRendered := TGPBitmap.Create(Width, Height, PixelFormat32bppPARGB);
-    Graphics := TGPGraphics.Create(FRendered);
-    try
-      Graphics.SetInterpolationMode(InterpolationModeHighQualityBicubic);
-      Graphics.SetPixelOffsetMode(PixelOffsetModeHighQuality);
-      Graphics.DrawImage(HiRes, 0, 0, Width, Height);
-    finally
-      Graphics.Free;
-    end;
-  finally
-    HiRes.Free;
-  end;
+  if PlayerIsArabic then X := SheetWidth - X - W;
+  Result := Rect(Round(S(X)), Round(S(Y)), Round(S(X + W)), Round(S(Y + H)));
 end;
 
-procedure TAboutArtwork.Paint;
-var
-  Graphics: TGPGraphics;
+procedure TAboutSheet.PrepareBanner(const R: TRect);
 begin
-  if (FImage = nil) or (Width < 10) or (Height < 10) then Exit;
-  if (FRendered = nil) or (Integer(FRendered.GetWidth) <> Width) or
-    (Integer(FRendered.GetHeight) <> Height) then RenderArtwork;
-  Graphics := TGPGraphics.Create(Canvas.Handle);
+  FReady := R;
+  FreeAndNil(FBanner);
+  FBanner := RaysBanner(R.Width, R.Height, CurrentPPI, PlayerIsArabic);
+  var G := TGPGraphics.Create(FBanner);
   try
-    Graphics.DrawImage(FRendered, 0, 0);
-  finally
-    Graphics.Free;
+    G.SetSmoothingMode(SmoothingModeAntiAlias); G.SetSmoothingMode(SmoothingModeAntiAlias8x8);
+    G.SetPixelOffsetMode(PixelOffsetModeHalf);
+    G.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+    // The icon stands in its own light.
+    var Icon := Place(26, 38, 88, 88);
+    Icon.Offset(-R.Left, 0);
+    var Glow := TGPGraphicsPath.Create;
+    try
+      var Wide: Single := S(150);
+      Glow.AddEllipse((Icon.Left + Icon.Right) / 2 - Wide / 2, (Icon.Top + Icon.Bottom) / 2 - Wide / 2, Wide, Wide);
+      var Light := TGPPathGradientBrush.Create(Glow);
+      try
+        Light.SetCenterColor(MakeColor(120, 40, 150, 255));
+        var Around: TGPColor := MakeColor(0, 40, 150, 255);
+        var Count := 1;
+        Light.SetSurroundColors(@Around, Count);
+        G.FillPath(Light, Glow);
+      finally Light.Free; end;
+    finally Glow.Free; end;
+    var Emblem := ResourcePicture('APP_ICON_PNG');
+    try G.DrawImage(Emblem, Icon.Left, Icon.Top, Icon.Width, Icon.Height); finally Emblem.Free; end;
+  finally G.Free; end;
+end;
+
+procedure TAboutSheet.PreparePortrait(Side: Integer);
+begin
+  FreeAndNil(FPortrait);
+  FPortrait := TGPBitmap.Create(Side, Side, PixelFormat32bppPARGB);
+  var G := TGPGraphics.Create(FPortrait);
+  try
+    G.SetSmoothingMode(SmoothingModeAntiAlias); G.SetSmoothingMode(SmoothingModeAntiAlias8x8);
+    G.SetPixelOffsetMode(PixelOffsetModeHalf);
+    var Ring := TGPLinearGradientBrush.Create(MakeRect(0, 0, Side, Side),
+      MakeColor(255, 96, 205, 255), MakeColor(255, 24, 84, 190), LinearGradientModeForwardDiagonal);
+    try G.FillEllipse(Ring, 0, 0, Side, Side); finally Ring.Free; end;
+    var Rim: Single := S(2.5);
+    var Gap: Single := S(5);
+    var Ground := TGPSolidBrush.Create(MakeGDIColor(DP_COLOR_ELEVATED));
+    try G.FillEllipse(Ground, Rim, Rim, Side - 2 * Rim, Side - 2 * Rim); finally Ground.Free; end;
+    var Inner := Round(Side - 2 * Gap);
+    var Face := TGPBitmap.Create(Inner, Inner, PixelFormat32bppPARGB);
+    try
+      var Pen := TGPGraphics.Create(Face);
+      try
+        Pen.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+        var Photo := ResourcePicture('DEV_AVATAR');
+        try Pen.DrawImage(Photo, 0, 0, Inner, Inner); finally Photo.Free; end;
+      finally Pen.Free; end;
+      var Brush := TGPTextureBrush.Create(Face);
+      try
+        Brush.TranslateTransform(Gap, Gap);
+        G.FillEllipse(Brush, Gap, Gap, Inner, Inner);
+      finally Brush.Free; end;
+    finally Face.Free; end;
+  finally G.Free; end;
+end;
+
+procedure TAboutSheet.Prepare;
+begin
+  var Banner := Place(Edge, BannerTop, SheetWidth - 2 * Edge, BannerHeight);
+  if (FBanner = nil) or (FReady <> Banner) then PrepareBanner(Banner);
+  var Face := Place(Edge + 20, DeveloperTop + 17, 92, 92);
+  if (FPortrait = nil) or (Integer(FPortrait.GetWidth) <> Face.Width) then PreparePortrait(Face.Width);
+end;
+
+procedure TAboutSheet.Paint;
+var
+  Near: Cardinal;
+
+  // A small rounded label; the next one starts where this one ends.
+  procedure Chip(const Text: string; var X: Single; Accent: Boolean);
+  begin
+    if Text = '' then Exit;
+    Canvas.Font.Name := PlayerUIFont;
+    Canvas.Font.Size := 9;
+    Canvas.Font.Style := [fsBold];
+    var Wide: Single := Canvas.TextWidth(Text) * 96 / CurrentPPI + 22;
+    var R := Place(X, BannerTop + 114, Wide, 24);
+    var G := SmoothGraphics(Canvas.Handle);
+    try
+      if Accent then FillRound(G, R, R.Height / 2 - 0.5, MakeColor(255, 96, 205, 255), 0)
+      else FillRound(G, R, R.Height / 2 - 0.5, MakeColor(34, 255, 255, 255), MakeColor(40, 255, 255, 255));
+    finally G.Free; end;
+    DrawWords(Canvas, Text, R, 9, IfThen(Accent, $00301A06, $00F4ECE4), DT_CENTER, True, True);
+    X := X + Wide + 8;
   end;
+
+begin
+  Near := DT_LEFT;
+  if PlayerIsArabic then Near := DT_RIGHT;
+  Canvas.Font.Assign(Font);
+  Canvas.Brush.Style := bsSolid;
+  Canvas.Brush.Color := DP_COLOR_SURFACE;
+  Canvas.FillRect(ClientRect);
+
+  var Banner := Place(Edge, BannerTop, SheetWidth - 2 * Edge, BannerHeight);
+  Prepare;
+  var Developer := Place(Edge, DeveloperTop, SheetWidth - 2 * Edge, DeveloperHeight);
+  var Face := Place(Edge + 20, DeveloperTop + 17, 92, 92);
+  var G := SmoothGraphics(Canvas.Handle);
+  try
+    G.DrawImage(FBanner, Banner.Left, Banner.Top, Banner.Width, Banner.Height);
+    FillRound(G, Developer, S(14), MakeGDIColor(DP_COLOR_ELEVATED), CardLine);
+    G.DrawImage(FPortrait, Face.Left, Face.Top, Face.Width, Face.Height);
+    FillRound(G, Place(Edge, UpdateTop, SheetWidth - 2 * Edge, UpdateHeight), S(14),
+      MakeGDIColor(DP_COLOR_ELEVATED), CardLine);
+    var Mark := Place(Edge + 16, UpdateTop + 17, 22, 22);
+    DrawUiGlyph(G, ugUpdate, (Mark.Left + Mark.Right) / 2, (Mark.Top + Mark.Bottom) / 2, S(21), MakeGDIColor(DP_COLOR_ACCENT));
+  finally G.Free; end;
+
+  DrawWords(Canvas, 'VLC Modern', Place(132, BannerTop + 24, 420, 44), 25, clWhite, Near, True, True);
+  DrawWords(Canvas, Translate('Windows media player powered by LibVLC'), Place(133, BannerTop + 70, 430, 26), 10, $00EAD9C8, Near);
+  var X: Single := 133;
+  Chip(Version, X, True);
+  Chip(Engine, X, False);
+  Chip('Windows 7 ' + #$2013 + ' 11', X, False);
+
+  DrawWords(Canvas, Translate('DESIGN & DEVELOPMENT'), Place(148, DeveloperTop + 20, 260, 20), 8, DP_COLOR_ACCENT, Near, True);
+  DrawWords(Canvas, 'Tarek Sadek', Place(147, DeveloperTop + 40, 260, 38), 20, DP_COLOR_TEXT, Near, True, True);
+  DrawWords(Canvas, '@Diagoo1', Place(148, DeveloperTop + 80, 260, 22), 10, DP_COLOR_MUTED, Near, False, True);
 end;
 
 function FetchLatestRelease: IFuture<string>;
@@ -597,6 +688,8 @@ begin
   try
     if not (Data is TJSONObject) or not Data.TryGetValue<string>('tag_name', Tag) or
       not ReleaseVersion(Tag, Published) or not ReleaseVersion(RunningVersionTag, Running) then Exit;
+    var Seen := TAppSettings.Create(ExtractFilePath(Application.ExeName) + 'VLCModern.ini');
+    try Seen.WriteDateTime('Updates', 'LastCheck', Now); finally Seen.Free; end;
     if Published <= Running then
     begin
       FUpdateStatus.Caption := Format(Translate('You have the latest published release (%s).'), [Tag]);
@@ -665,166 +758,100 @@ begin
   SendMessage(Handle, WM_NCLBUTTONDOWN, HTCAPTION, MakeLParam(Position.X, Position.Y));
 end;
 
+procedure TFrmAbout.CloseOnEscape(Sender: TObject; var Key: Word; Shift: TShiftState);
+begin
+  if Key <> VK_ESCAPE then Exit;
+  Key := 0;
+  Close;
+end;
+
 procedure TFrmAbout.FormCreate(Sender: TObject);
-const
-  DarkHeroFill = $00342518;   // Deep blue surface under the project cyan
-  DarkHeroEdge = $00634528;
-  Captions: array[0..4] of string = ('Project on GitHub', 'Developer profile', 'Support', 'Email', 'Report a bug');
-  Glyphs: array[0..4] of Char = (#$E12B, #$E77B, #$E719, #$E715, #$E90F);
 var
-  Body: TPanel;
-  Hero, Profile, Badge: TModernCardPanel;
-  AppIcon: TAboutArtwork;
-  HeroFill, HeroEdge, BadgeFill, WatermarkColor: TColor;
-  VersionText, EngineText, CreditText, AccountText: TLabel;
-  Button: TPlayerTextButton;
+  Sheet: TAboutSheet;
 
-  function Px(Value: Integer): Integer;
+  function Tile(const Caption: string; Glyph: TUiGlyph; X, Y, W, H: Single; Link: Integer; OnCard: Boolean = False): TGlyphTile;
   begin
-    Result := MulDiv(Value, CurrentPPI, 96);
-  end;
-
-  procedure Place(Control: TControl; X, Y, W, H: Integer);
-  begin
-    Control.SetBounds(Px(X), Px(Y), Px(W), Px(H));
-  end;
-
-  function Card(Host: TWinControl; X, Y, W, H, Radius: Integer;
-    Fill, Edge: TColor): TModernCardPanel;
-  begin
-    Result := TModernCardPanel.Create(Self);
-    Result.Parent := Host;
-    Result.CardColor := Fill;
-    Result.BorderColor := Edge;
-    Result.CornerRadius := Radius;
-    Result.OnMouseDown := DragSurface;
-    Place(Result, X, Y, W, H);
-  end;
-
-  function Text(Host: TWinControl; const Caption: string; X, Y, Size: Integer;
-    Bold: Boolean = False): TLabel;
-  begin
-    Result := TLabel.Create(Self);
-    Result.Parent := Host;
+    Result := TGlyphTile.Create(Self);
+    Result.Parent := Sheet;
     Result.Caption := Caption;
-    Result.Font.Size := Size;
-    if Bold then Result.Font.Style := [fsBold];
-    Result.Transparent := True;
-    Result.OnMouseDown := DragSurface;
-    Result.Left := Px(X);
-    Result.Top := Px(Y);
-  end;
-
-  function Action(const Caption: string; X, Y, W: Integer): TPlayerTextButton;
-  begin
-    Result := TPlayerTextButton.Create(Self);
-    Result.Parent := Body;
-    Result.Caption := Caption;
-    Place(Result, X, Y, W, 34);
+    Result.Glyph := Glyph;
+    Result.Beside := OnCard;
+    if OnCard then PutOnCard(Result);
+    Result.BoundsRect := Sheet.Place(X, Y, W, H);
+    Result.Tag := Link;
+    if Link >= 0 then Result.OnClick := OpenLink else Result.OnClick := OpenShortcuts;
   end;
 
 begin
-  ClientWidth := Px(576);
-  ClientHeight := Px(396);
-  Body := TPanel.Create(Self);
-  Body.Parent := Self;
-  Body.Align := alClient;
-  Body.BevelOuter := bvNone;
-  Body.OnMouseDown := DragSurface;
+  Sheet := TAboutSheet.Create(Self);
+  Sheet.Parent := Self;
+  Sheet.OnMouseDown := DragSurface;
+  Sheet.SetBounds(0, 0, Round(Sheet.S(SheetWidth)), Round(Sheet.S(SheetHeight)));
+  ClientWidth := Sheet.Width;
+  ClientHeight := Sheet.Height + Round(Sheet.S(8));
+  Sheet.Version := RunningVersionTag;
+  if Sheet.Version = '' then Sheet.Version := Translate('Unknown version');
+  if Assigned(libvlc_get_version) then
+    Sheet.Engine := 'LibVLC ' + string(AnsiString(libvlc_get_version())).Split([' '])[0];
 
-  HeroFill := DarkHeroFill;
-  HeroEdge := DarkHeroEdge;
-  BadgeFill := $004B3421;
-  WatermarkColor := $004F4339;
-  if PlayerLightTheme then
-  begin
-    HeroFill := DP_COLOR_ACCSOFT;
-    HeroEdge := DP_COLOR_BORDER;
-    BadgeFill := DP_COLOR_ELEVATED;
-    WatermarkColor := DP_COLOR_BORDER;
-  end;
-  Hero := Card(Body, 16, 14, 532, 102, 14, HeroFill, HeroEdge);
-  AppIcon := TAboutArtwork.CreateResource(Self, 'APP_ICON_PNG', False);
-  AppIcon.Parent := Hero;
-  Place(AppIcon, 14, 14, 74, 74);
-  Text(Hero, 'VLC Modern', 96, 15, 22, True);
-  EngineText := Text(Hero, 'Windows media player powered by LibVLC', 97, 61, 10);
-  Badge := Card(Hero, 380, 19, 132, 28, 10, BadgeFill, HeroEdge);
-  VersionText := Text(Badge, RunningVersionTag, 0, 5, 9, True);
-  if VersionText.Caption = '' then VersionText.Caption := 'Unknown version';
-  VersionText.Left := (Badge.Width - VersionText.Width) div 2;
+  Tile('Developer profile', ugPerson, 424, DeveloperTop + 22, 152, 36, 1, True);
+  Tile('Email', ugMail, 424, DeveloperTop + 67, 152, 36, 3, True);
+  var Wide: Single := (SheetWidth - 2 * Edge - 3 * 10) / 4;
+  Tile('Project on GitHub', ugCode, Edge, TilesTop, Wide, TilesHeight, 0);
+  Tile('Support', ugHeart, Edge + (Wide + 10), TilesTop, Wide, TilesHeight, 2);
+  Tile('Report a bug', ugBug, Edge + 2 * (Wide + 10), TilesTop, Wide, TilesHeight, 4);
+  Tile('Keyboard shortcuts', ugKeyboard, Edge + 3 * (Wide + 10), TilesTop, Wide, TilesHeight, -1);
 
-  Profile := Card(Body, 16, 130, 532, 139, 14, DP_COLOR_ELEVATED, DP_COLOR_BORDER);
-  var Portrait := TAboutArtwork.CreateResource(Self, 'DEV_AVATAR', True);
-  Portrait.Parent := Profile;
-  Place(Portrait, 20, 18, 104, 104);
-  CreditText := Text(Profile, 'DESIGN & DEVELOPMENT', 147, 24, 9, True);
-  CreditText.ShowAccelChar := False;
-  Text(Profile, 'Tarek Sadek', 146, 45, 22, True);
-  var TagCard := Card(Profile, 146, 88, 100, 29, 9, DP_COLOR_BG, DP_COLOR_BORDER);
-  AccountText := Text(TagCard, '@Diagoo1', 10, 5, 10, True);
-  var CodeWatermark := Text(Profile, '</>', 389, 34, 36, True);
-
-  for var Index := Low(Captions) to High(Captions) do
-  begin
-    Button := Action(Glyphs[Index], 16 + Index * 50, 283, 42);
-    Button.Font.Name := 'Segoe MDL2 Assets';
-    Button.Font.Size := 12;
-    Button.Hint := Captions[Index];
-    Button.ShowHint := True;
-    Button.Tag := Index;
-    Button.OnClick := OpenLink;
-  end;
-  Button := Action(#$E765, 266, 283, 42);
-  Button.Font.Name := 'Segoe MDL2 Assets';
-  Button.Font.Size := 12;
-  Button.Hint := 'Keyboard shortcuts';
-  Button.ShowHint := True;
-  Button.OnClick := OpenShortcuts;
-  FUpdateButton := Action('Check for updates', 372, 283, 176);
-  FUpdateButton.Hint := 'Check GitHub for a newer VLC Modern release';
-  FUpdateButton.ShowHint := True;
+  FUpdateButton := TPlayerTextButton.Create(Self);
+  FUpdateButton.Parent := Sheet;
+  FUpdateButton.Caption := 'Check for updates';
+  FUpdateButton.IsAccent := True;
+  FUpdateButton.HelpKeyword := 'oncard';
+  FUpdateButton.BoundsRect := Sheet.Place(SheetWidth - Edge - 12 - 164, UpdateTop + 12, 164, 32);
   FUpdateButton.OnClick := CheckUpdate;
+  FUpdateButton.TabOrder := 0;
   OnCloseQuery := CanCloseDuringUpdate;
   FUpdateTimer := TTimer.Create(Self);
   FUpdateTimer.Enabled := False;
   FUpdateTimer.Interval := 100;
   FUpdateTimer.OnTimer := UpdateFinished;
-  FUpdateStatus := Text(Body, '', 16, 336, 9);
+  FUpdateStatus := TLabel.Create(Self);
+  FUpdateStatus.Parent := Sheet;
+  FUpdateStatus.AutoSize := False;
+  FUpdateStatus.Transparent := True;
+  FUpdateStatus.Layout := tlCenter;
+  FUpdateStatus.WordWrap := True;
+  FUpdateStatus.EllipsisPosition := epEndEllipsis;
+  FUpdateStatus.ShowAccelChar := False;
+  FUpdateStatus.Caption := Translate('Check GitHub for a newer VLC Modern release');
+  if PlayerIsArabic then
+  begin
+    FUpdateStatus.Alignment := taRightJustify;
+    FUpdateStatus.BiDiMode := bdRightToLeftReadingOnly;
+  end;
+  FUpdateStatus.BoundsRect := Sheet.Place(Edge + 50, UpdateTop + 8, 336, 40);
   FUpdateTrack := TShape.Create(Self);
-  FUpdateTrack.Parent := Body;
-  Place(FUpdateTrack, 16, 361, 410, 7);
+  FUpdateTrack.Parent := Sheet;
+  FUpdateTrack.BoundsRect := Sheet.Place(Edge + 50, UpdateTop + 46, 336, 4);
   FUpdateTrack.Shape := stRoundRect;
   FUpdateTrack.Pen.Style := psClear;
   FUpdateTrack.Brush.Color := DP_COLOR_BORDER;
   FUpdateTrack.Visible := False;
   FUpdateFill := TShape.Create(Self);
-  FUpdateFill.Parent := Body;
-  Place(FUpdateFill, 16, 361, 0, 7);
+  FUpdateFill.Parent := Sheet;
+  FUpdateFill.BoundsRect := FUpdateTrack.BoundsRect;
+  FUpdateFill.Width := 0;
   FUpdateFill.Shape := stRoundRect;
   FUpdateFill.Pen.Style := psClear;
   FUpdateFill.Brush.Color := DP_COLOR_ACCENT;
   FUpdateFill.Visible := False;
-  Button := Action('Close', 452, 331, 96);
-  Button.Hint := 'Close About';
-  Button.ShowHint := True;
-  Button.ModalResult := mrCancel;
-  Button.Cancel := True;
-  Button.Default := True;
+  KeyPreview := True;
+  OnKeyDown := CloseOnEscape;
 
-  ApplyPlayerAppearance(Self, True);
-  // The themed title bar takes part of ClientHeight, which clipped the Close button; grow the window by the shortfall.
-  Realign;
-  if Body.ClientHeight < Button.Top + Button.Height + Px(12) then
-    ClientHeight := ClientHeight + (Button.Top + Button.Height + Px(12) - Body.ClientHeight);
-  AccountText.BiDiMode := bdLeftToRight;
-  Body.Color := DP_COLOR_SURFACE;
+  Sheet.Prepare;
+  ApplyPlayerAppearance(Self);
+  FUpdateStatus.Font.Size := 10;
   FUpdateStatus.Font.Color := DP_COLOR_MUTED;
-  VersionText.Font.Color := DP_COLOR_ACCENT;
-  EngineText.Font.Color := DP_COLOR_MUTED;
-  CreditText.Font.Color := DP_COLOR_ACCENT;
-  AccountText.Font.Color := DP_COLOR_MUTED;
-  CodeWatermark.Font.Color := WatermarkColor;
 end;
 
 end.

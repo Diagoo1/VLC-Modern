@@ -114,6 +114,7 @@ begin
       begin
         if not EnforceIPTVPolicy then Exit(True);
         ShowOSD(Format('Reconnecting stream (%d/6)...',[Decision.Attempt]));
+        KeepNetworkPosition;
         if (Decision.Action=raRefreshLink) and
           (FCurrentPlaylistIndex>=0) and (FCurrentPlaylistIndex<FPlaylistPaths.Count) then
           PlayMediaAtIndex(FCurrentPlaylistIndex)

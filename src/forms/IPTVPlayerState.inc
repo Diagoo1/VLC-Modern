@@ -48,6 +48,34 @@ begin
   end;
 end;
 
+// The saved position, ready before the link is: the film then opens there
+// instead of starting at its beginning and jumping.
+procedure TFrmMain.ReadResumeAhead(const ItemKey: string);
+begin
+  FResumeAheadKey := ''; FResumeAheadMS := 0;
+  if (ItemKey = '') or not IPTVSubsystemReady or not FSettings.SaveHistory then Exit;
+  var Profile := IPTVActiveProfile;
+  var Request := FPlatformRequest;
+  ScheduleIPTVTask('playback-ahead:' + UIntToStr(Request), tpPlayback,
+    procedure(const Cancel: IIPTVCancelToken)
+    begin
+      var State := Default(TLibraryEntry);
+      try
+        var Store := TAppSettings.Create(ExtractFilePath(ParamStr(0)) + 'VLCModern_IPTV.ini');
+        try State := TLibraryIndex.GetState(Profile, ItemKey, Store);
+        finally Store.Free; end;
+      except Exit; end;
+      if Cancel.Cancelled then Exit;
+      TThread.ForceQueue(nil,
+        TThreadProcedure(procedure
+        begin
+          if GAppClosing or FClosing or (Request <> FPlatformRequest) then Exit;
+          FResumeAheadKey := ItemKey;
+          FResumeAheadMS := State.PositionMS;
+        end));
+    end);
+end;
+
 procedure TFrmMain.LoadIPTVPlaybackState;
 begin
   if FIPTVStateTask <> nil then FIPTVStateTask.Cancel;
@@ -96,7 +124,8 @@ begin
           FIPTVTrackAudio := Tracks.AudioTrack;
           FIPTVTrackSubtitle := Tracks.SubtitleTrack;
           FIPTVSubtitlesDisabled := Tracks.SubtitlesDisabled;
-          if RestorePosition and (SeekSerial = FSeekSerial) and (FMediaPlayer <> nil) and
+          // Opened at its place already (FMediaStartMS).
+          if RestorePosition and (FMediaStartMS = 0) and (SeekSerial = FSeekSerial) and (FMediaPlayer <> nil) and
             (libvlc_media_player_get_time(FMediaPlayer) < 5000) then
             FPendingResume := State.PositionMS;
         end));

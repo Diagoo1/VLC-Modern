@@ -202,6 +202,7 @@ begin
   begin
     FAudioStage := TAudioStage.Create(Self);
     FAudioStage.Parent := pnlVideoContainer;
+    FAudioStage.Rounded := FPictureSize.cx > 0;
     FAudioStage.Level := function: Single begin Result := FSignalLevel; end;
     FAudioStage.Lyric :=
       function: string
@@ -445,7 +446,9 @@ begin
     Values := Values + [LibVLCMetadataText(FCurrentMedia, TagMetaIds[I])];
   end;
   var Old := Copy(Values);
-  if not PlayerInputFields(Translate('Edit Track Info') + ' - ' + ExtractFileName(FCurrentFile), Labels, Values) then Exit;
+  var Picture := '';
+  if FIsAudioOnly then Picture := FCoverFile;
+  if not AskTags(Translate('Edit Track Info'), ExtractFileName(FCurrentFile), Picture, Labels, Values) then Exit;
   var Changed := False;
   for var I := 0 to High(Values) do
     if Trim(Values[I]) <> Old[I] then

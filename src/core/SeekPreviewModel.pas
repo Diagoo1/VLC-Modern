@@ -49,6 +49,10 @@ type
     SourceOrientation: Integer; // LibVLC 3 enum 0..7; -1 means unverified geometry
     AudioOnly, IsLive, CanSeek, LowResource, PlaybackBusy: Boolean;
     NetworkDecodeAllowed: Boolean;
+    // A film of a TV source: its own bridge, one decoder kept open while the
+    // pointer is about, pictures kept on disk.
+    Film: Boolean;
+    Drops: TFunc<Integer>; // how often the server cut the film being watched
     AcquireNetworkLease: TSeekPreviewLeaseProc;
     MaterializeInput: TSeekPreviewInputProc;
   end;

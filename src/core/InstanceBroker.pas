@@ -63,7 +63,7 @@ begin
   Arguments := TStringList.Create;
   try
     for var I := 1 to ParamCount do
-      if FileExists(ParamStr(I)) then Arguments.Add(ExpandFileName(ParamStr(I)))
+      if FileExists(ParamStr(I)) or DirectoryExists(ParamStr(I)) then Arguments.Add(ExpandFileName(ParamStr(I)))
       else if ParamStr(I).Contains('://') then Arguments.Add(ParamStr(I));
     Text := Arguments.Text;
     Data.dwData := PLAYER_OPEN_REQUEST;

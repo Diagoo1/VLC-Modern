@@ -428,7 +428,7 @@ end
           Top = 135
           Width = 30
           Height = 15
-          Caption = '0 deg'
+          Caption = '0'#176
         end
         object tbHue: TPlayerSlider
           Left = 120

@@ -2,35 +2,24 @@ unit BookmarksForm;
 
 interface
 
-uses PlayerChrome, CurvedControls, Winapi.Windows, Winapi.Messages, System.SysUtils, System.Classes,
-  Vcl.Graphics, Vcl.Controls, Vcl.Forms, Vcl.Dialogs, Vcl.StdCtrls, Vcl.ExtCtrls;
+uses System.SysUtils, System.Classes, Vcl.Controls, Vcl.Graphics, SheetWindow, PromptWindows, CurvedControls;
 
 type
-  TBookmarkItem = class
-    TimeMs: Int64;
-    Description: string;
-  end;
-
-  TFrmBookmarks = class(TPlayerWindow)
-    lstBookmarks: TListBox;
-    pnlButtons: TPanel;
-    btnAdd: TPlayerTextButton;
-    btnJump: TPlayerTextButton;
-    btnDelete: TPlayerTextButton;
-    btnClose: TPlayerTextButton;
-    procedure FormCreate(Sender: TObject);
-    procedure FormDestroy(Sender: TObject);
-    procedure btnAddClick(Sender: TObject);
-    procedure btnJumpClick(Sender: TObject);
-    procedure btnDeleteClick(Sender: TObject);
-    procedure btnCloseClick(Sender: TObject);
-    procedure lstBookmarksDblClick(Sender: TObject);
+  TFrmBookmarks = class(TSheetWindow)
   private
+    FList: TOptionList;
+    FNames: TArray<string>;
+    FTimes: TArray<Int64>;
+    FAdd: TPlayerTextButton;
     FCurrentTimeMs: Int64;
-    function FormatTime(AMs: Int64): string;
+    procedure AddClick(Sender: TObject);
+    procedure Refill;
+  protected
+    function Arrange: Integer; override;
+    procedure DrawSheet(Canvas: TCanvas); override;
   public
     OnJumpToTime: procedure(ATimeMs: Int64) of object;
-    procedure AfterConstruction; override;
+    constructor Create(AOwner: TComponent); override;
     property CurrentTimeMs: Int64 read FCurrentTimeMs write FCurrentTimeMs;
   end;
 
@@ -39,92 +28,78 @@ var
 
 implementation
 
-uses PlayerDialogs;
+uses Winapi.Windows, System.Math, IconSets, PlayerDialogs, PlayerLanguage;
 
-{$R *.dfm}
-
-procedure TFrmBookmarks.AfterConstruction;
+function TimeWords(Value: Int64): string;
 begin
-  inherited;
-  ApplyPlayerAppearance(Self, True);
-end;
-procedure TFrmBookmarks.FormCreate(Sender: TObject);
-begin
-  FCurrentTimeMs := 0;
+  Value := Max(Int64(0), Value) div 1000;
+  if Value >= 3600 then Result := Format('%d:%.2d:%.2d', [Value div 3600, Value mod 3600 div 60, Value mod 60])
+  else Result := Format('%d:%.2d', [Value div 60, Value mod 60]);
 end;
 
-procedure TFrmBookmarks.FormDestroy(Sender: TObject);
-var
-  I: Integer;
+constructor TFrmBookmarks.Create(AOwner: TComponent);
 begin
-  for I := 0 to lstBookmarks.Items.Count - 1 do
-    lstBookmarks.Items.Objects[I].Free;
+  CreateSheet(AOwner, 'Bookmarks', 540);
+  FAdd := NewButton('Add', AddClick);
+  FAdd.UseGlyph(ugAdd);
+  FAdd.IsAccent := True;
+  FList := TOptionList.Create(Self);
+  FList.Parent := FSheet;
+  FList.OnChoose := procedure(Index: Integer)
+    begin
+      if Assigned(OnJumpToTime) then OnJumpToTime(FTimes[Index]);
+    end;
+  FList.OnRemove := procedure(Index: Integer)
+    begin
+      Delete(FTimes, Index, 1);
+      Delete(FNames, Index, 1);
+      Refill;
+    end;
+  Dress([]);
+  Refill;
 end;
 
-function TFrmBookmarks.FormatTime(AMs: Int64): string;
-var
-  TotalSec, H, M, S: Int64;
+function TFrmBookmarks.Arrange: Integer;
 begin
-  if AMs < 0 then AMs := 0;
-  TotalSec := AMs div 1000;
-  H := TotalSec div 3600;
-  M := (TotalSec mod 3600) div 60;
-  S := TotalSec mod 60;
-  if H > 0 then
-    Result := Format('%.2d:%.2d:%.2d', [H, M, S])
+  Strip([FAdd]);
+  Place(FList, SheetEdge, StripHigh, FWide - 2 * SheetEdge, 5 * 54 - 6);
+  Result := StripHigh + 5 * 54 - 6 + SheetEdge;
+end;
+
+procedure TFrmBookmarks.DrawSheet(Canvas: TCanvas);
+begin
+  if FNames <> nil then DrawStrip(Canvas, Translate('Press a bookmark to go there.'))
   else
-    Result := Format('%.2d:%.2d', [M, S]);
-end;
-
-procedure TFrmBookmarks.btnAddClick(Sender: TObject);
-var
-  B: TBookmarkItem;
-  Desc, TimeStr: string;
-begin
-  TimeStr := FormatTime(FCurrentTimeMs);
-  Desc := 'Bookmark at ' + TimeStr;
-  if not PlayerInput('Add Bookmark', 'Bookmark description', Desc) then Exit;
-  if Desc <> '' then
   begin
-    B := TBookmarkItem.Create;
-    B.TimeMs := FCurrentTimeMs;
-    B.Description := Desc;
-    lstBookmarks.Items.AddObject(Format('[%s] %s', [TimeStr, Desc]), B);
+    DrawStrip(Canvas, Translate('Places in the film to come back to.'));
+    DrawNothing(Canvas, FList.BoundsRect, ugPin, Translate('No bookmarks yet. Add one where the film is now.'));
   end;
 end;
 
-procedure TFrmBookmarks.btnJumpClick(Sender: TObject);
-var
-  B: TBookmarkItem;
+procedure TFrmBookmarks.Refill;
 begin
-  if lstBookmarks.ItemIndex >= 0 then
+  var Rows: TArray<TOption> := nil;
+  for var I := 0 to High(FNames) do
   begin
-    B := TBookmarkItem(lstBookmarks.Items.Objects[lstBookmarks.ItemIndex]);
-    if (B <> nil) and Assigned(OnJumpToTime) then
-      OnJumpToTime(B.TimeMs);
+    var Row := OptionOf(FNames[I], ugPin, I, TimeWords(FTimes[I]));
+    Row.Removable := True;
+    Rows := Rows + [Row];
   end;
+  FList.Fill(Rows);
+  FList.Visible := Rows <> nil;
+  FSheet.Invalidate;
 end;
 
-procedure TFrmBookmarks.lstBookmarksDblClick(Sender: TObject);
+procedure TFrmBookmarks.AddClick(Sender: TObject);
 begin
-  btnJumpClick(Sender);
-end;
-
-procedure TFrmBookmarks.btnDeleteClick(Sender: TObject);
-var
-  Idx: Integer;
-begin
-  Idx := lstBookmarks.ItemIndex;
-  if Idx >= 0 then
-  begin
-    lstBookmarks.Items.Objects[Idx].Free;
-    lstBookmarks.Items.Delete(Idx);
-  end;
-end;
-
-procedure TFrmBookmarks.btnCloseClick(Sender: TObject);
-begin
-  Close;
+  var Words := Translate('Bookmark') + ' ' + IntToStr(Length(FNames) + 1);
+  if not PlayerInput('Add Bookmark', 'Bookmark description', Words) or (Trim(Words) = '') then Exit;
+  // In the order of the film.
+  var At := 0;
+  while (At < Length(FTimes)) and (FTimes[At] <= FCurrentTimeMs) do Inc(At);
+  Insert(FCurrentTimeMs, FTimes, At);
+  Insert(Trim(Words), FNames, At);
+  Refill;
 end;
 
 end.

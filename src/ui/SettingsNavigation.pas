@@ -3,7 +3,7 @@
 interface
 
 uses System.Classes, System.Types, Winapi.Windows, Winapi.Messages,
-  Vcl.Controls, Vcl.Graphics, Vcl.ExtCtrls;
+  Vcl.Controls, Vcl.Graphics, Vcl.ExtCtrls, CurvedControls;
 
 type
   // One buffered surface owns hover, selection and vector icons. No native
@@ -13,20 +13,27 @@ type
     FItems: TStringList;
     FCompact: Boolean;
     FItemIndex, FHot: Integer;
-    FHover: array of Single;
+    FNear, FGrown: Single; // the row under the pointer, the bar of the chosen row
     FLastTick: Int64;
+    FTitle: string; // beside the menu button while the rail is open
     FTimer: TTimer;
     FBackBuffer: TBitmap;
     procedure WMEraseBkgnd(var Msg: TWMEraseBkgnd); message WM_ERASEBKGND;
+    procedure WMPaint(var Msg: TWMPaint); message WM_PAINT;
     procedure SetCompact(Value: Boolean);
     procedure Tick(Sender: TObject);
     procedure SetItemIndex(Value: Integer);
     procedure ItemsChanged(Sender: TObject);
     procedure Animate;
+    procedure TouchRow(Index: Integer);
+    procedure SetHot(Value: Integer);
     procedure CMMouseLeave(var Msg: TMessage); message CM_MOUSELEAVE;
     procedure WMGetDlgCode(var Msg: TWMGetDlgCode); message WM_GETDLGCODE;
+    procedure CMDragSpot(var Msg: TMessage); message CM_DRAGSPOT;
     function RowHeight: Integer;
     function VerticalInset: Integer;
+    function RowTop(const Index: Single): Single;
+    function RowAt(Y: Integer): Integer;
   protected
     // A width change repaints everything; old pixels stayed on screen otherwise.
     procedure Resize; override;
@@ -37,9 +44,13 @@ type
   public
     constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
+    // Draws the whole rail for any width between folded and open.
+    procedure Render(AWidth, AHeight: Integer);
+    property Picture: TBitmap read FBackBuffer;
     property Items: TStringList read FItems;
     property Compact: Boolean read FCompact write SetCompact;
     property ItemIndex: Integer read FItemIndex write SetItemIndex;
+    property Title: string read FTitle write FTitle;
     property OnClick;
     property Font;
     property DoubleBuffered;
@@ -47,14 +58,15 @@ type
 
 implementation
 
-uses System.Math, System.Diagnostics, Vcl.Forms, Winapi.GDIPAPI, Winapi.GDIPOBJ, CurvedControls, PremiumIcons;
+uses System.Math, System.Diagnostics, Vcl.Forms, Winapi.GDIPAPI, Winapi.GDIPOBJ, IconSets, PlayerLanguage;
 
 const
-  RowInset = 9;
-  IndicatorLeft = RowInset + 3;
-  IndicatorWidth = 3;
-  IconCenter = RowInset + 23;
-  TextLeft = RowInset + 46;
+  RowInset = 7;
+  IconCenter = 27; // the middle of the folded rail: icons never move
+  TextLeft = 52;
+  GroupGap = 9;
+  // The first row of every further group.
+  GroupStarts: array[0..2] of Integer = (7, 10, 13);
 
 procedure Rounded(G: TGPGraphics; const R: TRect; Radius: Single; Color: TColor);
 var Path: TGPGraphicsPath; Brush: TGPSolidBrush; D: Single;
@@ -72,18 +84,9 @@ begin
   finally Brush.Free; Path.Free; end;
 end;
 
-// Same Lucide geometry used in IPTV. Hover changes ink, never the glyph's
-// position/angle (the old translation and gear rotation looked like jitter).
-procedure Icon(G: TGPGraphics; Index: Integer; X, Y, Scale, Motion: Single; Color: TColor);
 const
-  Icons: array[0..13] of TPremiumGlyph = (
-    pgSettings2, pgCirclePlay, pgMonitor, pgVolume2, pgCaptions,
-    pgNetwork, pgFolder, pgSlidersHorizontal, pgAudioLines, pgType,
-    pgAudioWaveform, pgImage, pgClock, pgDownload);
-begin
-  if (Index >= Low(Icons)) and (Index <= High(Icons)) then
-    DrawPremiumGlyph(G, Icons[Index], X, Y, 20 * Scale, MakeGDIColor(Color));
-end;
+  Icons: array[0..14] of TUiGlyph = (ugSettings, ugPlay, ugClip, ugAudio, ugCaptions, ugGlobe, ugFileLink,
+    ugWand, ugSpatial, ugTextFont, ugEqualizer, ugPicture, ugSync, ugOptions, ugUpdate);
 
 constructor TSettingsNavigation.Create(AOwner: TComponent);
 begin
@@ -120,17 +123,39 @@ end;
 
 function TSettingsNavigation.RowHeight: Integer;
 begin
-  Result := MulDiv(40,CurrentPPI,96);
-  if Items.Count > 0 then Result := Max(1,Min(Result,(ClientHeight - VerticalInset - MulDiv(9,CurrentPPI,96)) div Items.Count));
+  Result := MulDiv(42, CurrentPPI, 96);
+  if Items.Count > 0 then
+    Result := Max(1, Min(Result, (ClientHeight - VerticalInset - MulDiv(8 + GroupGap * Length(GroupStarts), CurrentPPI, 96)) div Items.Count));
+end;
+
+function TSettingsNavigation.RowTop(const Index: Single): Single;
+begin
+  Result := VerticalInset + Index * RowHeight;
+  for var First in GroupStarts do
+    Result := Result + MulDiv(GroupGap, CurrentPPI, 96) * EnsureRange(Index - First + 1, 0.0, 1.0);
+end;
+
+function TSettingsNavigation.RowAt(Y: Integer): Integer;
+begin
+  for Result := 0 to FItems.Count - 1 do
+    if (Y >= RowTop(Result)) and (Y < RowTop(Result) + RowHeight) then Exit;
+  Result := -1;
 end;
 
 procedure TSettingsNavigation.ItemsChanged(Sender: TObject);
-begin SetLength(FHover,FItems.Count); Invalidate; end;
+begin Invalidate; end;
 
 procedure TSettingsNavigation.Animate;
 begin
   if not FTimer.Enabled then FLastTick := TStopwatch.GetTimeStamp;
   FTimer.Enabled := True;
+end;
+
+procedure TSettingsNavigation.TouchRow(Index: Integer);
+begin
+  if (Index < 0) or not HandleAllocated then Exit;
+  var Dirty := Rect(0, Floor(RowTop(Index)), Width, Ceil(RowTop(Index)) + RowHeight);
+  InvalidateRect(Handle, @Dirty, False);
 end;
 
 procedure TSettingsNavigation.SetCompact(Value: Boolean);
@@ -140,54 +165,56 @@ begin
   Invalidate;
 end;
 
+// Nothing travels from row to row: the old row is left at once and the new one
+// is taken at once, so no hurry of the pointer can leave a frame behind.
 procedure TSettingsNavigation.SetItemIndex(Value: Integer);
 begin
   Value := EnsureRange(Value,-1,FItems.Count-1);
   if Value=FItemIndex then Exit;
+  TouchRow(FItemIndex);
   FItemIndex := Value;
-  Invalidate;
+  TouchRow(FItemIndex);
+  FGrown := Ord(not Showing);
+  Animate;
+  if Showing then Update; // seen before its page is built
 end;
 
 procedure TSettingsNavigation.Tick(Sender: TObject);
-var
-  Target, Factor: Single;
-  Moving: Boolean;
-  Now: Int64;
-  Dirty: TRect;
 begin
-  Now := TStopwatch.GetTimeStamp;
-  Factor := 1 - Exp(-((Now - FLastTick) / TStopwatch.Frequency) / 0.025);
+  var Now := TStopwatch.GetTimeStamp;
+  var Step: Single := (Now - FLastTick) / TStopwatch.Frequency;
   FLastTick := Now;
-  Moving := False;
-  for var I := 0 to High(FHover) do
-  begin
-    if I = FHot then Target := 1 else Target := 0;
-    if FHover[I] = Target then Continue;
-    FHover[I] := FHover[I] + (Target - FHover[I]) * Factor;
-    if Abs(FHover[I] - Target) < 0.01 then FHover[I] := Target else Moving := True;
-    Dirty := Rect(0, VerticalInset + I * RowHeight, Width, VerticalInset + (I + 1) * RowHeight);
-    InvalidateRect(Handle, @Dirty, False);
-  end;
-  FTimer.Enabled := Moving;
+  if (FHot >= 0) and (FNear < 1) then begin FNear := Min(1, FNear + Step / 0.09); TouchRow(FHot); end;
+  if (FItemIndex >= 0) and (FGrown < 1) then begin FGrown := Min(1, FGrown + Step / 0.14); TouchRow(FItemIndex); end;
+  FTimer.Enabled := ((FHot >= 0) and (FNear < 1)) or ((FItemIndex >= 0) and (FGrown < 1));
+end;
+
+procedure TSettingsNavigation.SetHot(Value: Integer);
+begin
+  if Value = FHot then Exit;
+  TouchRow(FHot);
+  FHot := Value;
+  FNear := 0;
+  if FHot >= 0 then Animate;
 end;
 
 procedure TSettingsNavigation.MouseMove(Shift: TShiftState; X,Y: Integer);
 var Hot: Integer;
 begin
   inherited;
-  Hot := (Y - VerticalInset) div RowHeight;
-  if (Hot>=FItems.Count) or (Y<VerticalInset) then Hot:=-1;
+  Hot := RowAt(Y);
   if Hot=FHot then Exit;
-  FHot:=Hot;
+  SetHot(Hot);
   Hint := '';
-  if Hot >= 0 then Hint := FItems[Hot];
-  ShowHint := Hot >= 0;
+  // The names are already there while the rail is open.
+  if (Hot >= 0) and FCompact then Hint := FItems[Hot];
+  ShowHint := Hint <> '';
+  if Hot >= 0 then Cursor := crHandPoint else Cursor := crDefault;
   Application.CancelHint;
-  Animate;
 end;
 
 procedure TSettingsNavigation.CMMouseLeave(var Msg: TMessage);
-begin inherited; FHot:=-1; ShowHint:=False; Animate; end;
+begin inherited; SetHot(-1); ShowHint:=False; end;
 
 procedure TSettingsNavigation.MouseDown(Button: TMouseButton; Shift: TShiftState; X,Y: Integer);
 var Index: Integer;
@@ -195,10 +222,14 @@ begin
   inherited;
   if Button<>mbLeft then Exit;
   SetFocus;
-  if Y < VerticalInset then Exit;
-  Index:=(Y - VerticalInset) div RowHeight;
+  Index:=RowAt(Y);
   if (Index<0) or (Index>=FItems.Count) then Exit;
   ItemIndex:=Index;
+end;
+
+procedure TSettingsNavigation.CMDragSpot(var Msg: TMessage);
+begin
+  Msg.Result := Ord(RowAt(SmallInt(HiWord(Msg.LParam))) < 0);
 end;
 
 procedure TSettingsNavigation.WMGetDlgCode(var Msg: TWMGetDlgCode);
@@ -228,120 +259,130 @@ begin
   Msg.Result := 1;
 end;
 
-function SettingsBlendColor(Foreground, Background: TColor; Opacity: Double): TColor;
-var
-  F, B: Cardinal;
+procedure TSettingsNavigation.Render(AWidth, AHeight: Integer);
+var G: TGPGraphics;
+
+  function S(const Value: Single): Single;
+  begin Result := Value * CurrentPPI / 96; end;
+
+  function Warm(Index: Integer): Single;
+  begin
+    Result := 0;
+    if Index = FHot then Result := MotionCurve(FNear);
+  end;
+
+  function Tile(const Index: Single): TRect;
+  begin
+    var Air := Round(S(2));
+    Result := Rect(Round(S(RowInset)), Round(RowTop(Index)) + Air, AWidth - Round(S(RowInset)),
+      Round(RowTop(Index)) + RowHeight - Air);
+  end;
+
 begin
-  Opacity := EnsureRange(Opacity, 0.0, 1.0);
-  F := ColorToRGB(Foreground);
-  B := ColorToRGB(Background);
-  Result := TColor(RGB(
-    Round(GetRValue(F) * Opacity + GetRValue(B) * (1.0 - Opacity)),
-    Round(GetGValue(F) * Opacity + GetGValue(B) * (1.0 - Opacity)),
-    Round(GetBValue(F) * Opacity + GetBValue(B) * (1.0 - Opacity))));
+  var FullWidth := Max(AWidth, MulDiv(262, CurrentPPI, 96));
+  if (FBackBuffer.Width < FullWidth) or (FBackBuffer.Height < AHeight) then
+    FBackBuffer.SetSize(Max(FullWidth, FBackBuffer.Width), Max(AHeight, FBackBuffer.Height));
+  var B := FBackBuffer.Canvas;
+  B.Brush.Color := DP_COLOR_SURFACE;
+  B.Brush.Style := bsSolid;
+  B.FillRect(Rect(0, 0, AWidth, AHeight));
+  B.Font.Assign(Font);
+  var RTL := BiDiMode <> bdLeftToRight;
+  // Names appear while the rail opens, by the room there is for them.
+  var Reveal := EnsureRange((AWidth - S(95)) / S(120), 0.0, 1.0);
+  var IconX := S(IconCenter);
+  if RTL then IconX := AWidth - IconX;
+  G := TGPGraphics.Create(B.Handle);
+  try
+    G.SetSmoothingMode(SmoothingModeAntiAlias); G.SetSmoothingMode(SmoothingModeAntiAlias8x8);
+    G.SetPixelOffsetMode(PixelOffsetModeHalf);
+    Rounded(G, Rect(0, 0, AWidth, AHeight), S(12), DP_COLOR_BG);
+    for var First in GroupStarts do
+    begin
+      var Y := RowTop(First) - S(GroupGap) / 2;
+      var Line := TGPPen.Create(MakeGDIColor(DP_COLOR_BORDER), 1);
+      try G.DrawLine(Line, S(RowInset + 10), Y, AWidth - S(RowInset + 10), Y); finally Line.Free; end;
+    end;
+    if (FHot >= 0) and (FHot <> FItemIndex) then
+      Rounded(G, Tile(FHot), S(9), MixColor(DP_COLOR_BG, DP_COLOR_HOVER, Warm(FHot)));
+    if FItemIndex >= 0 then
+    begin
+      Rounded(G, Tile(FItemIndex), S(9), SelectedFill);
+      // The small bar beside the chosen row grows from its middle.
+      var Bar := Tile(FItemIndex);
+      var Half := S(9) * (0.35 + 0.65 * MotionCurve(FGrown));
+      var Middle := (Bar.Top + Bar.Bottom) / 2;
+      var Left := Bar.Left;
+      if RTL then Left := Bar.Right - Round(S(3));
+      Rounded(G, Rect(Left, Round(Middle - Half), Left + Round(S(3)), Round(Middle + Half)), S(1.5), DP_COLOR_ACCENT);
+    end;
+    for var I := 0 to Min(FItems.Count - 1, High(Icons)) do
+    begin
+      var Ink := MixColor(DP_COLOR_MUTED, DP_COLOR_TEXT, Warm(I));
+      if I = FItemIndex then Ink := DP_COLOR_ACCENT;
+      DrawUiGlyph(G, Icons[I], IconX, RowTop(I) + RowHeight / 2, S(20), MakeGDIColor(Ink));
+    end;
+  finally G.Free; end;
+
+  if Reveal <= 0.02 then Exit;
+  B.Brush.Style := bsClear;
+  if FTitle <> '' then
+  begin
+    B.Font.Style := [fsBold];
+    B.Font.Color := MixColor(DP_COLOR_BG, DP_COLOR_TEXT, Reveal);
+    var Words := Rect(Round(S(TextLeft)), 0, Round(S(230)), VerticalInset - Round(S(3)));
+    if RTL then Words := Rect(AWidth - Words.Right, Words.Top, AWidth - Words.Left, Words.Bottom);
+    var Flags: Cardinal := DT_SINGLELINE or DT_VCENTER or DT_NOPREFIX;
+    if RTL then Flags := Flags or DT_RIGHT or DT_RTLREADING;
+    var Saved := SaveDC(B.Handle);
+    IntersectClipRect(B.Handle, Round(S(RowInset + 4)), 0, AWidth - Round(S(RowInset + 4)), AHeight);
+    DrawText(B.Handle, PChar(FTitle), -1, Words, Flags);
+    RestoreDC(B.Handle, Saved);
+    B.Font.Style := [];
+  end;
+  for var I := 0 to FItems.Count - 1 do
+  begin
+    var Back: TColor := MixColor(DP_COLOR_BG, DP_COLOR_HOVER, Warm(I));
+    var Ink := MixColor(DP_COLOR_MUTED, DP_COLOR_TEXT, Warm(I));
+    if I = FItemIndex then begin Ink := DP_COLOR_TEXT; Back := SelectedFill; end;
+    B.Font.Color := MixColor(Back, Ink, Reveal);
+    // Laid out for the open rail and cut by its edge: words never re-flow.
+    var Words := Rect(Round(S(TextLeft)), Round(RowTop(I)), Round(S(250 - RowInset - 6)), Round(RowTop(I)) + RowHeight);
+    if RTL then Words := Rect(AWidth - Words.Right, Words.Top, AWidth - Words.Left, Words.Bottom);
+    var Flags: Cardinal := DT_SINGLELINE or DT_VCENTER or DT_END_ELLIPSIS or DT_NOPREFIX;
+    if RTL then Flags := Flags or DT_RIGHT or DT_RTLREADING;
+    var Saved := SaveDC(B.Handle);
+    IntersectClipRect(B.Handle, Round(S(RowInset + 4)), 0, AWidth - Round(S(RowInset + 4)), AHeight);
+    DrawText(B.Handle, PChar(FItems[I]), -1, Words, Flags);
+    RestoreDC(B.Handle, Saved);
+  end;
+  B.Brush.Style := bsSolid;
+end;
+
+// The button on the rail belongs to the same picture, so the rail is never
+// seen without it, not even for one frame.
+procedure TSettingsNavigation.WMPaint(var Msg: TWMPaint);
+var PS: TPaintStruct;
+begin
+  var DC := Msg.DC;
+  if DC = 0 then DC := BeginPaint(Handle, PS);
+  try
+    if (Width > 0) and (Height > 0) then
+    begin
+      Render(Width, Height);
+      PaintControls(FBackBuffer.Canvas.Handle, nil);
+      BitBlt(DC, 0, 0, Width, Height, FBackBuffer.Canvas.Handle, 0, 0, SRCCOPY);
+    end;
+  finally
+    if Msg.DC = 0 then EndPaint(Handle, PS);
+  end;
 end;
 
 procedure TSettingsNavigation.Paint;
-var
-  G: TGPGraphics;
-  B: TCanvas;
-  R, TextRect, Clip: TRect;
-  S, ExpandedIcon, CollapsedIcon, IconX, Travel: Single;
-  Reveal: Double;
-  C: TColor;
-  Flags: Cardinal;
 begin
   if (Width < 1) or (Height < 1) then Exit;
-  // Grow only when necessary: the whole 66..262 DPI-scaled rail shares one
-  // allocation, rather than allocating a bitmap at every intermediate width.
-  var FullRailWidth := Max(Width, MulDiv(262, CurrentPPI, 96));
-  if (FBackBuffer.Width < FullRailWidth) or (FBackBuffer.Height < Height) then
-    FBackBuffer.SetSize(Max(FullRailWidth, FBackBuffer.Width),
-      Max(Height, FBackBuffer.Height));
-  B := FBackBuffer.Canvas;
-  Clip := Canvas.ClipRect;
-  var RowTop := VerticalInset;
-  var RowSize := RowHeight;
-  B.Brush.Color := DP_COLOR_SURFACE;
-  B.Brush.Style := bsSolid;
-  B.FillRect(Clip);
-  B.Font.Assign(Font);
-  S := CurrentPPI / 96;
-
-  // Sidebar labels do not suddenly disappear at the old 125-pixel threshold.
-  // Reveal is driven by the *visible* width, including during tween reversal.
-  Reveal := EnsureRange((Width - 105 * S) / Max(1.0, 84 * S), 0.0, 1.0);
-  Travel := EnsureRange((Width - 54 * S) / Max(1.0, 196 * S), 0.0, 1.0);
-  // Endpoint-to-endpoint positioning keeps every glyph monotonic. The A11
-  // formula used Width/2 on every frame: in LTR it moved icons outward and
-  // then backward during one single open/close gesture (visible wobble).
-  CollapsedIcon := 27 * S;
-  ExpandedIcon := IconCenter * S;
-  if BiDiMode <> bdLeftToRight then ExpandedIcon := (250 - IconCenter) * S;
-  IconX := CollapsedIcon + (ExpandedIcon - CollapsedIcon) * Travel;
-
-  G := TGPGraphics.Create(B.Handle);
-  try
-    G.SetSmoothingMode(SmoothingModeAntiAlias);
-    G.SetPixelOffsetMode(PixelOffsetModeHighQuality);
-    Rounded(G, Rect(0,0,Width,Height), 10*S, DP_COLOR_BG);
-    for var I := 0 to FItems.Count - 1 do
-    begin
-      R := Rect(0, RowTop + I * RowSize, Width,
-        RowTop + (I+1) * RowSize);
-      if (R.Bottom <= Clip.Top) or (R.Top >= Clip.Bottom) then Continue;
-      InflateRect(R, -Round((RowInset+1*(1-Travel))*S), -4);
-      if I = FItemIndex then Rounded(G, R, 8*S, DP_COLOR_ELEVATED)
-      else if FHover[I] > 0 then Rounded(G, R, 8*S,
-        SettingsBlendColor(DP_COLOR_HOVER, DP_COLOR_BG, FHover[I]));
-      if (I = FItemIndex) or (FHover[I] > 0.1) then C := DP_COLOR_ACCENT
-      else C := DP_COLOR_MUTED;
-      Icon(G, I, IconX, RowTop + (I+0.5)*RowSize,
-        S, FHover[I], C);
-    end;
-    if FItemIndex >= 0 then
-    begin
-      R := Rect(Round((IndicatorLeft-7*(1-Travel))*S),
-        Round(RowTop + (FItemIndex+0.5)*RowSize - 9*S),
-        Round((IndicatorLeft+IndicatorWidth-7*(1-Travel))*S),
-        Round(RowTop + (FItemIndex+0.5)*RowSize + 9*S));
-      if BiDiMode <> bdLeftToRight then
-        R := Rect(Width-R.Right, R.Top, Width-R.Left, R.Bottom);
-      Rounded(G, R, 1.5*S, DP_COLOR_ACCENT);
-    end;
-  finally
-    G.Free;
-  end;
-
-  // Free GDI+ before Cairo/other VCL GDI text touches this same bitmap DC.
-  // Font remains the actual VCL Cairo font, not an approximate GDI+ fallback.
-  if Reveal > 0.02 then
-  begin
-    B.Brush.Style := bsClear;
-    for var I := 0 to FItems.Count - 1 do
-    begin
-      TextRect := Rect(Round(TextLeft*S), RowTop + I*RowSize,
-        Width-Round((RowInset+4)*S), RowTop+(I+1)*RowSize);
-      if (TextRect.Bottom <= Clip.Top) or (TextRect.Top >= Clip.Bottom) then Continue;
-      if BiDiMode <> bdLeftToRight then
-        TextRect := Rect(Width-TextRect.Right, TextRect.Top,
-          Width-TextRect.Left, TextRect.Bottom);
-      if (TextRect.Right-TextRect.Left < Round(12*S)) then Continue;
-      if (I=FItemIndex) or (I=FHot) then C := DP_COLOR_TEXT
-      else C := DP_COLOR_MUTED;
-      B.Font.Color := SettingsBlendColor(C, DP_COLOR_BG, Reveal);
-      Flags := DT_SINGLELINE or DT_VCENTER or DT_END_ELLIPSIS or DT_NOPREFIX;
-      if BiDiMode <> bdLeftToRight then
-        Flags := Flags or DT_RIGHT or DT_RTLREADING;
-      DrawText(B.Handle, PChar(FItems[I]), -1, TextRect, Flags);
-    end;
-    B.Brush.Style := bsSolid;
-  end;
-
-  // Exactly one screen blit per frame: no native label HWNDs, ghost overlays,
-  // screenshot transitions or per-frame bitmap allocations.
-  BitBlt(Canvas.Handle, Clip.Left, Clip.Top, Clip.Right-Clip.Left,
-    Clip.Bottom-Clip.Top, B.Handle, Clip.Left, Clip.Top, SRCCOPY);
+  Render(Width, Height);
+  BitBlt(Canvas.Handle, 0, 0, Width, Height, FBackBuffer.Canvas.Handle, 0, 0, SRCCOPY);
 end;
 
 procedure TSettingsNavigation.Resize;

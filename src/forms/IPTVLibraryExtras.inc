@@ -1,4 +1,4 @@
-﻿procedure TFrmIPTV.IndexSeriesEpisodes(const Content,Title,TitleKey,Category,Scope,Portal,MAC,Stamp,ProviderSeriesKey:string;IsXtream:Boolean);
+﻿procedure TFrmIPTV.IndexSeriesEpisodes(const Content,Title,TitleKey,Category,Scope,Portal,MAC,Stamp,ProviderSeriesKey:string;IsXtream:Boolean;const Poster:string);
 begin
   var Work:=ScheduleIPTVTask('series-index:'+Scope+':'+THashSHA2.GetHashString(TitleKey),tpForeground,
     procedure(const Cancel:IIPTVCancelToken)
@@ -28,7 +28,7 @@ begin
           var Season:=Seasons.Items[S]; var Numbers:=Season.FindValue('series');
           if not (Numbers is TJSONArray) then Continue;
           var Streams:=Season.FindValue('stream_urls'); var IDs:=Season.FindValue('episode_ids');
-          var SeasonID:=Season.GetValue<string>('id',IntToStr(S));
+          var SeasonID:=ProviderJSONText(Season,'id',IntToStr(S));
           var SeasonNumber:=StrToIntDef(SeasonID,S+1);
           for var E:=0 to TJSONArray(Numbers).Count-1 do
           begin
@@ -37,6 +37,9 @@ begin
             var Row:=Default(TLibraryEntry); var Item:=Default(TIPTVCatalogItem);
             Row.SourceKey:=Scope; Row.Kind:='Episode'; Row.CategoryKey:=Category;
             Row.TMDBID:=Parent.TMDBID; Row.Year:=Parent.Year;
+            // An episode wears the poster of its series.
+            Row.Artwork:=Poster; if Row.Artwork='' then Row.Artwork:=Parent.Artwork;
+            if Row.Artwork<>'' then Row.ArtworkCandidates:=[Row.Artwork];
             Row.SeriesKey:=SeriesKey; Row.SeasonNumber:=SeasonNumber; Row.EpisodeNumber:=StrToIntDef(Number,E+1);
             Row.Title:=Copy(Title+' — S'+IntToStr(SeasonNumber)+' E'+Number,1,1024); Row.Group:=Copy(Title,1,512);
             if IsXtream then
@@ -54,7 +57,7 @@ begin
               var SeasonKey:=Stamp+'/'+TitleKey+'/'+SeasonID;
               Row.ItemKey:=THashSHA2.GetHashString(SeasonKey+'/'+Number);
               Row.ProviderID:='stalker/episode/'+THashSHA2.GetHashString(TitleKey+#0+SeasonID+#0+Number);
-              var Command:=Season.GetValue<string>('cmd',''); if Command='' then Continue;
+              var Command:=ProviderJSONText(Season,'cmd'); if Command='' then Continue;
               Item.StreamURL:='stalker-cmd://'+TNetEncoding.URL.Encode('episode:'+Number+':'+Command);
             end;
             Rows.Add(Row); Items.Add(Item);

@@ -194,10 +194,10 @@ begin
     // this file finishes and is shown while the pointer keeps moving, and the
     // newest target follows it at once. Debouncing (and cancelling) on every
     // pointer move showed no picture until the pointer stopped.
-    var LocalFollow:=(Normalized.Kind=pskLocal) and
+    var LocalFollow:=((Normalized.Kind=pskLocal) or Normalized.Film) and
       ((FActive and (Normalized.SourceID=FActiveSource)) or
-       (FHasPending and (FPending.Kind=pskLocal) and (FPending.SourceID=Normalized.SourceID)));
-    var KeepActive:=(Normalized.Kind=pskLocal) and FActive and (Normalized.SourceID=FActiveSource);
+       (FHasPending and ((FPending.Kind=pskLocal) or FPending.Film) and (FPending.SourceID=Normalized.SourceID)));
+    var KeepActive:=((Normalized.Kind=pskLocal) or Normalized.Film) and FActive and (Normalized.SourceID=FActiveSource);
     var KeepDue:=LocalFollow and FHasPending;
     FLastKey:=Key;if not KeepActive then Inc(FGeneration);Inc(FRequests);FPending:=Normalized;
     // A warm local decoder answers in one seek, so local files need only a
@@ -210,7 +210,7 @@ begin
         // target while it runs is followed, not cancelled).
         FNotBefore:=GetTickCount64;
     end
-    else FNotBefore:=GetTickCount64+DebounceMS;
+    else if not KeepDue then FNotBefore:=GetTickCount64+DebounceMS;
     if not KeepActive then begin FHasResult:=False;FResult:=Default(TSeekPreviewFrame);end;
     FStatus:='pending';
     if not FStarted then begin FStarted:=True;FExited:=False;Start:=True;end;
@@ -500,6 +500,22 @@ begin
   Frame.SourceID:=Value.SourceID;Frame.PositionMS:=Value.TargetMS;Frame.Status:='time-only';
   Request:=Value;
   if Request.Kind<>pskTimeShift then Request.TargetMS:=(Request.TargetMS div 500)*500;
+  // One picture for every few seconds of a film: a place seen once is there at once.
+  if Request.Film then
+  begin
+    var Every:=EnsureRange(Request.DurationMS div 400000*1000,Int64(4000),Int64(20000));
+    Request.TargetMS:=Request.TargetMS div Every*Every;
+    var FilmKey:=THashSHA2.GetHashString('film-frame-v1'+#0+Request.SourceID+#0+IntToStr(Request.DurationMS div 1000)+#0+IntToStr(Request.TargetMS));
+    Result:=MemoryGet(FFrameCache,FilmKey,Pixels) or ((FDisk<>nil) and FDisk.Read(pckFrame,FilmKey,Pixels));
+    if Result then begin Frame.Pixels:=Pixels;Frame.Status:='ready-frame-cache';end
+    else if not Cancel() and ExtractSeekPreviewFrame(Request,Cancel,Frame) then
+    begin
+      Result:=Length(Frame.Pixels)=SeekPreviewWidth*SeekPreviewHeight*4;
+      if Result and (FDisk<>nil) then FDisk.Write(pckFrame,FilmKey,Frame.Pixels,7*24*3600);
+    end;
+    if Result then MemoryPut(FFrameCache,FilmKey,Frame.Pixels,FrameLifetimeMS);
+    Frame.SourceID:=Value.SourceID;Frame.PositionMS:=Value.TargetMS;Exit;
+  end;
   LocalCache:=(Request.Kind=pskLocal) and SeekPreviewLocalIdentity(Request.MediaPath,Identity);
   CacheKey:='';
   if LocalCache then

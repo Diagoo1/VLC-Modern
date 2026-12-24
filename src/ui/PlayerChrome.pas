@@ -9,14 +9,26 @@ type
     procedure CreateParams(var Params: TCreateParams); override;
     procedure CreateWnd; override;
     procedure WndProc(var Message: TMessage); override;
+  public
+    // Windows animates maximise, restore and minimise only for a window that owns
+    // a caption style. The style is all there is of it: no frame is ever drawn.
+    NativeMotion: Boolean;
+    Bare: Boolean; // no title bar: the window names itself
+    procedure UseNativeMotion;
   end;
 
-procedure ApplyPlayerChrome(Form: TForm; TitleOnlyDrag: Boolean = False);
+// Off while a window is shown, hidden or taken to full screen by the program.
+procedure SetWindowsAnimation(Wnd: THandle; Value: Boolean);
+procedure ApplyPlayerChrome(Form: TForm);
+// A window without the title bar that can still be moved by any free spot.
+procedure ApplyWindowDrag(Form: TForm);
+// A page of a known size: the window keeps it until it is let go again.
+procedure HoldWindowSize(Form: TForm; Hold: Boolean);
 
 implementation
 uses PlayerLanguage, System.Classes, System.Types, System.Math, System.Generics.Collections,
   System.SysUtils, System.IOUtils, Winapi.Windows, Winapi.CommCtrl, Winapi.Dwmapi, Vcl.ExtCtrls,
-  Vcl.ComCtrls, Vcl.StdCtrls, CurvedControls;
+  Vcl.ComCtrls, Vcl.StdCtrls, Vcl.AppEvnts, CurvedControls, ScreenMotion;
 
 type
   TPlayerChrome = class(TComponent)
@@ -25,49 +37,109 @@ type
     Title: TModernTitleBar;
     CloseButton, MaxButton: TModernVectorButton;
     FUpdating: Boolean;
-    Surfaces: TList<HWND>;
     PreviousProc: TWndMethod;
     FixedDialog: Boolean;
-    FTitleOnlyDrag: Boolean;
     procedure WindowProc(var Msg: TMessage);
-    procedure BindSurfaces(Parent: TWinControl);
+    procedure BufferSurfaces(Parent: TWinControl);
     procedure CloseClick(Sender: TObject);
     procedure MaxClick(Sender: TObject);
     procedure Layout;
   public
-    constructor Create(AOwner: TComponent; TitleOnlyDrag: Boolean); reintroduce;
+    constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
     procedure Bind;
   end;
 
-function SurfaceProc(Wnd: HWND; Msg: UINT; W: WPARAM; L: LPARAM;
-  ID: UINT_PTR; Data: DWORD_PTR): LRESULT; stdcall;
-var Chrome: TPlayerChrome;
-begin
-  if Msg=WM_NCDESTROY then
-  begin RemoveWindowSubclass(Wnd,@SurfaceProc,ID); Exit(DefSubclassProc(Wnd,Msg,W,L)); end;
-  Chrome:=TPlayerChrome(Data);
-  if csDestroying in Chrome.Form.ComponentState then Exit(DefSubclassProc(Wnd,Msg,W,L));
-  // Settings uses real TGraphicControl buttons on TPanel. A TGraphicControl
-  // receives mouse input through its parent HWND. Redirecting the parent's
-  // WM_LBUTTONDOWN to HTCAPTION swallows the button's first click.
-  // Title-only drag keeps all Settings controls interactive.
-  if (Msg=WM_LBUTTONDOWN) and (Chrome.Form.Parent=nil) and
-    not Chrome.FTitleOnlyDrag and IsWindowEnabled(Chrome.Form.Handle) then
-  begin
-    ReleaseCapture;
-    var Cursor := Mouse.CursorPos;
-    SendMessage(Chrome.Form.Handle, WM_NCLBUTTONDOWN, HTCAPTION, MakeLParam(Cursor.X, Cursor.Y));
-    Exit(0);
+type
+  TPlainControl = class(TControl);
+
+  // One place decides for every window of the program: a press on a free spot
+  // moves the window, a press on anything that answers the mouse stays its own.
+  TWindowDrag = class(TComponent)
+  private
+    procedure Look(var Msg: TMsg; var Handled: Boolean);
+  public
+    constructor Create(AOwner: TComponent); override;
   end;
-  Result:=DefSubclassProc(Wnd,Msg,W,L);
+
+var
+  WindowDrag: TWindowDrag = nil;
+
+function AnswersMouse(Control: TControl): Boolean;
+begin
+  var Plain := TPlainControl(Control);
+  Result := Assigned(Plain.OnClick) or Assigned(Plain.OnMouseDown) or Assigned(Plain.OnDblClick);
+  if Result or not (Control is TGraphicControl) then Exit;
+  if Control.Perform(CM_DRAGSPOT, 0, 0) = 1 then Exit; // only a picture
+  Result := not ((Control is TCustomLabel) or (Control is TBevel) or (Control is TShape) or
+    (Control is TImage) or (Control is TPaintBox));
 end;
 
-procedure StripNativeFrameStyles(StyleIndex: WPARAM; Styles: PStyleStruct);
+function FreeSpot(Target: TWinControl; Where: TPoint): Boolean;
+begin
+  var Child := Target.ControlAtPos(Where, False, False);
+  if (Child <> nil) and AnswersMouse(Child) then Exit(False);
+  Result := Target.Perform(CM_DRAGSPOT, 0, MakeLParam(Word(Where.X), Word(Where.Y))) = 1;
+  if Result then Exit;
+  if not ((Target is TCustomForm) or (Target is TPanel) or (Target is TCustomGroupBox) or (Target is TTabSheet) or
+    (Target is TPageControl) or (Target is TScrollBox) or (Target is TModernCardPanel)) then Exit;
+  Result := not AnswersMouse(Target);
+end;
+
+constructor TWindowDrag.Create(AOwner: TComponent);
+begin
+  inherited;
+  TApplicationEvents.Create(Self).OnMessage := Look;
+end;
+
+procedure TWindowDrag.Look(var Msg: TMsg; var Handled: Boolean);
+begin
+  case Msg.message of
+    WM_KEYDOWN: if Msg.wParam in [VK_TAB, VK_LEFT..VK_DOWN, VK_SPACE] then KeyboardInUse := True;
+    WM_RBUTTONDOWN, WM_NCLBUTTONDOWN: KeyboardInUse := False;
+    WM_LBUTTONDOWN:
+      begin
+        KeyboardInUse := False;
+        var Target := FindControl(Msg.hwnd);
+        if (Target = nil) or not (Target is TWinControl) then Exit;
+        var Top := FindControl(GetAncestor(Msg.hwnd, GA_ROOT));
+        if not (Top is TForm) or ((Top.FindComponent('PlayerWindowChrome') = nil) and (Top.FindComponent('PlayerWindowDrag') = nil)) or
+           not IsWindowEnabled(Top.Handle) or IsZoomed(Top.Handle) then Exit;
+        var Where := Point(SmallInt(LoWord(Msg.lParam)), SmallInt(HiWord(Msg.lParam)));
+        if not FreeSpot(Target, Where) then Exit;
+        Handled := True;
+        ReleaseCapture;
+        SendMessage(Top.Handle, WM_NCLBUTTONDOWN, HTCAPTION, MakeLParam(Word(Msg.pt.X), Word(Msg.pt.Y)));
+      end;
+  end;
+end;
+
+procedure SetWindowsAnimation(Wnd: THandle; Value: Boolean);
+begin
+  var Off: BOOL := not Value;
+  DwmSetWindowAttribute(Wnd, DWMWA_TRANSITIONS_FORCEDISABLED, @Off, SizeOf(Off));
+end;
+
+function Composed: Boolean;
+begin
+  var On: BOOL := False;
+  Result := Succeeded(DwmIsCompositionEnabled(On)) and On;
+end;
+
+function MovesNatively(Form: TCustomForm): Boolean;
+begin
+  Result := (Form is TPlayerWindow) and TPlayerWindow(Form).NativeMotion and (Form.Parent = nil);
+end;
+
+procedure StripNativeFrameStyles(StyleIndex: WPARAM; Styles: PStyleStruct; Caption: Boolean);
 begin
   if Styles = nil then Exit;
   case Integer(StyleIndex) of
-    GWL_STYLE: Styles^.styleNew := Styles^.styleNew and not (WS_CAPTION or WS_THICKFRAME or WS_SYSMENU);
+    GWL_STYLE:
+      begin
+        Styles^.styleNew := Styles^.styleNew and not (WS_CAPTION or WS_THICKFRAME or WS_SYSMENU);
+        if Caption then Styles^.styleNew := Styles^.styleNew or WS_CAPTION;
+      end;
     GWL_EXSTYLE: Styles^.styleNew := Styles^.styleNew and
       not (WS_EX_DLGMODALFRAME or WS_EX_WINDOWEDGE or WS_EX_CLIENTEDGE);
   end;
@@ -78,7 +150,16 @@ begin
   inherited;
   Params.Style := Params.Style and not (WS_CAPTION or WS_THICKFRAME or WS_SYSMENU);
   if Parent = nil then Params.Style := Params.Style or WS_POPUP;
+  if MovesNatively(Self) then Params.Style := Params.Style or WS_CAPTION;
   Params.ExStyle := Params.ExStyle and not (WS_EX_DLGMODALFRAME or WS_EX_WINDOWEDGE or WS_EX_CLIENTEDGE);
+end;
+
+procedure TPlayerWindow.UseNativeMotion;
+begin
+  // Without the compositor there is nothing to animate and Windows would draw the caption.
+  if NativeMotion or (Parent <> nil) or not Composed then Exit;
+  NativeMotion := True;
+  if HandleAllocated then SetWindowLong(Handle, GWL_STYLE, GetWindowLong(Handle, GWL_STYLE) or WS_CAPTION);
 end;
 
 procedure TPlayerWindow.CreateWnd;
@@ -86,8 +167,13 @@ begin
   inherited;
   if Parent = nil then
   begin
-    var NoBorder: DWORD := $FFFFFFFE;
-    DwmSetWindowAttribute(Handle, DWMWA_BORDER_COLOR, @NoBorder, SizeOf(NoBorder));
+    // One corner and one edge for every window; what floats without a frame draws its own.
+    if BorderStyle <> bsNone then EnableDwmRoundedCorners(Handle)
+    else
+    begin
+      var NoBorder: DWORD := $FFFFFFFE;
+      DwmSetWindowAttribute(Handle, DWMWA_BORDER_COLOR, @NoBorder, SizeOf(NoBorder));
+    end;
   end;
 end;
 
@@ -96,21 +182,22 @@ begin
   case Message.Msg of
     WM_NCPAINT: begin Message.Result := 0; Exit; end;
     WM_NCACTIVATE: begin Message.Result := 1; Exit; end;
+    $00AE, $00AF: // WM_NCUAHDRAWCAPTION, WM_NCUAHDRAWFRAME
+      if NativeMotion then begin Message.Result := 0; Exit; end;
   end;
   inherited;
   if Message.Msg = WM_STYLECHANGING then
-    StripNativeFrameStyles(Message.WParam, PStyleStruct(Message.LParam));
+    StripNativeFrameStyles(Message.WParam, PStyleStruct(Message.LParam), MovesNatively(Self));
 end;
 
-// A designed popup's bottom action bar is aligned inside the window's 6 px
-// resize edge; paint that edge in the bar colour (with its divider) so the
-// band reaches the window edges instead of floating on dark strips.
+// The buttons at the end of a designed window reach its edges; they stand on
+// its own surface, without a band or a line.
 function ActionBarOf(Form: TForm): TPanel;
 begin
   Result := nil;
   for var I := 0 to Form.ControlCount - 1 do
     if (Form.Controls[I] is TPanel) and Form.Controls[I].Visible and
-       (TPanel(Form.Controls[I]).Color = DP_COLOR_ELEVATED) and
+       (Form.Controls[I].HelpContext = $AB) and
        ((Form.Controls[I].Align = alBottom) or
         ((Form.Controls[I].Align = alNone) and (Form.Controls[I].Tag = $AB))) then
     begin
@@ -120,54 +207,24 @@ begin
     end;
 end;
 
-procedure PaintActionBarEdge(Form: TForm; Wnd: HWND);
-begin
-  for var I := 0 to Form.ControlCount - 1 do
-    if (Form.Controls[I] is TPanel) and (Form.Controls[I].Align = alBottom) and
-       Form.Controls[I].Visible and (TPanel(Form.Controls[I]).Color = DP_COLOR_ELEVATED) then
-    begin
-      var Bar := Form.Controls[I];
-      var DC := GetDC(Wnd);
-      if DC = 0 then Exit;
-      var Fill := CreateSolidBrush(DP_COLOR_ELEVATED);
-      var Line := CreateSolidBrush(DP_COLOR_BORDER);
-      try
-        var R := Rect(0, Bar.Top, Form.ClientWidth, Form.ClientHeight);
-        FillRect(DC, R, Fill);
-        R.Bottom := R.Top + 1;
-        FillRect(DC, R, Line);
-      finally
-        DeleteObject(Fill); DeleteObject(Line);
-        ReleaseDC(Wnd, DC);
-      end;
-      Exit;
-    end;
-end;
-
 function ChromeProc(Wnd: HWND; Msg: UINT; W: WPARAM; L: LPARAM;
   ID: UINT_PTR; Data: DWORD_PTR): LRESULT; stdcall;
 var Chrome: TPlayerChrome; R: TRect; Current: DWORD_PTR;
-    ComposeShow, ComposeResize: Boolean; Cloaked: BOOL;
+    ComposeShow, Resized: Boolean; Cloaked: BOOL;
 begin
   Chrome := TPlayerChrome(Data);
   if csDestroying in Chrome.Form.ComponentState then Exit(DefSubclassProc(Wnd,Msg,W,L));
   if (Msg = WM_SYSCOMMAND) and ((W and $FFF0) = SC_SIZE) then Exit(0);
   ComposeShow := (Msg = WM_WINDOWPOSCHANGED) and (L <> 0) and
     ((PWindowPos(L)^.flags and SWP_SHOWWINDOW) <> 0);
-  ComposeResize := (Msg = WM_SYSCOMMAND) and
-    ((W and $FFF0 = SC_MAXIMIZE) or (W and $FFF0 = SC_RESTORE)) and
-    IsWindowVisible(Wnd);
-  if ComposeResize then
-  begin
-    Cloaked := True;
-    ComposeResize := Succeeded(DwmSetWindowAttribute(Wnd, DWMWA_CLOAK, @Cloaked, SizeOf(Cloaked)));
-  end;
+  Resized := (Msg = WM_SYSCOMMAND) and
+    ((W and $FFF0 = SC_MAXIMIZE) or (W and $FFF0 = SC_RESTORE)) and IsWindowVisible(Wnd);
+  if (Msg = WM_WINDOWPOSCHANGING) and (L <> 0) and
+     ((PWindowPos(L)^.flags and SWP_HIDEWINDOW) <> 0) then SetWindowsAnimation(Wnd, False);
   if (Msg = WM_WINDOWPOSCHANGING) and (L <> 0) and
      ((PWindowPos(L)^.flags and SWP_SHOWWINDOW) <> 0) then
   begin
-    var DisableTransitions: BOOL := True;
-    DwmSetWindowAttribute(Wnd, DWMWA_TRANSITIONS_FORCEDISABLED,
-      @DisableTransitions, SizeOf(DisableTransitions));
+    SetWindowsAnimation(Wnd, False);
     Cloaked := True;
     DwmSetWindowAttribute(Wnd, DWMWA_CLOAK, @Cloaked, SizeOf(Cloaked));
     if (Chrome.Form.Parent = nil) and not IsZoomed(Wnd) and not IsIconic(Wnd) and
@@ -225,24 +282,20 @@ begin
       PNCCalcSizeParams(L)^.rgrc[0] := Screen.MonitorFromWindow(Wnd).WorkareaRect;
     Exit(0);
   end;
-  if (Msg=WM_LBUTTONDOWN) and (Chrome.Form.Parent=nil) and not Chrome.FTitleOnlyDrag then
-  begin
-    ReleaseCapture;
-    var Cursor := Mouse.CursorPos;
-    SendMessage(Wnd, WM_NCLBUTTONDOWN, HTCAPTION, MakeLParam(Cursor.X, Cursor.Y));
-    Exit(0);
-  end;
   try
     Result := DefSubclassProc(Wnd, Msg, W, L);
-    if (Msg = WM_PAINT) and (Chrome.Form.Parent = nil) and IsWindow(Wnd) then
-      PaintActionBarEdge(Chrome.Form, Wnd);
     if (Msg = WM_STYLECHANGING) and (Chrome.Form.Parent = nil) then
-      StripNativeFrameStyles(W, PStyleStruct(L));
-    if (ComposeShow or ComposeResize) and IsWindow(Wnd) then Chrome.Layout;
-    if ComposeShow and IsWindow(Wnd) then Chrome.BindSurfaces(Chrome.Form);
-    if (ComposeShow or ComposeResize) and IsWindow(Wnd) then
+      StripNativeFrameStyles(W, PStyleStruct(L), MovesNatively(Chrome.Form));
+    if (ComposeShow or Resized) and IsWindow(Wnd) then Chrome.Layout;
+    // The title bar has another height when maximised: the content follows it.
+    if Resized and IsWindow(Wnd) and Assigned(Chrome.Form.OnResize) then Chrome.Form.OnResize(Chrome.Form);
+    if ComposeShow and IsWindow(Wnd) then Chrome.BufferSurfaces(Chrome.Form);
+    // Windows moves the window; its new contents are painted at once.
+    if Resized and IsWindow(Wnd) then
+      RedrawWindow(Wnd, nil, 0, RDW_INVALIDATE or RDW_NOERASE or RDW_ALLCHILDREN or RDW_UPDATENOW);
+    if ComposeShow and IsWindow(Wnd) then
     begin
-      if ComposeShow and SameText(Chrome.Form.ClassName, 'TFrmPreferences') then
+      if SameText(Chrome.Form.ClassName, 'TFrmPreferences') then
         // Still synchronously compose the *complete* first frame behind the
         // cloak, but never erase all Cairo/RTL child windows first. The old
         // RDW_ERASE forced duplicate painting and cost first-open latency.
@@ -253,10 +306,11 @@ begin
           RDW_INVALIDATE or RDW_ERASE or RDW_ALLCHILDREN or RDW_UPDATENOW);
     end;
   finally
-    if (ComposeShow or ComposeResize) and IsWindow(Wnd) then
+    if ComposeShow and IsWindow(Wnd) then
     begin
       Cloaked := False;
       DwmSetWindowAttribute(Wnd, DWMWA_CLOAK, @Cloaked, SizeOf(Cloaked));
+      if MovesNatively(Chrome.Form) then SetWindowsAnimation(Wnd, True);
     end;
   end;
   if Msg = WM_NCDESTROY then
@@ -270,14 +324,12 @@ begin
     Result := HTCLIENT;
 end;
 
-constructor TPlayerChrome.Create(AOwner: TComponent; TitleOnlyDrag: Boolean);
+constructor TPlayerChrome.Create(AOwner: TComponent);
 var H: Integer; AbsoluteContent: Boolean;
 begin
   inherited Create(AOwner);
-  FTitleOnlyDrag := TitleOnlyDrag;
   Name := 'PlayerWindowChrome';
   Form := TForm(AOwner);
-  Surfaces:=TList<HWND>.Create;
   Form.DisableAlign;
   try
   FixedDialog:=Form.BorderStyle in [bsDialog,bsSingle];
@@ -286,7 +338,7 @@ begin
   // Keep a real form-owned resize strip outside aligned child HWNDs.
   var Edge:=MulDiv(6,Form.CurrentPPI,96);
   Form.Padding.SetBounds(Edge,0,Edge,Edge);
-  H:=MulDiv(36,Form.CurrentPPI,96);
+  H:=MulDiv(TitleBarHeight,Form.CurrentPPI,96);
   AbsoluteContent:=False;
   for var I:=0 to Form.ControlCount-1 do
     if Form.Controls[I].Align=alNone then
@@ -308,14 +360,14 @@ begin
   CloseButton := TModernVectorButton.Create(Self);
   CloseButton.Parent := Title;
   CloseButton.IconKind := ikClose;
-  CloseButton.CornerRadius := 6;
+  CloseButton.CornerRadius := TitleButtonRadius;
   CloseButton.Hint := 'Close';
   CloseButton.ShowHint := True;
   CloseButton.OnClick := CloseClick;
   MaxButton := TModernVectorButton.Create(Self);
   MaxButton.Parent := Title;
   MaxButton.IconKind := ikMaximize;
-  MaxButton.CornerRadius := 6;
+  MaxButton.CornerRadius := TitleButtonRadius;
   MaxButton.Hint := 'Maximize or restore';
   MaxButton.ShowHint := True;
   MaxButton.OnClick := MaxClick;
@@ -340,7 +392,7 @@ begin
   begin Msg.Result:=0; Exit; end;
   PreviousProc(Msg);
   if (Msg.Msg = WM_STYLECHANGING) and (Form.Parent = nil) then
-    StripNativeFrameStyles(Msg.WParam, PStyleStruct(Msg.LParam));
+    StripNativeFrameStyles(Msg.WParam, PStyleStruct(Msg.LParam), MovesNatively(Form));
   if (Form.Parent = nil) and (Msg.Msg = WM_NCHITTEST) and
      (Msg.Result >= HTLEFT) and (Msg.Result <= HTBOTTOMRIGHT) then
     Msg.Result := HTCLIENT;
@@ -355,14 +407,9 @@ begin
 end;
 
 destructor TPlayerChrome.Destroy;
-var Data: DWORD_PTR;
 begin
   Form.WindowProc:=PreviousProc;
   if Form.HandleAllocated then RemoveWindowSubclass(Form.Handle, @ChromeProc, 402);
-  for var Wnd in Surfaces do
-    if GetWindowSubclass(Wnd,@SurfaceProc,404,Data) and (Data=DWORD_PTR(Self)) then
-      RemoveWindowSubclass(Wnd,@SurfaceProc,404);
-  Surfaces.Free;
   inherited;
 end;
 
@@ -380,12 +427,15 @@ begin
       SetWindowSubclass(Form.Handle, @ChromeProc, 402, DWORD_PTR(Self));
       EnableDwmRoundedCorners(Form.Handle);
     end;
+    // The same kind of frame for all of them: without a caption style Windows gives a
+    // window neither its smooth corners nor its shade.
+    if (Form is TPlayerWindow) and (Form.BorderStyle <> bsNone) then TPlayerWindow(Form).UseNativeMotion;
   end;
   Layout;
-  BindSurfaces(Form);
+  BufferSurfaces(Form);
 end;
 
-procedure TPlayerChrome.BindSurfaces(Parent: TWinControl);
+procedure TPlayerChrome.BufferSurfaces(Parent: TWinControl);
 begin
   for var I:=0 to Parent.ControlCount-1 do
     if Parent.Controls[I] is TWinControl then
@@ -399,19 +449,7 @@ begin
       else if (Child is TPanel) or (Child is TGroupBox) or
         (Child is TTabSheet) or (Child is TScrollBox) or (Child is TModernCardPanel) then
         if not Child.DoubleBuffered then Child.DoubleBuffered := True;
-      // Do not subclass interactive Settings panels for caption dragging:
-      // their graphic children need an untouched HWND mouse dispatch path.
-      if not FTitleOnlyDrag and Child.HandleAllocated and ((Child is TPanel) or (Child is TGroupBox) or
-        (Child is TTabSheet) or (Child is TScrollBox) or (Child is TModernCardPanel)) then
-      begin
-        var Existing: DWORD_PTR;
-        if not GetWindowSubclass(Child.Handle,@SurfaceProc,404,Existing) then
-        begin
-          SetWindowSubclass(Child.Handle,@SurfaceProc,404,DWORD_PTR(Self));
-          Surfaces.Add(Child.Handle);
-        end;
-      end;
-      BindSurfaces(Child);
+      BufferSurfaces(Child);
     end;
 end;
 
@@ -421,7 +459,7 @@ begin
   if FUpdating or (csDestroying in ComponentState) or (csDestroying in Form.ComponentState) then Exit;
   FUpdating := True;
   try
-  ShowTitle := Form.Parent = nil;
+  ShowTitle := (Form.Parent = nil) and not ((Form is TPlayerWindow) and TPlayerWindow(Form).Bare);
   if Title.Visible <> ShowTitle then Title.Visible := ShowTitle;
   if not ShowTitle then
   begin
@@ -431,7 +469,7 @@ begin
     Exit;
   end;
   var Edge:=MulDiv(6,Form.CurrentPPI,96);
-  H := MulDiv(36, Form.CurrentPPI, 96);
+  H := MulDiv(TitleBarHeight, Form.CurrentPPI, 96);
   var TitleHeight := H;
   if IsZoomed(Form.Handle) then Inc(TitleHeight,MulDiv(8,Form.CurrentPPI,96));
   // A designed action band (Settings reference) spans the whole window width
@@ -464,14 +502,13 @@ begin
     end;
   end;
   Title.TitleText := Form.Caption;
-  var ButtonWidth := MulDiv(30, Form.CurrentPPI, 96);
-  var ButtonHeight := MulDiv(26, Form.CurrentPPI, 96);
-  var ButtonGap := MulDiv(4, Form.CurrentPPI, 96);
+  var ButtonWidth := MulDiv(TitleButtonWidth, Form.CurrentPPI, 96);
+  var ButtonHeight := MulDiv(TitleButtonHeight, Form.CurrentPPI, 96);
   var ButtonTop := (TitleHeight - ButtonHeight) div 2;
-  var CloseLeft := Title.Width - Edge - ButtonWidth;
+  var CloseLeft := Title.Width - MulDiv(TitleButtonEdge, Form.CurrentPPI, 96) - ButtonWidth;
   PlaceLocalized(CloseButton, CloseLeft, ButtonTop, ButtonWidth, ButtonHeight);
   MaxButton.Visible := (Form.BorderStyle = bsSizeable) and not FixedDialog;
-  PlaceLocalized(MaxButton, CloseLeft - ButtonGap - ButtonWidth, ButtonTop,
+  PlaceLocalized(MaxButton, CloseLeft - MulDiv(TitleButtonGap, Form.CurrentPPI, 96) - ButtonWidth, ButtonTop,
     ButtonWidth, ButtonHeight);
   if Form.WindowState = wsMaximized then MaxButton.IconKind := ikRestore
   else MaxButton.IconKind := ikMaximize;
@@ -489,31 +526,35 @@ begin
   Title.Invalidate;
 end;
 
-procedure ApplyPlayerChrome(Form: TForm; TitleOnlyDrag: Boolean);
+procedure HoldWindowSize(Form: TForm; Hold: Boolean);
+begin
+  var Chrome := TPlayerChrome(Form.FindComponent('PlayerWindowChrome'));
+  if Chrome = nil then Exit;
+  Chrome.FixedDialog := Hold;
+  Chrome.Layout;
+end;
+
+procedure ApplyWindowDrag(Form: TForm);
+begin
+  if WindowDrag = nil then WindowDrag := TWindowDrag.Create(Application);
+  if Form.FindComponent('PlayerWindowDrag') <> nil then Exit;
+  var Mark := TComponent.Create(Form);
+  Mark.Name := 'PlayerWindowDrag';
+end;
+
+procedure ApplyPlayerChrome(Form: TForm);
 var Chrome: TPlayerChrome;
 begin
   if Form.ClassName = 'TFrmMain' then Exit;
-  // Preferences contains windowless TGraphicControl buttons (notably the
-  // sidebar toggle). Dragging a panel as HTCAPTION eats their WM_LBUTTONDOWN.
-  // Preserve the title bar drag while allowing every Settings control to
-  // receive normal Down/Up/Click input, including on the first activation.
-  if SameText(Form.ClassName, 'TFrmPreferences') then
-    TitleOnlyDrag := True;
+  if WindowDrag = nil then WindowDrag := TWindowDrag.Create(Application);
   Chrome := TPlayerChrome(Form.FindComponent('PlayerWindowChrome'));
   if Form.Parent <> nil then
   begin
     if Chrome <> nil then Chrome.Layout;
     Exit;
   end;
-  if Chrome = nil then
-    TPlayerChrome.Create(Form, TitleOnlyDrag)
-  else
-  begin
-    // OnShow/PageChange may re-bind the same chrome: never downgrade an
-    // existing title-only window to whole-surface dragging.
-    if TitleOnlyDrag then Chrome.FTitleOnlyDrag := True;
-    Chrome.Bind;
-  end;
+  if Chrome = nil then TPlayerChrome.Create(Form)
+  else Chrome.Bind;
 end;
 
 end.

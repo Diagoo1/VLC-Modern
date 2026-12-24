@@ -79,6 +79,60 @@ begin inherited; Rows:=TObjectList<TIPTVChannel>.Create(True); end;
 destructor TIndexedChannelPage.Destroy;
 begin Rows.Free; inherited; end;
 
+// A copy of the last watched entry: its row leaves with the page of the history.
+function TFrmIPTV.KeptFeature:TIPTVChannel;
+begin
+  Result:=nil;
+  if Assigned(FKeptFeature) and (FKeptScope=CurrentSourceKey+#0+FCoreProfile) and ChannelPermitted(FKeptFeature) then
+    Result:=FKeptFeature;
+end;
+
+// Newest first, each title once. Home shows these at once and asks the library
+// behind them, instead of standing still until it has answered.
+procedure TFrmIPTV.KeepHomeEntry(const Entry:TLibraryEntry);
+begin
+  var Scope:=Entry.SourceKey+#0+FCoreProfile;
+  if FHomeKeptScope<>Scope then begin FHomeKept:=nil; FHomeKeptScope:=Scope; end;
+  var Rows:TArray<TLibraryEntry>:=[Entry];
+  for var Row in FHomeKept do
+    if (Row.ItemKey<>Entry.ItemKey) and (Length(Rows)<48) then Rows:=Rows+[Row];
+  FHomeKept:=Rows;
+  var Feature:=ChannelFromLibraryEntry(Entry,0);
+  if (FFeaturedChannel<>nil) and (FFeaturedChannel=FKeptFeature) then FFeaturedChannel:=Feature;
+  FreeAndNil(FKeptFeature); FKeptFeature:=Feature; FKeptScope:=Scope;
+end;
+
+function TFrmIPTV.SeedHome:Boolean;
+begin
+  Result:=False;
+  if (FHomeKeptScope<>CurrentSourceKey+#0+FCoreProfile) or (Length(FHomeKept)=0) then Exit;
+  var Slot:=TIndexedChannelPage.Create;
+  for var Row in FHomeKept do
+    if FChannelPolicy.MayAccessCached(Row.CategoryKey) then
+      Slot.Rows.Add(ChannelFromLibraryEntry(Row,Slot.Rows.Count));
+  Result:=Slot.Rows.Count>0;
+  if not Result then begin Slot.Free; Exit; end;
+  Slot.LastUse:=GetTickCount64;
+  FIndexedPages.AddOrSetValue(0,Slot);
+  FIndexedReplaceFirstPage:=True;
+end;
+
+// The library may still be busy writing: what was just played is not lost
+// from Home because the answer is older than it.
+function TFrmIPTV.WithUnsaved(const Rows:TArray<TLibraryEntry>):TArray<TLibraryEntry>;
+begin
+  if Length(FHomeUnsaved)=0 then Exit(Rows);
+  Result:=nil;
+  for var Row in FHomeUnsaved do
+    if (Row.SourceKey=CurrentSourceKey) and FChannelPolicy.MayAccessCached(Row.CategoryKey) then Result:=Result+[Row];
+  for var Row in Rows do
+  begin
+    var Twice:=False;
+    for var Other in FHomeUnsaved do Twice:=Twice or (Other.ItemKey=Row.ItemKey);
+    if not Twice then Result:=Result+[Row];
+  end;
+end;
+
 procedure TFrmIPTV.ResetIndexedView;
 begin
   Inc(FIndexedEpoch); FIndexedCounting:=False; FIndexedSelectionPending:=False;
@@ -120,12 +174,13 @@ begin
     FHomeSwapTimer.OnTimer := ThawHomeSwap;
   end;
   FHomeSwapTimer.Enabled := False;
-  FHomeSwapTimer.Interval := 2500;
+  FHomeSwapTimer.Interval := 500;
   FHomeSwapTimer.Enabled := True;
 end;
 
 procedure TFrmIPTV.TryThawHomeSwap;
 begin
+  if FOpening and not FIndexedCounting and ((FFilteredChannels.Count=0) or FIndexedPages.ContainsKey(0)) then FinishOpening(nil);
   // Paint once the count and the first page agree, never an interim empty grid.
   if FHomeSwapFrozen and not FIndexedCounting and
      ((FFilteredChannels.Count=0) or FIndexedPages.ContainsKey(0)) then ThawHomeSwap(nil);
@@ -185,7 +240,8 @@ begin
   var Auto:=FIndexedRefreshAuto; FIndexedRefreshAuto:=False;
   if FClosingForm or not IPTVSubsystemReady then Exit;
   // Save only the compatibility preview, and never race it against reconciliation.
-  if FLibrarySyncToken=nil then PersistLibraryIndex;
+  if FLibrarySyncToken=nil then
+    if (FSaveTimer<>nil) and FSaveTimer.Enabled then FSaveAgain:=True else PersistLibraryIndex(False);
   RefreshIndexedCatalog(Auto);
 end;
 
@@ -202,7 +258,7 @@ begin
     procedure(Rows:TArray<TLibraryCategory>;TitleComplete:Boolean;ErrorText:string)
     begin
       if (Generation<>FPreviewGeneration) or (Scope<>CurrentSourceKey) or (Profile<>IPTVActiveProfile) then Exit;
-      if ErrorText<>'' then begin FCoreStatus:=ErrorText; Exit; end;
+      if ErrorText<>'' then begin FCoreStatus:=ErrorText; FinishOpening(nil); Exit; end;
       FIndexedCategories:=Rows; FIndexedScope:=Scope;
       FIndexedAvailable:=(Length(Rows)>0) or TitleComplete;
       // Native provider paging stays usable until the entire title snapshot is ready.
@@ -217,7 +273,10 @@ begin
         RebuildCategories;
         // Count changes invalidate a page snapshot, never reuse an older cursor.
         FIndexedKeepPosition:=FFilteredChannels.Virtual; FIndexedQueryKey:=''; FilterChannels;
-      end;
+      end
+      // Home and the favourites read the library even before it is complete.
+      else if FSection in [0,4] then begin FIndexedQueryKey:=''; FilterChannels; end;
+      if Length(Rows)=0 then FinishOpening(nil); // nothing was watched here yet
       var NeedsSync:=Length(Rows)=0;
       for var Row in Rows do
         // Native-provider episodes are deliberately loaded per series. Their
@@ -330,7 +389,8 @@ begin
   Result:=False;
   if (not FIndexedAvailable and not ((FSection in [0,4]) and (Length(FIndexedCategories)>0))) or
      (FIndexedScope<>CurrentSourceKey) or not (FSection in [0,1,2,3,4]) or
-     FCatalogPreview or not IPTVSubsystemReady then Exit;
+     // The history is on this computer: Home does not wait for the portal with it.
+     (FCatalogPreview and (FSection<>0)) or not IPTVSubsystemReady then Exit;
   Result:=True; UpdateLibraryFilterMode;
   var Query:=Default(TLibraryCatalogQuery);
   Query.Scope:=FIndexedScope; Query.ProfileID:=IPTVActiveProfile;
@@ -381,11 +441,17 @@ begin
   // library moved from the quick list to the full index. Keep the visible
   // Home painted until the index has its first page, then paint once. The
   // same holds when the history query changes as more catalogue is indexed.
-  if not Soft and (FSection=0) and (Query.Mode=lmHistory) and (Query.Search='') and
+  var PlainHome:=(FSection=0) and (Query.Mode=lmHistory) and (Query.Search='') and
+    (Query.MinRating=0) and (Query.QualityRank=0);
+  var CanSeed:=PlainHome and not Soft and (Length(FHomeKept)>0) and
+    (FHomeKeptScope=CurrentSourceKey+#0+FCoreProfile);
+  if PlainHome and not Soft and not CanSeed and
      (FFilteredChannels.Count>0) and (not FFilteredChannels.Virtual or
      ((FIndexedQuery.Mode=lmHistory) and (FIndexedQuery.Search=''))) then FreezeHomeSwap;
   if Soft then begin SoftResetIndexedView; KeepPosition:=True; Anchor:=0; end
   else ResetIndexedView;
+  var Seeded:=CanSeed and SeedHome;
+  FHomeWhole:=False;
   FPolicyDirty:=False; FIndexedQueryKey:=K; FIndexedAppliedKey:=K; FIndexedQuery:=Query;
   var PreviousCount:=FIndexedCount;
   FIndexedCount:=Default(TLibraryCatalogCount); FIndexedCount.TotalCount:=-1;
@@ -417,8 +483,11 @@ begin
   // Soft refresh: keep the visible row count until the fresh count arrives
   // (an interim 0 would blank the Home grid for a frame).
   if Soft then FIndexedCount:=PreviousCount;
+  if Seeded then FIndexedCount.CachedCount:=FIndexedPages[0].Rows.Count;
   FHomeHistory:=(FSection=0) and (Query.Search=''); FHomeHistoryDirty:=False;
   if not Soft then FFeaturedChannel:=nil;
+  if FHomeHistory and FHomeFavoritesOnly then FFeaturedChannel:=KeptFeature;
+  if Seeded then FFeaturedChannel:=FIndexedPages[0].Rows[0];
   if Assigned(FHomeHero) and not Soft then
   begin
     FHomeHero.Hide; FRecentTab.Visible:=FHomeHistory; FFavoriteTab.Visible:=FHomeHistory;
@@ -428,6 +497,8 @@ begin
   FIndexedPlaceholder.MediaKind:=Query.Kind; if FlatSeries then FIndexedPlaceholder.MediaKind:='Series';
   FFilteredChannels.SetVirtual(Integer(Min(FIndexedCount.CachedCount,High(Integer))),
     function(Index:Integer):TIPTVChannel begin Result:=IndexedChannelAt(Index); end);
+  if Seeded then
+  begin FFilteredChannels.SetResidents(FIndexedPages[0].Rows.ToArray); UpdateFeaturedDetails; end;
   FLastAppliedSection:=FSection; FLastAppliedCatIndex:=lstCategories.ItemIndex;
   FIndexedCounting:=True; PublishIndexedCount;
   if Assigned(FStudioSurface) then
@@ -455,6 +526,13 @@ begin
         QueueIndexedRetry;
       end
       else FIndexedCount:=Answer;
+      if (ErrorText='') and (Answer.CachedCount=0) and FHomeHistory and not FHomeFavoritesOnly and (Query.Mode=lmHistory) and
+         (Length(FHomeUnsaved)=0) then KeepHomeShape(0,False);
+      if FHomeWhole and FIndexedPages.ContainsKey(0) then
+      begin
+        FIndexedCount.CachedCount:=FIndexedPages[0].Rows.Count;
+        if FIndexedCount.TotalCount>=0 then FIndexedCount.TotalCount:=FIndexedCount.CachedCount;
+      end;
       PublishIndexedCount;
       if (ErrorText<>'') and (FIndexedCount.CachedCount=0) then FResultNumber.Caption:='—';
       TryThawHomeSwap; // an empty answer has no page to wait for
@@ -501,7 +579,7 @@ end;
 
 procedure TFrmIPTV.IndexedPageFailed(Page:Integer;const ErrorText:string;Delay:Cardinal);
 begin
-  if Page=0 then ThawHomeSwap(nil);
+  if Page=0 then begin ThawHomeSwap(nil); FinishOpening(nil); end;
   MeasureEvent('catalog_page_error','catalog'+#9+THashSHA2.GetHashString(FIndexedQueryKey),0,Page,1,'page-unavailable');
   var Failures:=0; FIndexedFailures.TryGetValue(Page,Failures); Inc(Failures);
   // Retry bookkeeping is bounded independently from the row cache.
@@ -536,8 +614,10 @@ begin
   begin
     var Raw:=FIndexedCount.RawTotalCount;var Suffix:='';
     if Raw<0 then begin Raw:=FIndexedCount.RawCachedCount;Suffix:='+';end;
-    FResultUnit.Caption:=IPTVText('channels / ','قناة / ')+FormatFloat('#,##0',Raw)+Suffix+
-      IPTVText(' source streams',' مصدر تشغيل');
+    FResultUnit.Caption:=IPTVText('channels','قناة');
+    // The streams behind them are a detail: under the mouse.
+    FResultCountCard.Hint:=FormatFloat('#,##0',Raw)+Suffix+IPTVText(' source streams',' مصدر تشغيل');
+    FResultCountCard.ShowHint:=True;
   end;
   lblChannelCount.Caption:=FResultNumber.Caption+' '+FResultUnit.Caption;
   lblChannelCount.Hide; FResultBadge.Show; FResultUnit.Show; LayoutResultCount;
@@ -591,6 +671,12 @@ begin
       if Answer.ErrorText<>'' then
       begin IndexedPageFailed(Page,Answer.ErrorText,1500); Exit; end;
       FIndexedRetry.Remove(Page); FIndexedFailures.Remove(Page);
+      var AtHome:=(Page=0) and FHomeHistory and not FHomeFavoritesOnly and (Query.Mode=lmHistory);
+      if AtHome then
+      begin
+        if Length(FHomeUnsaved)>0 then begin Answer.Entries:=WithUnsaved(Answer.Entries); Answer.VariantCounts:=nil; end;
+        FHomeWhole:=not Answer.HasMore;
+      end;
       var Slot:=TIndexedChannelPage.Create;
       try
         for var RowIndex:=0 to High(Answer.Entries) do
@@ -638,12 +724,20 @@ begin
         for var Pair in FIndexedPages do Residents.AddRange(Pair.Value.Rows);
         FFilteredChannels.SetResidents(Residents.ToArray);
       finally Residents.Free; end;
+      if AtHome and (Query.Search='') then
+        KeepHomeShape(Length(Answer.Entries),(Length(Answer.Entries)>0) and SameText(Answer.Entries[0].Kind,'Live TV'));
       if FHomeHistory and (Page=0) then
       begin
         var FirstPage:TIndexedChannelPage;
-        if FIndexedPages.TryGetValue(0,FirstPage) and (FirstPage.Rows.Count>0) then
+        // Beside the favourites the last watched one stays; a favourite is not it.
+        if FHomeFavoritesOnly then FFeaturedChannel:=KeptFeature
+        else if FIndexedPages.TryGetValue(0,FirstPage) and (FirstPage.Rows.Count>0) then
         begin
-          FFeaturedChannel:=FirstPage.Rows[0]; FHeroTitle.Caption:=FFeaturedChannel.Name;
+          FFeaturedChannel:=FirstPage.Rows[0];
+          FreeAndNil(FKeptFeature); FKeptScope:=CurrentSourceKey+#0+FCoreProfile;
+          FKeptFeature:=ChannelFromLibraryEntry(FFeaturedChannel.LibraryEntry,0,FFeaturedChannel.GroupedVariantCount);
+          FHomeKept:=Copy(Answer.Entries,0,48); FHomeKeptScope:=FKeptScope;
+          FHeroTitle.Caption:=FFeaturedChannel.Name;
           FHomeHero.Show; FHeroPlay.Show; FHeroArt.Show; UpdateFeaturedDetails;
         end
         else if Assigned(FHomeHero) then FHomeHero.Hide; // a soft refresh may empty the history
@@ -651,6 +745,11 @@ begin
       end;
       lstChannels.Invalidate; FLibraryGrid.Invalidate;
       if Assigned(FStudioSurface) then FStudioSurface.Invalidate;
+      if AtHome and FHomeWhole and (FIndexedCount.CachedCount<>FIndexedPages[0].Rows.Count) then
+      begin
+        FIndexedCount.CachedCount:=FIndexedPages[0].Rows.Count;
+        PublishIndexedCount;
+      end;
       if Page=0 then TryThawHomeSwap;
       UpdateChannelInfoPanel; ScheduleArtwork;
       MeasureEvent('catalog_page_ready','catalog'+#9+THashSHA2.GetHashString(FIndexedQueryKey),
@@ -709,15 +808,17 @@ begin
       begin
         if not Alive() or (Epoch<>FFavoritesEpoch) or (Scope<>CurrentSourceKey) or (Profile<>IPTVActiveProfile) then Exit;
         var ByKey:=TDictionary<string,Boolean>.Create;
+        var Changed:=False;
         try
           for var Value in Values do ByKey.AddOrSetValue(Value.ItemKey,Value.Favorite);
           for var Ch in FChannels do
           begin
             var Favorite:Boolean;
-            if ByKey.TryGetValue(Ch.FavoriteKey,Favorite) then Ch.IsFavorite:=Favorite;
+            if ByKey.TryGetValue(Ch.FavoriteKey,Favorite) and (Ch.IsFavorite<>Favorite) then
+            begin Ch.IsFavorite:=Favorite; Changed:=True; end;
           end;
         finally ByKey.Free; end;
-        if not FFilteredChannels.Virtual then begin RebuildCategories; FilterChannels; end;
+        if Changed and not FFilteredChannels.Virtual then begin RebuildCategories; FilterChannels; end;
       end));
     end);
 end;
@@ -798,7 +899,7 @@ begin
       begin
         if not Alive() or Cancel.Cancelled or (Scope<>CurrentSourceKey) or (Profile<>IPTVActiveProfile) then Exit;
         if not Saved then FCoreStatus:=IPTVText('The change is still queued; see library status.','التغيير ما زال في طابور الحفظ؛ راجع حالة المكتبة.')
-        else begin LoadFavorites; FIndexedQueryKey:=''; RebuildCategories; FilterChannels; end;
+        else begin LoadFavorites; FIndexedQueryKey:=''; RebuildCategories; FilterChannels; RefreshPage; end;
       end));
     end);
 end;
@@ -871,20 +972,62 @@ end;
 
 procedure TFrmIPTV.RememberIndexedEntry(const Entry:TLibraryEntry);
 begin
+  RememberPlayed(Entry,'',nil);
+end;
+
+// Whatever was played, from wherever: kept for Home at once, then written. A
+// title that is not in the library yet is put there first, or the history
+// would have nothing to show for it.
+procedure TFrmIPTV.RememberPlayed(const Entry:TLibraryEntry;const Link:string;const Options:TArray<string>);
+begin
+  if (Entry.ItemKey='') or (Entry.SourceKey='') or (Trim(Entry.Title)='') then Exit;
+  KeepHomeEntry(Entry);
+  var Waiting:TArray<TLibraryEntry>:=[Entry];
+  for var Row in FHomeUnsaved do if (Row.ItemKey<>Entry.ItemKey) and (Length(Waiting)<24) then Waiting:=Waiting+[Row];
+  FHomeUnsaved:=Waiting;
+  RefreshPage;
+  var Portal:=FStalkerPortal; var MAC:=FStalkerMAC;
   var Profile:=IPTVActiveProfile; var Alive: TFunc<Boolean> := FLogoWindowAlive;
   FHomeHistoryDirty:=True;
   var Work:=ScheduleIPTVTask('catalog-viewed:'+Entry.ItemKey+':'+TGUID.NewGuid.ToString,tpForeground,
     procedure(const Cancel:IIPTVCancelToken)
     begin
-      try
-        var DB:=TLibraryDatabase.Create(function:Boolean begin Result:=Cancel.Cancelled; end);
-        try DB.RecordView(Profile,Entry.ItemKey); finally DB.Free; end;
-      except Exit; end;
+      var Written:=False;
+      for var Attempt:=1 to 60 do
+      begin
+        if Cancel.Cancelled then Exit;
+        try
+          var DB:=TLibraryDatabase.Create(function:Boolean begin Result:=Cancel.Cancelled; end);
+          try
+            var Stored:TLibraryEntry;
+            if (Link<>'') and not DB.FindItem(Entry.SourceKey,Entry.ItemKey,Profile,Stored) then
+            begin
+              var Item:=Default(TIPTVCatalogItem); Item.StreamURL:=Link; Item.PlaybackOptions:=Copy(Options);
+              var Row:TArray<TLibraryEntry>:=[Entry];
+              DB.SaveBatch(Entry.SourceKey,Row,'',True);
+              StoreLibraryLocators(DB,Entry.SourceKey,Row,TArray<TIPTVCatalogItem>.Create(Item),Portal,MAC);
+            end;
+            DB.RecordView(Profile,Entry.ItemKey);
+            Written:=True;
+          finally DB.Free; end;
+        except end; // another writer has the library: again in a moment
+        if Written then Break;
+        Sleep(500);
+      end;
+      if not Written then Exit;
       TThread.Queue(nil,TThreadProcedure(procedure
       begin
-        if not Alive() or (Profile<>IPTVActiveProfile) or (Entry.SourceKey<>CurrentSourceKey) then Exit;
+        if not Alive() then Exit;
+        var Left:TArray<TLibraryEntry>:=nil;
+        for var Row in FHomeUnsaved do if Row.ItemKey<>Entry.ItemKey then Left:=Left+[Row];
+        FHomeUnsaved:=Left;
+        RefreshPage;
+        if (Profile<>IPTVActiveProfile) or (Entry.SourceKey<>CurrentSourceKey) then Exit;
         FHomeHistoryDirty:=True; FIndexedQueryKey:='';
-        if Visible and (FSection=0) then FilterChannels;
+        var Listed:=False;
+        for var Row in FIndexedCategories do Listed:=Listed or (Row.CategoryKey=Entry.CategoryKey);
+        if not Listed then RefreshIndexedCatalog(False)
+        else if Visible and (FSection=0) then FilterChannels;
       end));
     end);
 end;

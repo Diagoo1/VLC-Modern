@@ -23,7 +23,7 @@ type
     VoiceClarifier, NightMode, HeadphoneSurround, KaraokeMode, AudioPassthrough: Boolean;
     SkipOpeningSeconds, SkipEndingSeconds: Integer;
     Transform, ReplayGain, ReplayPreamp, ReplayDefault: Integer;
-    Sharpen, Deband, VideoProfile, BufferPreset, ScalingMode: Integer;
+    Sharpen, Deband, Denoise, Grain, Upscale, VideoProfile, BufferPreset, ScalingMode: Integer;
     Lut3DPath: string;
     NativeHDRMode: Integer; // 0 native auto, 1 native Direct3D11 SDR output request
     ShaderInvert, ShaderSharpen, ShaderEdgeDetect, ShaderFilmGrain: Boolean;
@@ -36,6 +36,7 @@ type
     class function Load(const Path: string): TPlayerSettings; static;
     procedure ApplyMedia(Media: Plibvlc_media_t; Network: Boolean; const StreamAgent: string = '';
       const MediaLocation: string = '');
+    function VideoFilters(const Add: TProc<string>): string;
     function EngineOptions: TArray<UTF8String>;
     function AudioOptions: TArray<string>;
   end;
@@ -121,6 +122,9 @@ begin
     Result.BufferPreset := EnsureRange(Ini.ReadInteger('Network', 'BufferPreset', 1), 0, 3);
     Result.Sharpen := EnsureRange(Ini.ReadInteger('Video', 'Sharpen', 0), 0, 3);
     Result.Deband := EnsureRange(Ini.ReadInteger('Video', 'Deband', 0), 0, 3);
+    Result.Denoise := EnsureRange(Ini.ReadInteger('Video', 'Denoise', 0), 0, 3);
+    Result.Grain := EnsureRange(Ini.ReadInteger('Video', 'Grain', 0), 0, 3);
+    Result.Upscale := EnsureRange(Ini.ReadInteger('Video', 'Upscale', 0), 0, 2);
     Result.ShaderInvert := Ini.ReadBool('VideoShaders', 'Invert', False);
     Result.ShaderSharpen := Ini.ReadBool('VideoShaders', 'Sharpen', False);
     Result.ShaderEdgeDetect := Ini.ReadBool('VideoShaders', 'EdgeDetect', False);
@@ -244,14 +248,55 @@ begin
   finally Filters.Free; Values.Free; end;
 end;
 
+// The filters of the picture in the order they work; Add takes their options.
+function TPlayerSettings.VideoFilters(const Add: TProc<string>): string;
+const Transforms: array[0..7] of string = ('', '90', '180', '270', 'hflip', 'vflip', 'transpose', 'antitranspose');
+      SharpenValues: array[0..3] of string = ('0', '0.2', '0.6', '1.2');
+      DebandValues: array[0..3] of string = ('0', '0.8', '1.2', '2.0');
+      GrainValues: array[0..3] of string = ('0', '1.0', '2.0', '4.0');
+      NoiseValues: array[1..3] of string = ('2|1.5|3|2.25', '4|3|6|4.5', '8|6|12|9');
+      NoiseNames: array[0..3] of string = ('luma-spat', 'chroma-spat', 'luma-temp', 'chroma-temp');
+var Chain: string;
+  procedure Use(Wanted: Boolean; const Name: string; const Option: string = '');
+  begin
+    if not Wanted then Exit;
+    if Chain <> '' then Chain := Chain + ':';
+    Chain := Chain + Name;
+    if Option <> '' then Add(Option);
+  end;
+begin
+  Chain := '';
+  Use(Transform > 0, 'transform', 'transform-type=' + Transforms[Transform]);
+  var Noise := Denoise;
+  if ShaderDenoise and (Noise = 0) then Noise := 2;
+  if Noise > 0 then
+  begin
+    var Values := NoiseValues[Noise].Split(['|']);
+    for var I := 0 to 3 do Add('hqdn3d-' + NoiseNames[I] + '=' + Values[I]);
+  end;
+  Use(Noise > 0, 'hqdn3d');
+  var Sigma := SharpenValues[Sharpen];
+  if ShaderSharpen then Sigma := '1.5';
+  Use(ShaderSharpen or (Sharpen > 0), 'sharpen', 'sharpen-sigma=' + Sigma);
+  if Deband > 0 then Add('gradfun-radius=16');
+  Use(Deband > 0, 'gradfun', 'gradfun-strength=' + DebandValues[Deband]);
+  Use(ShaderInvert, 'invert');
+  Use(ShaderEdgeDetect, 'edgedetection');
+  Use(ShaderSepia, 'sepia');
+  Use(ShaderPosterize, 'posterize');
+  Use(ShaderAnaglyph, 'anaglyph');
+  var Amount := GrainValues[Grain];
+  if ShaderFilmGrain and (Grain = 0) then Amount := '2.0';
+  Use(ShaderFilmGrain or (Grain > 0), 'grain', 'grain-variance=' + Amount);
+  Result := Chain;
+end;
+
 function TPlayerSettings.EngineOptions: TArray<UTF8String>;
 const Transforms: array[0..7] of string = ('', '90', '180', '270', 'hflip', 'vflip', 'transpose', 'antitranspose');
       GainModes: array[0..2] of string = ('none', 'track', 'album');
       Colors: array[0..3] of Integer = ($FFFFFF, $FFE08A, $80FF80, $80E8FF);
       Shadows: array[0..3] of Integer = (0, 64, 128, 192);
       Backgrounds: array[0..4] of Integer = (0, 64, 128, 192, 255);
-      SharpenValues: array[0..3] of string = ('0', '0.2', '0.6', '1.2');
-      DebandValues: array[0..3] of string = ('0', '0.8', '1.2', '2.0');
       SwScaleModes: array[0..3] of Integer = (10, 9, 2, 1);
 begin
   Result := ['--quiet', '--no-video-title-show', '--no-snapshot-preview', '--no-mouse-events', '--no-osd', '--ignore-config'];
@@ -266,67 +311,7 @@ begin
       Options.Add('--vout=direct3d11');
       Options.Add('--d3d11-hdr-mode=never');
     end;
-    var Filters := '';
-    if Transform > 0 then
-    begin
-      Filters := 'transform';
-      Options.Add('--transform-type=' + Transforms[Transform]);
-    end;
-    if Sharpen > 0 then
-    begin
-      if Filters <> '' then Filters := Filters + ':';
-      Filters := Filters + 'sharpen';
-      Options.Add('--sharpen-sigma=' + SharpenValues[Sharpen]);
-    end;
-    if Deband > 0 then
-    begin
-      if Filters <> '' then Filters := Filters + ':';
-      Filters := Filters + 'gradfun';
-      Options.Add('--gradfun-strength=' + DebandValues[Deband]);
-      Options.Add('--gradfun-radius=16');
-    end;
-    if ShaderInvert then
-    begin
-      if Filters <> '' then Filters := Filters + ':';
-      Filters := Filters + 'invert';
-    end;
-    if ShaderSharpen then
-    begin
-      if Filters <> '' then Filters := Filters + ':';
-      Filters := Filters + 'sharpen';
-      Options.Add('--sharpen-sigma=1.5');
-    end;
-    if ShaderEdgeDetect then
-    begin
-      if Filters <> '' then Filters := Filters + ':';
-      Filters := Filters + 'edgedetection';
-    end;
-    if ShaderFilmGrain then
-    begin
-      if Filters <> '' then Filters := Filters + ':';
-      Filters := Filters + 'grain';
-      Options.Add('--grain-variance=2.0');
-    end;
-    if ShaderDenoise then
-    begin
-      if Filters <> '' then Filters := Filters + ':';
-      Filters := Filters + 'hqdn3d';
-    end;
-    if ShaderSepia then
-    begin
-      if Filters <> '' then Filters := Filters + ':';
-      Filters := Filters + 'sepia';
-    end;
-    if ShaderPosterize then
-    begin
-      if Filters <> '' then Filters := Filters + ':';
-      Filters := Filters + 'posterize';
-    end;
-    if ShaderAnaglyph then
-    begin
-      if Filters <> '' then Filters := Filters + ':';
-      Filters := Filters + 'anaglyph';
-    end;
+    var Filters := VideoFilters(procedure(Text: string) begin Options.Add('--' + Text); end);
     if NativeSDR then Filters := ''; // leave color handling to the native output
     if Filters <> '' then Options.Add('--video-filter=' + Filters);
     for var AudioOption in AudioOptions do Options.Add('--' + AudioOption);
@@ -347,6 +332,7 @@ end;
 procedure TPlayerSettings.ApplyMedia(Media: Plibvlc_media_t; Network: Boolean; const StreamAgent: string;
   const MediaLocation: string);
 const HW: array[0..3] of string = ('any', 'd3d11va', 'dxva2', 'none');
+      Upscales: array[0..2] of string = ('linear', 'processor', 'super');
       VOut: array[0..4] of string = ('', 'direct3d11', 'direct3d9', 'wingdi', 'glwin32');
       Deinterlacers: array[0..4] of string = ('', 'yadif', 'yadif2x', 'bob', 'linear');
       CompNames: array[0..6] of string = ('rms-peak', 'attack', 'release', 'threshold', 'ratio', 'knee', 'makeup-gain');
@@ -393,56 +379,15 @@ begin
   else if Deinterlace = 1 then Add('deinterlace=-1')
   else Add('deinterlace=1');
   if Deinterlace > 0 then Add('deinterlace-mode=' + Deinterlacers[Deinterlace]);
-  var VidFilters := '';
-  if Transform > 0 then
-  begin
-    VidFilters := 'transform';
-    Add('transform-type=' + Transforms[Transform]);
-  end;
-  if ShaderInvert then
-  begin
-    if VidFilters <> '' then VidFilters := VidFilters + ':';
-    VidFilters := VidFilters + 'invert';
-  end;
-  if ShaderSharpen then
-  begin
-    if VidFilters <> '' then VidFilters := VidFilters + ':';
-    VidFilters := VidFilters + 'sharpen';
-    Add('sharpen-sigma=1.5');
-  end;
-  if ShaderEdgeDetect then
-  begin
-    if VidFilters <> '' then VidFilters := VidFilters + ':';
-    VidFilters := VidFilters + 'edgedetection';
-  end;
-  if ShaderFilmGrain then
-  begin
-    if VidFilters <> '' then VidFilters := VidFilters + ':';
-    VidFilters := VidFilters + 'grain';
-    Add('grain-variance=2.0');
-  end;
-  if ShaderDenoise then
-  begin
-    if VidFilters <> '' then VidFilters := VidFilters + ':';
-    VidFilters := VidFilters + 'hqdn3d';
-  end;
-  if ShaderSepia then
-  begin
-    if VidFilters <> '' then VidFilters := VidFilters + ':';
-    VidFilters := VidFilters + 'sepia';
-  end;
-  if ShaderPosterize then
-  begin
-    if VidFilters <> '' then VidFilters := VidFilters + ':';
-    VidFilters := VidFilters + 'posterize';
-  end;
-  if ShaderAnaglyph then
-  begin
-    if VidFilters <> '' then VidFilters := VidFilters + ':';
-    VidFilters := VidFilters + 'anaglyph';
-  end;
+  var VidFilters := VideoFilters(procedure(Text: string)
+    begin
+      var Bytes := UTF8Encode(':' + Text);
+      libvlc_media_add_option(Media, PAnsiChar(Bytes));
+    end);
   if NativeSDR then VidFilters := '';
-  if VidFilters <> '' then Add('video-filter=' + VidFilters);
+  // Said even when empty: the engine may still hold the choices it began with.
+  Add('video-filter=' + VidFilters);
+  if Upscale > 0 then Add('d3d11-upscale-mode=' + Upscales[Upscale]);
   Add('freetype-font=' + SubtitleFont);
   Add('freetype-fontsize=' + IntToStr(SubtitleSize));
   Add('subsdec-encoding=' + SubtitleEncoding);

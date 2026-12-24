@@ -18,7 +18,9 @@ type
     Stopping: Boolean;
   end;
 
-// Lazy two-worker pool: at most one background task runs at a time; eight
+// Lazy three-worker pool. At most two of them wait for a server; the third is
+// there for what is read from this computer, so a slow portal never holds the
+// library back. At most one background task runs at a time; eight
 // pending slots remain available to interactive work. A rejected submission
 // returns nil; callers must settle
 // their request/callback rather than starting another unbounded worker.
@@ -33,7 +35,7 @@ implementation
 uses Winapi.Windows, System.Classes, System.SyncObjs, System.Generics.Collections,
   System.StrUtils;
 
-const WorkerLimit = 2; QueueLimit = 64; ForegroundReserve = 8;
+const WorkerLimit = 3; RemoteLimit = 2; QueueLimit = 64; ForegroundReserve = 8;
 
 type
   TCancelToken = class(TInterfacedObject, IIPTVCancelToken)
@@ -53,6 +55,7 @@ type
     Token: IIPTVCancelToken;
     Work: TIPTVTaskWork;
     Running: Boolean;
+    function Local: Boolean;
   end;
   TTaskPool = class;
   TTaskWorker = class(TThread)
@@ -87,6 +90,15 @@ type
   end;
 
 var PoolLock: TCriticalSection; Pool: TTaskPool; ShuttingDown: Boolean;
+
+// Pages, counts and categories of the library come from the disk.
+function TTaskEntry.Local: Boolean;
+begin
+  Result := StartsStr('catalog:',Key) and not ContainsStr(Key,':probe:');
+  for var Name in TArray<string>.Create('catalog-viewed:','catalog-latest:','library-user-state-','library-open:',
+    'library-query:','playback-state:','offline-manager:','series-index:') do
+    Result := Result or StartsStr(Name,Key);
+end;
 
 constructor TCancelToken.Create;
 begin inherited Create; FEvent := TEvent.Create(nil, True, False, ''); end;
@@ -174,11 +186,14 @@ begin
   FLock.Enter;
   try
     if FStopping then Exit;
-    var BackgroundRunning:=False;
+    var BackgroundRunning:=False; var Remote:=0;
     for var Entry in FItems do
+    begin
       if Entry.Running and (Entry.Priority=tpBackground) then BackgroundRunning:=True;
+      if Entry.Running and not Entry.Local then Inc(Remote);
+    end;
     for var Entry in FItems do
-      if not Entry.Running and not (BackgroundRunning and (Entry.Priority=tpBackground)) and
+      if not Entry.Running and (Entry.Local or (Remote<RemoteLimit)) and not (BackgroundRunning and (Entry.Priority=tpBackground)) and
         ((Result=nil) or (Ord(Entry.Priority)<Ord(Result.Priority))) then
         Result := Entry;
     if Result<>nil then

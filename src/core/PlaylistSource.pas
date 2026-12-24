@@ -74,13 +74,6 @@ procedure LoadStalkerCountSummary(const Portal, MAC: string;
 // once instead of after the catalogue is downloaded and counted.
 procedure LoadStalkerSectionTotals(const Portal, MAC: string;
   const IsCurrent: TFunc<Boolean>; const OnCounts: TProc<string>);
-// Four dedicated workers read page one's js.total_items for each
-// "kind<TAB>categoryID" item so category count tags appear without opening
-// each category. Totals are persisted in the same 7-day count index.
-// OnCount runs on a worker thread.
-procedure ProbeStalkerCategoryTotals(const Portal, MAC: string;
-  const Items: TArray<string>; const IsCurrent: TFunc<Boolean>;
-  const OnCount: TProc<string, string, Integer>);
 function BuildStalkerCatalogQuery(const Kind, CategoryID: string; Page: Integer;
   const SearchTerm: string = ''): string;
 function XtreamPublicationBatchSize(Offset: Integer): Integer;
@@ -132,7 +125,7 @@ procedure LoadProviderGuide(const URL, Portal, MAC, ProviderID: string; FullSche
 
 implementation
 
-uses Winapi.Windows, System.SyncObjs, System.Net.HttpClient, System.JSON,
+uses Winapi.Windows, System.SyncObjs, System.Net.URLClient, System.Net.HttpClient, System.JSON,
   System.NetEncoding, System.StrUtils, System.Generics.Collections, System.Hash,
   System.IOUtils, System.Threading, System.DateUtils, System.Math, System.RegularExpressions, PlayerPaths, IPTVXtream, IPTVMetadata, IPTVProviders, IPTVTaskScheduler, IPTVSQLite, IPTVProviderSettings;
 
@@ -144,6 +137,8 @@ const
 type
   EIPTVAuthorization = class(EConvertError);
   EIPTVEndpoint = class(EConvertError);
+  EIPTVUnreachable = class(EConvertError);
+  EIPTVBusy = class(EConvertError);
   EIPTVUnsupported = class(EConvertError);
   TPageCryptBlob = record
     Size: DWORD;
@@ -413,6 +408,147 @@ var
   GStalkerCountLock: TCriticalSection = nil;
   GWireTraceRows: Integer = 0;
 
+type
+  // How many requests one portal account takes at a time. Many portals allow
+  // a single connection and answer 403/429/5xx to the second: the first such
+  // refusal turns the account to one request at a time for this session.
+  TStalkerGate = record
+    Limit, Busy, Waiting, Silent: Integer;
+    // Portals close the door on an address that asks too often (the owner's
+    // did after about 200 requests in two minutes): a short burst is free,
+    // then one request a second. Down: it stopped answering a moment ago.
+    Credit: Double;
+    CreditTick, DownUntil: UInt64;
+  end;
+
+var
+  GStalkerGates: TDictionary<string, TStalkerGate> = nil;
+  GStalkerMoves: TDictionary<string, string> = nil;
+
+const
+  StalkerBurst = 18;
+
+function StalkerGateFor(const Account: string): TStalkerGate;
+begin
+  if GStalkerGates = nil then GStalkerGates := TDictionary<string, TStalkerGate>.Create;
+  if not GStalkerGates.TryGetValue(Account, Result) then
+  begin
+    Result := Default(TStalkerGate);
+    Result.Limit := 3;
+    Result.Credit := StalkerBurst;
+  end;
+end;
+
+procedure ShiftStalkerGate(const Account: string; Busy, Waiting: Integer);
+begin
+  var Gate := StalkerGateFor(Account);
+  Inc(Gate.Busy, Busy);
+  Inc(Gate.Waiting, Waiting);
+  GStalkerGates.AddOrSetValue(Account, Gate);
+end;
+
+// Background work (category counts) only runs while nobody else waits.
+procedure EnterStalkerGate(const Account: string; Background, Unpaced: Boolean; const Alive: TFunc<Boolean>;
+  Deadline: UInt64);
+begin
+  var Listed := False;
+  while True do
+  begin
+    if Assigned(Alive) and not Alive() or ((Deadline <> 0) and (GetTickCount64 >= Deadline)) then
+    begin
+      if Listed then
+      begin
+        GStalkerLock.Enter;
+        try ShiftStalkerGate(Account, 0, -1); finally GStalkerLock.Leave; end;
+      end;
+      raise EAbort.Create('Portal request cancelled.');
+    end;
+    GStalkerLock.Enter;
+    try
+      var Gate := StalkerGateFor(Account);
+      var Tick := GetTickCount64;
+      if Gate.CreditTick <> 0 then
+        Gate.Credit := Min(StalkerBurst, Gate.Credit + (Tick - Gate.CreditTick) / 1000);
+      Gate.CreditTick := Tick;
+      GStalkerGates.AddOrSetValue(Account, Gate);
+      if Gate.DownUntil > Tick then
+      begin
+        if Listed then ShiftStalkerGate(Account, 0, -1);
+        raise EIPTVUnreachable.Create('The portal did not answer.');
+      end;
+      if (Unpaced or (Gate.Credit >= 1)) and (Gate.Busy < Gate.Limit) and (not Background or ((Gate.Waiting = 0) and (Gate.Busy < Max(1, Gate.Limit - 1)))) then
+      begin
+        Gate.Credit := Max(0, Gate.Credit - 1);
+        GStalkerGates.AddOrSetValue(Account, Gate);
+        ShiftStalkerGate(Account, 1, -Ord(Listed));
+        Exit;
+      end;
+      if not Listed and not Background then
+      begin
+        ShiftStalkerGate(Account, 0, 1);
+        Listed := True;
+      end;
+    finally GStalkerLock.Leave; end;
+    Sleep(12);
+  end;
+end;
+
+// Refused: the portal would not take this request beside the others.
+procedure LeaveStalkerGate(const Account: string; Refused, Silent: Boolean);
+begin
+  GStalkerLock.Enter;
+  try
+    ShiftStalkerGate(Account, -1, 0);
+    var State := StalkerGateFor(Account);
+    if Silent then Inc(State.Silent) else State.Silent := 0;
+    // Asking again and again keeps a closed door closed.
+    if State.Silent >= 2 then begin State.Silent := 0; State.DownUntil := GetTickCount64 + 8000; end;
+    GStalkerGates.AddOrSetValue(Account, State);
+    if Refused then
+    begin
+      var Gate := StalkerGateFor(Account);
+      Gate.Limit := 1;
+      GStalkerGates.AddOrSetValue(Account, Gate);
+    end;
+  finally GStalkerLock.Leave; end;
+end;
+
+// A portal may answer from another scheme, port or path of the same host
+// (usually http to https). Never follow it to a different host: the request
+// carries the account.
+function StalkerAddress(const Endpoint: string): string;
+begin
+  Result := Endpoint;
+  GStalkerLock.Enter;
+  try
+    if Assigned(GStalkerMoves) then GStalkerMoves.TryGetValue(Endpoint, Result);
+    if Result = '' then Result := Endpoint;
+  finally GStalkerLock.Leave; end;
+end;
+
+function MoveStalkerAddress(const Endpoint, From, Location: string): Boolean;
+begin
+  Result := False;
+  var Target := ResolveCatalogReference(From, Location);
+  var Mark := Pos('?', Target);
+  if Mark > 0 then Delete(Target, Mark, MaxInt);
+  if not IsHTTPReference(Target) or not EndsText('.php', Target) or (Target = From) then Exit;
+  var Old := TURI.Create(From);
+  var Fresh := TURI.Create(Target);
+  if SameText(Old.Scheme, 'https') and not SameText(Fresh.Scheme, 'https') then Exit;
+  var OldHost := LowerCase(Old.Host);
+  var FreshHost := LowerCase(Fresh.Host);
+  if StartsStr('www.', OldHost) then Delete(OldHost, 1, 4);
+  if StartsStr('www.', FreshHost) then Delete(FreshHost, 1, 4);
+  if OldHost <> FreshHost then Exit;
+  GStalkerLock.Enter;
+  try
+    if GStalkerMoves = nil then GStalkerMoves := TDictionary<string, string>.Create;
+    GStalkerMoves.AddOrSetValue(Endpoint, Target);
+  finally GStalkerLock.Leave; end;
+  Result := True;
+end;
+
 // Counts are metadata, not a second catalog. No HTTP requests are needed to
 // restore the index. Each row expires independently; DPAPI and the full source
 // key protect account isolation. V3 page caches retain their existing format.
@@ -657,6 +793,7 @@ type
     FResponseLimit:Int64;
     FRequestDeadline:UInt64;
     FCategoriesOnly: Boolean;
+    FBackground: Boolean;
     FRawQuery: string;
     FOnCatalog: TProc<string>;
     FOnCategories: TProc<string, string>;
@@ -720,7 +857,7 @@ begin
       HTTP.CustomHeaders['Referer'] := Session.Base+'/c/';
       HTTP.CustomHeaders['Authorization'] := 'Bearer '+Session.Token;
       if not IsCurrent() then Exit;
-      Status := HTTP.Get(Session.Endpoint+'?'+Query+'&JsHttpRequest=1-xml',Data).StatusCode;
+      Status := HTTP.Get(StalkerAddress(Session.Endpoint)+'?'+Query+'&JsHttpRequest=1-xml',Data).StatusCode;
       if not IsCurrent() or (GetTickCount64>=Deadline) or (Status<>200) then Exit;
       SetString(Body,PAnsiChar(Data.Memory),Data.Size);
       if ProviderAuthFailureBody(UTF8ToString(Body)) then Exit;
@@ -805,6 +942,63 @@ function CleanPlaylistField(const Text: string): string;
 begin
   Result := Text.Replace('"', '''').Replace(#13, ' ').Replace(#10, ' ');
 end;
+// Panels send the same field as text, number, null, false or an empty list.
+// Only real text counts; one odd field must never lose the row or the page.
+function PortalText(Entry: TJSONValue; const Field: string; const Fallback: string = ''): string;
+begin
+  Result := Trim(ProviderJSONText(Entry,Field,Fallback));
+  if SameText(Result,'false') or SameText(Result,'null') then Result := Fallback;
+end;
+
+function PortalYes(Entry: TJSONValue; const Field: string): Boolean;
+begin
+  var Text := PortalText(Entry,Field);
+  Result := (Text<>'') and (Text<>'0');
+end;
+
+// Some panels answer a list as {"0":{...},"1":{...}}, bare, or false when empty.
+procedure SettlePortalList(Root: TJSONValue; const Query: string);
+  function Listed(Value: TJSONValue): TJSONArray;
+  begin
+    Result := TJSONArray.Create;
+    if Value is TJSONObject then
+    begin
+      for var Pair in TJSONObject(Value) do
+        if Pair.JsonValue is TJSONObject then Result.AddElement(Pair.JsonValue.Clone as TJSONValue);
+    end
+    else if Value is TJSONArray then
+      for var Row in TJSONArray(Value) do Result.AddElement(Row.Clone as TJSONValue);
+  end;
+begin
+  if not (Root is TJSONObject) then Exit;
+  var Top := TJSONObject(Root);
+  var JS := Top.FindValue('js');
+  if JS=nil then Exit;
+  if ContainsText(Query,'action=get_genres') or ContainsText(Query,'action=get_categories') then
+  begin
+    if JS is TJSONArray then Exit;
+    var Rows: TJSONArray;
+    if JS.FindValue('data') is TJSONArray then Rows := Listed(JS.FindValue('data')) else Rows := Listed(JS);
+    if Rows.Count=0 then begin Rows.Free; Exit; end;
+    Top.RemovePair('js').Free; Top.AddPair('js',Rows);
+  end
+  else if ContainsText(Query,'action=get_ordered_list') or ContainsText(Query,'action=get_all_channels') then
+  begin
+    if JS is TJSONObject then
+    begin
+      var Data := JS.FindValue('data');
+      if (Data=nil) or (Data is TJSONArray) then Exit;
+      var Rows := Listed(Data);
+      TJSONObject(JS).RemovePair('data').Free; TJSONObject(JS).AddPair('data',Rows);
+    end
+    else if JS is TJSONArray then
+    begin
+      var Body := TJSONObject.Create; Body.AddPair('data',Listed(JS));
+      Top.RemovePair('js').Free; Top.AddPair('js',Body);
+    end;
+  end;
+end;
+
 function PortalArtworkCandidates(Entry: TJSONValue; const Base: string;
   const Fields: array of string): TArray<string>;
 begin
@@ -814,8 +1008,8 @@ begin
   if PathStart > 0 then Origin := Copy(Base, 1, PathStart - 1);
   for var Field in Fields do
   begin
-    var Value := Entry.GetValue<string>(Field, '').Trim;
-    if (Value = '') or SameText(Value, 'null') or ContainsText(Value, 'no-cover') then Continue;
+    var Value := PortalText(Entry,Field);
+    if (Value = '') or (Value = '0') or SameText(Value, 'N/A') or ContainsText(Value, 'no-cover') then Continue;
     if StartsStr('//', Value) then
       Value := Copy(Origin, 1, Pos(':', Origin)) + Value
     else if not TRegEx.IsMatch(Value, '^[a-zA-Z][a-zA-Z0-9+.-]*:') then
@@ -859,6 +1053,28 @@ begin
       '" rating-source="' + Sources[Index] + '"');
   end;
 end;
+// "ffmpeg http://…", "ffrt3 http://…", "auto /media/…": the address after the
+// player word.
+function StreamPart(const Command: string): string;
+begin
+  Result := Trim(Command);
+  var Gap := Pos(' ',Result);
+  if Gap=0 then Exit;
+  var Rest := Trim(Copy(Result,Gap+1,MaxInt));
+  if StartsText('http://',Rest) or StartsText('https://',Rest) or StartsStr('/',Rest) or StartsStr('?',Rest) then
+    Result := Rest;
+end;
+
+// A list address that already names a real server; localhost is an order to
+// the portal, never a place to play from.
+function PortalStream(const Command: string): string;
+begin
+  Result := StreamPart(Command);
+  if not IsHTTPReference(Result) or
+    TRegEx.IsMatch(Result,'^https?://(?:localhost|127\.|0\.0\.0\.0|\[)',[roIgnoreCase]) or
+    TRegEx.IsMatch(Result,'stream=(?:&|$)',[roIgnoreCase]) then Result := '';
+end;
+
 function TPlaylistRequest.StalkerContent(HTTP: THTTPClient): string;
 var Endpoint, Base, Token: string;
     Root, Link: TJSONValue; Output: TStringBuilder;
@@ -867,7 +1083,7 @@ var Endpoint, Base, Token: string;
   var Profile:TStalkerProfile;
   var ProfileIdentity:string;
   var Session:TStalkerSession;
-  function FetchResponse(const Query: string): TJSONValue;
+  function FetchOnce(const Query: string): TJSONValue;
   var Data: TBoundedStream; Response: IHTTPResponse; Bytes: UTF8String;
   begin
     var Started := GetTickCount64;
@@ -880,8 +1096,22 @@ var Endpoint, Base, Token: string;
     var Success := False;
     Data := TBoundedStream.Create(FResponseLimit);
     try
-      Response := HTTP.Get(Endpoint + '?' + Query + '&JsHttpRequest=1-xml', Data);
+      var Address := StalkerAddress(Endpoint);
+      try
+        Response := HTTP.Get(Address + '?' + Query + '&JsHttpRequest=1-xml', Data);
+      except
+        on E: ENetException do raise EIPTVUnreachable.Create('The portal did not answer.');
+      end;
       FLastHTTPStatus := Response.StatusCode;
+      if (FLastHTTPStatus = 301) or (FLastHTTPStatus = 302) or (FLastHTTPStatus = 307) or (FLastHTTPStatus = 308) then
+      begin
+        if MoveStalkerAddress(Endpoint, Address, Response.HeaderValue['Location']) then
+          raise EIPTVBusy.Create('The portal moved.');
+        raise EIPTVEndpoint.Create('The portal endpoint is unavailable.');
+      end;
+      if (FLastHTTPStatus = 408) or (FLastHTTPStatus = 429) or (FLastHTTPStatus = 500) or
+         ((FLastHTTPStatus >= 502) and (FLastHTTPStatus < 600)) then
+        raise EIPTVBusy.Create('The portal is busy.');
       Received := GetTickCount64;
 {$IFDEF LIVE_END_QA}
       if (FCommand <> '') and ContainsText(Query, 'action=create_link&') then
@@ -899,6 +1129,7 @@ var Endpoint, Base, Token: string;
       begin FLastHTTPStatus := 401; raise EIPTVAuthorization.Create('Source authorization failed.'); end;
       Result := TJSONObject.ParseJSONValue(UTF8ToString(Bytes));
       if Result = nil then raise EIPTVEndpoint.Create('The portal returned an invalid response.');
+      SettlePortalList(Result,Query);
       if ProviderAuthExpired(Result) then
       begin
         Result.Free; Result := nil; FLastHTTPStatus := 401;
@@ -922,12 +1153,50 @@ var Endpoint, Base, Token: string;
       Data.Free;
     end;
   end;
+  function FetchResponse(const Query: string): TJSONValue;
+  const Pauses: array[0..3] of Cardinal = (350, 1200, 2500, 4500);
+  begin
+    var Account := Base+'|'+UpperCase(Trim(FMAC));
+    for var Attempt := 0 to High(Pauses) do
+    begin
+      // Playback never waits for its turn; a live list read page by page has
+      // its own window of requests.
+      EnterStalkerGate(Account, FBackground, (FCommand<>'') or ContainsText(Query,'type=itv&action=get_ordered_list'),
+        FIsCurrent, FRequestDeadline);
+      var Refused := False; var Silent := False;
+      try
+        try
+          Exit(FetchOnce(Query));
+        except
+          on E: Exception do
+          begin
+            var Shared := False;
+            Silent := E is EIPTVUnreachable;
+            GStalkerLock.Enter;
+            try Shared := StalkerGateFor(Account).Busy > 1; finally GStalkerLock.Leave; end;
+            Refused := (E is EIPTVBusy) or (Shared and ((FLastHTTPStatus = 403) or (E is EIPTVUnreachable)));
+            // Alone and still no answer: one more try is enough.
+            var Again := Refused or ((E is EIPTVUnreachable) and (Attempt = 0));
+            if not Again or (Attempt = High(Pauses)) or (Assigned(FIsCurrent) and not FIsCurrent()) then raise;
+            if (FLastHTTPStatus >= 301) and (FLastHTTPStatus <= 308) then Refused := False;
+          end;
+        end;
+      finally LeaveStalkerGate(Account, Refused, Silent); end;
+      var Until_ := GetTickCount64 + Pauses[Attempt];
+      while GetTickCount64 < Until_ do
+      begin
+        if Assigned(FIsCurrent) and not FIsCurrent() then Abort;
+        Sleep(20);
+      end;
+    end;
+    raise EIPTVBusy.Create('The portal is busy.');
+  end;
   procedure Authenticate(const RejectedToken:string; AllowTokenFree:Boolean = False);
   var SavedDeadline:UInt64; SavedLimit:Int64; SavedConnect,SavedResponse:Integer;
   begin
     var Digest := THashSHA2.GetHashString(SessionKey);
     var AuthLock := GStalkerAuthLocks[StrToInt('$' + Copy(Digest, 1, 2)) mod Length(GStalkerAuthLocks)];
-    var LockDeadline := GetTickCount64+60000;
+    var LockDeadline := GetTickCount64+120000;
     while not AuthLock.TryEnter do
     begin
       if Assigned(FIsCurrent) and not FIsCurrent() then Abort;
@@ -939,9 +1208,9 @@ var Endpoint, Base, Token: string;
     SavedDeadline := FRequestDeadline; SavedLimit := FResponseLimit;
     SavedConnect := HTTP.ConnectionTimeout; SavedResponse := HTTP.ResponseTimeout;
     try
-      if FRequestDeadline=0 then FRequestDeadline := GetTickCount64+60000;
+      if FRequestDeadline=0 then FRequestDeadline := GetTickCount64+120000;
       FResponseLimit := 512*1024;
-      HTTP.ConnectionTimeout := 3000; HTTP.ResponseTimeout := 5000;
+      HTTP.ConnectionTimeout := 10000; HTTP.ResponseTimeout := 25000;
       if Assigned(FIsCurrent) and not FIsCurrent() then Abort;
       if TryGetStalkerSession(SessionKey,Session) and
         ((Session.TokenFree and AllowTokenFree) or
@@ -979,16 +1248,23 @@ var Endpoint, Base, Token: string;
           on E:EAbort do raise;
           on E:EIPTVAuthorization do ; // Auth-required: perform the real flow.
           on E:EIPTVEndpoint do ; // A VOD-only endpoint may still authenticate.
+          on E:EIPTVUnreachable do raise; // The host is silent: other paths would be too.
+          on E:EIPTVBusy do raise;
           on E:Exception do raise EIPTVEndpoint.Create('Portal classification unavailable.');
         end;
       end;
       var Handshake := FetchResponse('type=stb&action=handshake&token=&prehash='+
         THashSHA1.GetHashString(UpperCase(Trim(FMAC))));
-      try Token := Handshake.GetValue<string>('js.token', ''); finally Handshake.Free; end;
+      try Token := PortalText(Handshake,'js.token'); finally Handshake.Free; end;
       if (Token='') or (Length(Token)>4096) or TRegEx.IsMatch(Token,'[\x00-\x20\x7F]') then
         raise EIPTVEndpoint.Create('The portal handshake returned an invalid token.');
       HTTP.CustomHeaders['Authorization'] := 'Bearer ' + Token;
-      var ProfileQuery := 'type=stb&action=get_profile';
+      // The fields a MAG box always sends; many portals keep the films and
+      // series closed, or refuse the account, when the model is missing.
+      var ProfileQuery := 'type=stb&action=get_profile&hd=1&num_banks=2&stb_type=MAG250&client_type=STB'+
+        '&image_version=218&video_out=hdmi&hw_version=1.7-BD-00&not_valid_token=0'+
+        '&ver='+EncodeProviderComponent('ImageDescription: 0.2.18-r14-pub-250; ImageDate: Fri Jan 15 15:20:44 EET 2016; '+
+          'PORTAL version: 5.6.1; API Version: JS API version: 328; STB API version: 134; Player Engine version: 0x566');
       if Profile.Serial<>'' then ProfileQuery := ProfileQuery+'&sn='+EncodeProviderComponent(Profile.Serial);
       if Profile.DeviceID<>'' then ProfileQuery := ProfileQuery+'&device_id='+EncodeProviderComponent(Profile.DeviceID);
       if Profile.DeviceID2<>'' then ProfileQuery := ProfileQuery+'&device_id2='+EncodeProviderComponent(Profile.DeviceID2);
@@ -1229,7 +1505,7 @@ var Endpoint, Base, Token: string;
               for var Entry in TJSONArray(Metadata.FindValue('js')) do
               begin
                 var CatID := ProviderJSONText(Entry,'id');
-                var CatTitle := Entry.GetValue<string>('title',MediaKind);
+                var CatTitle := PortalText(Entry,'title',MediaKind);
                 CategoryNames.AddOrSetValue(CatID, CatTitle);
                 if (CatID <> '') and (CatID <> '*') and (CatTitle <> '') and not SameText(CatTitle, 'All') then
                   CategoryLines.Add(CatID + #9 + CatTitle);
@@ -1349,12 +1625,11 @@ var Endpoint, Base, Token: string;
             if (FCompatibilityLimit>0) and (Seen.Count>=FCompatibilityLimit) then
             begin PageTruncated := True; Break; end;
             var Key := ProviderJSONText(Entry,'id');
-            var Title := ProviderJSONText(Entry,'name');
+            var Title := PortalText(Entry,'name',PortalText(Entry,'o_name'));
             if (Key = '') or (Title = '') or Seen.ContainsKey(Key) or
                (((PortalType='radio') or (PortalType='itv')) and (ProviderJSONText(Entry,'cmd')='')) then Continue;
             if (Length(Key)>512) or (Length(Title)>4096) or
-              (Length(ProviderJSONText(Entry,'cmd'))>16384) then
-              raise EConvertError.Create('Provider catalog field size limit exceeded.');
+              (Length(ProviderJSONText(Entry,'cmd'))>16384) then Continue;
             Seen.Add(Key, True);
             Inc(Added);
             var Posters := PortalArtworkCandidates(Entry, Base, ['cover', 'poster_url', 'screenshot_uri', 'movie_image', 'info.movie_image', 'logo', 'stream_icon']);
@@ -1372,13 +1647,13 @@ var Endpoint, Base, Token: string;
             else if not CategoryNames.TryGetValue(ProviderJSONText(Entry,'category_id',ProviderJSONText(Entry,'tv_genre_id')), GroupTitle) then
               GroupTitle := MediaKind;
             var Kind := MediaKind;
-            if (PortalType<>'radio') and (Entry.GetValue<string>('is_series','0') = '1') then Kind := 'Series';
+            if (PortalType<>'radio') and PortalYes(Entry,'is_series') then Kind := 'Series';
             var Cmd := ProviderJSONText(Entry,'cmd');
             var Synopsis := '';
             if Kind = 'Series' then
             begin
-              Synopsis := Entry.GetValue<string>('description', '');
-              if Synopsis = '' then Synopsis := Entry.GetValue<string>('plot', '');
+              Synopsis := PortalText(Entry,'description');
+              if Synopsis = '' then Synopsis := PortalText(Entry,'plot');
               if Synopsis <> '' then
                 Synopsis := ' synopsis="' + TNetEncoding.URL.Encode(Copy(Synopsis, 1, 600)) + '"';
             end;
@@ -1537,12 +1812,13 @@ begin
     if Endpoint<>Base+'/portal.php' then Candidates := Candidates+[Base+'/portal.php'];
     if Endpoint<>Base+'/server/load.php' then Candidates := Candidates+[Base+'/server/load.php'];
     if not EndsText('/stalker_portal',Base) then Candidates := Candidates+[Base+'/stalker_portal/server/load.php'];
+    Candidates := Candidates+[Base+'/c/portal.php'];
   end;
   var Connected := False;
   var OldConnect := HTTP.ConnectionTimeout; var OldResponse := HTTP.ResponseTimeout;
   var OldLimit := FResponseLimit;
-  FRequestDeadline := GetTickCount64+60000; FResponseLimit := 512*1024;
-  HTTP.ConnectionTimeout := 3000; HTTP.ResponseTimeout := 5000;
+  FRequestDeadline := GetTickCount64+120000; FResponseLimit := 512*1024;
+  HTTP.ConnectionTimeout := 10000; HTTP.ResponseTimeout := 25000;
   try
     for var Candidate in Candidates do
     begin
@@ -1564,8 +1840,8 @@ begin
   if not Connected then raise EConvertError.Create('No compatible portal endpoint was found.');
   if FRawQuery<>'' then
   begin
-    FRequestDeadline := GetTickCount64+30000; FResponseLimit := 8*Int64(1024)*1024;
-    HTTP.ResponseTimeout := 15000;
+    FRequestDeadline := GetTickCount64+90000; FResponseLimit := 8*Int64(1024)*1024;
+    HTTP.ResponseTimeout := 25000;
     Root := Fetch(FRawQuery);
     try Exit(Root.ToJSON); finally Root.Free; end;
   end;
@@ -1602,14 +1878,25 @@ begin
     finally Archive.Free;end;
   end;
   if FCommand <> '' then
+  try
     Link := Fetch('type=' + LinkType + '&action=create_link&cmd=' +
       EncodeStalkerCommand(FCommand) + EpisodeParam);
+  except
+    on E:Exception do
+    begin
+      if (E is EAbort) or (Assigned(FIsCurrent) and not FIsCurrent()) or (EpisodeParam<>'') then raise;
+      // The address the list itself gave is playable without a fresh link.
+      Result := PortalStream(FCommand);
+      if Result='' then raise;
+      Exit;
+    end;
+  end;
   if FCommand <> '' then
   begin
     try
-      Result := Link.GetValue<string>('js.cmd', '').Trim;
-      if StartsText('ffmpeg ', Result) then Delete(Result, 1, 7);
-      if StartsText('ffrt ', Result) then Delete(Result, 1, 5);
+      Result := StreamPart(PortalText(Link,'js.cmd'));
+      if StartsStr('/',Result) then Result := Base+Result
+      else if StartsStr('?',Result) and IsHTTPReference(StreamPart(FCommand)) then Result := StreamPart(FCommand)+Result;
       // Some Stalker portals return &stream=& (empty) from create_link when cmd already contains stream=<id>.
       if (Pos('stream=&', Result) > 0) or EndsText('stream=', Result) then
       begin
@@ -1629,6 +1916,8 @@ begin
           end;
         end;
       end;
+      if not StartsText('http://', Result) and not StartsText('https://', Result) and (EpisodeParam='') then
+        Result := PortalStream(FCommand);
       if not StartsText('http://', Result) and not StartsText('https://', Result) then
         raise EConvertError.Create('The portal did not provide a playable stream.');
     finally Link.Free; end;
@@ -1654,14 +1943,14 @@ begin
           begin
             var Initial := Root.FindValue('js.data');
             if not (Initial is TJSONArray) then raise EConvertError.Create('Invalid title details.');
-            var Total := Root.GetValue<Integer>('js.total_items',-1);
+            var Total := StrToIntDef(ProviderJSONText(Root,'js.total_items'),-1);
             if (Total < -1) or (Total>100000) then raise EConvertError.Create('Invalid season total.');
             var OutRoot := TJSONObject.Create;
             var Seen := TDictionary<string,Boolean>.Create;
             try
               var Body := TJSONObject.Create;
               OutRoot.AddPair('js',Body);
-              Body.AddPair('description',Root.GetValue<string>('js.description',''));
+              Body.AddPair('description',PortalText(Root,'js.description'));
               var AllRows := TJSONArray.Create;
               Body.AddPair('data',AllRows);
               var Page := 1;
@@ -1698,12 +1987,12 @@ begin
             for var Entry in TJSONArray(Root.FindValue('js.data')) do
             begin
               Inc(FPageRows);
-              if Entry.GetValue<string>('id', '') <> FTitleID then Continue;
-              var MovieCommand := Entry.GetValue<string>('cmd', '').Trim;
+              if PortalText(Entry,'id') <> FTitleID then Continue;
+              var MovieCommand := PortalText(Entry,'cmd');
               if MovieCommand = '' then Continue;
               Output.AppendLine('#EXTINF:-1 provider-id="' + FCatalogType + '/' +
                 TNetEncoding.URL.Encode(FTitleID) + '",' +
-                CleanPlaylistField(Entry.GetValue<string>('name', 'Movie')));
+                CleanPlaylistField(PortalText(Entry,'name','Movie')));
               Output.AppendLine('stalker-cmd://' + TNetEncoding.URL.Encode('vod:' + MovieCommand));
               Break;
             end;
@@ -1719,8 +2008,8 @@ begin
           if Root.FindValue('js') is TJSONArray then
             for var Entry in TJSONArray(Root.FindValue('js')) do
             begin
-              var CatId := Entry.GetValue<string>('id', '').Trim;
-              var CatTitle := Entry.GetValue<string>('title', '').Trim;
+              var CatId := PortalText(Entry,'id');
+              var CatTitle := PortalText(Entry,'title');
               if (CatId <> '') and (CatId <> '*') and (CatTitle <> '') and not SameText(CatTitle, 'All') then
                 Output.AppendLine(CatId + #9 + CatTitle);
             end;
@@ -2608,10 +2897,68 @@ begin
     (AContentLength>FResponseLimit) or (AReadCount>FResponseLimit);
 end;
 
+type
+  TIdleClient = record
+    Host: string; Client: THTTPClient; Tick: UInt64;
+  end;
+var GIdleClients: TList<TIdleClient> = nil;
+
+function PortalHost(const URL: string): string;
+begin
+  try
+    var Parts := TURI.Create(URL);
+    Result := LowerCase(Parts.Scheme+'://'+Parts.Host)+':'+IntToStr(Parts.Port);
+  except Result := ''; end;
+end;
+
+// A set-top box keeps its connection to the portal open. A new connection for
+// every request is slower and looks like an attack to the portal's firewall.
+function TakePortalClient(const Host: string): THTTPClient;
+begin
+  Result := nil;
+  GStalkerLock.Enter;
+  try
+    if GIdleClients<>nil then
+      for var I := GIdleClients.Count-1 downto 0 do
+      begin
+        var Idle := GIdleClients[I];
+        var Old := GetTickCount64-Idle.Tick>40000;
+        if not Old and ((Result<>nil) or (Idle.Host<>Host)) then Continue;
+        GIdleClients.Delete(I);
+        if Old then Idle.Client.Free else Result := Idle.Client;
+      end;
+  finally GStalkerLock.Leave; end;
+  if Result=nil then Result := THTTPClient.Create;
+end;
+
+procedure KeepPortalClient(const Host: string; Client: THTTPClient);
+begin
+  Client.OnReceiveData := nil;
+  GStalkerLock.Enter;
+  try
+    if GIdleClients=nil then GIdleClients := TList<TIdleClient>.Create;
+    if (Host<>'') and (GIdleClients.Count<4) then
+    begin
+      var Idle: TIdleClient;
+      Idle.Host := Host; Idle.Client := Client; Idle.Tick := GetTickCount64;
+      GIdleClients.Add(Idle); Client := nil;
+    end;
+  finally GStalkerLock.Leave; end;
+  Client.Free;
+end;
+
 procedure TPlaylistRequest.Execute;
 var HTTP:THTTPClient; Output:TList<TIPTVCatalogItem>;
 begin
-  HTTP := THTTPClient.Create; Output := nil;
+  var Host := '';
+  if FMAC<>'' then
+  begin
+    Host := PortalHost(FURL); HTTP := TakePortalClient(Host);
+    HTTP.AllowCookies := False;
+    HTTP.AutomaticDecompression := [THTTPCompressionMethod.GZip, THTTPCompressionMethod.Deflate];
+  end
+  else HTTP := THTTPClient.Create;
+  Output := nil;
   try
     try
       HTTP.ConnectionTimeout := 8000; HTTP.ResponseTimeout := 20000;
@@ -2656,11 +3003,15 @@ begin
       FTotalCount := Details.Count; FPartialCatalog := FTotalCount>Length(FItems);
     except
       on E:EIPTVAuthorization do FError := 'Source authorization failed.';
+      on E:EIPTVUnreachable do FError := 'The portal did not answer. Check the address and your internet connection.';
+      on E:EIPTVBusy do FError := 'The portal is busy or allows one connection only. Close it on other devices and try again.';
       on E:Exception do FError := 'Unable to load the playlist. Check the address and connection.'
         {$IFDEF QA_HOOK}+' ['+E.ClassName+': '+E.Message+'] '+FTimings{$ENDIF};
     end;
   finally
-    Output.Free; HTTP.Free; TInterlocked.Exchange(FFinished,1);
+    Output.Free;
+    if (Host<>'') and (FError='') and (FLastHTTPStatus=200) then KeepPortalClient(Host,HTTP) else HTTP.Free;
+    TInterlocked.Exchange(FFinished,1);
   end;
 end;
 
@@ -2819,81 +3170,37 @@ begin
   Probe('series');
 end;
 
-procedure ProbeStalkerCategoryTotals(const Portal, MAC: string;
-  const Items: TArray<string>; const IsCurrent: TFunc<Boolean>;
-  const OnCount: TProc<string, string, Integer>);
-const ProbeWorkers = 4;
-begin
-  if (Length(Items) = 0) or not IsCurrent() then Exit;
-  // Dedicated short-lived workers (not the 2-worker IPTV pool, which must stay
-  // free for page loads and playback). Items are "kind<TAB>categoryID" in the
-  // order they should appear; four requests run at a time.
-  var Cursor: PInteger;
-  New(Cursor); Cursor^ := 0;
-  var Remaining: PInteger;
-  New(Remaining); Remaining^ := Min(ProbeWorkers, Length(Items));
-  for var W := 1 to Remaining^ do
-    TThread.CreateAnonymousThread(
-      procedure
-      begin
-        try
-          while IsCurrent() do
-          begin
-            var I := TInterlocked.Increment(Cursor^) - 1;
-            if I >= Length(Items) then Break;
-            var Tab := Pos(#9, Items[I]);
-            if Tab <= 1 then Continue;
-            var Kind := Copy(Items[I], 1, Tab - 1);
-            var CategoryID := Copy(Items[I], Tab + 1, MaxInt);
-            try
-              var Worker := TPlaylistRequest.CreateStalker(Portal, MAC, '', nil);
-              var Request: IPlaylistRequest := Worker;
-              Worker.FCatalogType := Kind;
-              Worker.FRawQuery := BuildStalkerCatalogQuery(Kind, CategoryID, 1);
-              Worker.FIsCurrent := IsCurrent;
-              Request.Execute;
-              if IsCurrent() and (Request.ErrorText='') and (Request.Content<>'') then
-              begin
-                var Root := TJSONObject.ParseJSONValue(Request.Content);
-                try
-                  var Total := -1;
-                  if Assigned(Root) then Total := StrToIntDef(ProviderJSONText(Root,'js.total_items'),-1);
-                  if (Total=0) and HasKnownItems(Portal, MAC, Kind, CategoryID) then Total := -1;
-                  if (Total>=0) and (Total<=1000000) then
-                  begin
-                    OnCount(Kind, CategoryID, Total);
-                    SaveCountSummary(Portal, MAC, Kind, CategoryID, Total);
-                  end;
-                finally Root.Free; end;
-              end;
-            except
-              // A failed count is only a missing tag; continue with the next.
-            end;
-          end;
-        finally
-          if TInterlocked.Decrement(Remaining^) = 0 then
-          begin Dispose(Cursor); Dispose(Remaining); end;
-        end;
-      end).Start;
-end;
-
 procedure LoadStalkerCategories(const Portal, MAC: string;
   const OnCategories: TProc<string, string>; const IsCurrent: TFunc<Boolean>);
   procedure Start(const PortalType, MediaKind: string);
   begin
-    QueueProviderWork(
+    // Its own thread: it may have to wait and ask again, and a section
+    // without its categories stays closed to the viewer.
+    TThread.CreateAnonymousThread(
       procedure
       begin
-        if not IsCurrent() then Exit;
-        var Worker := TPlaylistRequest.CreateStalker(Portal, MAC, '', nil);
-        var Request: IPlaylistRequest := Worker;
-        Worker.FCatalogType := PortalType;
-        Worker.FCategoriesOnly := True;
-        Worker.FIsCurrent := IsCurrent;
-        Request.Execute;
-        if IsCurrent() and (Request.ErrorText = '') and (Request.Content <> '') then
-          OnCategories(MediaKind, Request.Content);
-      end);
+        for var Attempt := 0 to 3 do
+        begin
+          if not IsCurrent() then Exit;
+          var Worker := TPlaylistRequest.CreateStalker(Portal, MAC, '', nil);
+          var Request: IPlaylistRequest := Worker;
+          Worker.FCatalogType := PortalType;
+          Worker.FCategoriesOnly := True;
+          Worker.FIsCurrent := IsCurrent;
+          Request.Execute;
+          if not IsCurrent() then Exit;
+          if Request.ErrorText = '' then
+          begin
+            if Request.Content <> '' then OnCategories(MediaKind, Request.Content);
+            Exit;
+          end;
+          for var Step := 1 to 20*(Attempt+1) do
+          begin
+            if not IsCurrent() then Exit;
+            Sleep(100);
+          end;
+        end;
+      end).Start;
   end;
 begin
   Start('vod', 'Movies / VOD');
@@ -3222,12 +3529,17 @@ initialization
   GStalkerCountLock := TCriticalSection.Create;
 
 finalization
+  if GIdleClients<>nil then
+    for var Idle in GIdleClients do Idle.Client.Free;
+  FreeAndNil(GIdleClients);
   FreeAndNil(GStalkerGuides);
   for var Index := Low(GStalkerGuideLocks) to High(GStalkerGuideLocks) do
     FreeAndNil(GStalkerGuideLocks[Index]);
   FreeAndNil(GStalkerMetadata);
   FreeAndNil(GStalkerCountLock);
   FreeAndNil(GStalkerSessions);
+  FreeAndNil(GStalkerGates);
+  FreeAndNil(GStalkerMoves);
   FreeAndNil(GStalkerLock);
   for var Index := Low(GStalkerAuthLocks) to High(GStalkerAuthLocks) do
     FreeAndNil(GStalkerAuthLocks[Index]);

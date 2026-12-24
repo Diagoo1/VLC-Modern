@@ -42,6 +42,7 @@ type
     FLyric: TFunc<string>;
     FLyricShown: string;
     FRightToLeft: Boolean;
+    FRounded: Boolean;
     // Projection of the preview canvas onto the control, set for each frame.
     FScale, FLeft, FTop, FYawCos, FYawSin, FPitchCos, FPitchSin: Double;
     procedure Tick(Sender: TObject);
@@ -62,6 +63,7 @@ type
     procedure Paint; override;
     procedure Resize; override;
   public
+    property Rounded: Boolean read FRounded write FRounded;
     constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
     procedure Activate(AScreen: TAudioScreen);
@@ -80,6 +82,8 @@ type
   end;
 
 implementation
+
+uses CurvedControls;
 
 const
   GoldenAngle = 2.39996;
@@ -305,7 +309,7 @@ begin
     FBuffer.Canvas.FillRect(Rect(0, 0, W, H));
     var G := TGPGraphics.Create(FBuffer.Canvas.Handle);
     try
-      G.SetSmoothingMode(SmoothingModeAntiAlias);
+      G.SetSmoothingMode(SmoothingModeAntiAlias); G.SetSmoothingMode(SmoothingModeAntiAlias8x8);
       PaintShapes(G, W, H);
     finally G.Free; end;
     var Second := FArtist;
@@ -314,6 +318,7 @@ begin
     if H < S(300) then Size := 10;
     PaintText(FBuffer.Canvas, Rect(S(14), S(8), W - S(14), S(130)), Size, False, Second);
   end;
+  if FRounded then PaintPictureCorners(FBuffer.Canvas.Handle, W, H, S(PictureRadius));
   BitBlt(Canvas.Handle, 0, 0, W, H, FBuffer.Canvas.Handle, 0, 0, SRCCOPY);
   QueryPerformanceCounter(After);
   FPaintMs := FPaintMs * 0.8 + (After - Before) * 1000 / Frequency * 0.2;
@@ -640,38 +645,38 @@ begin
   if FCover <> nil then
   begin
     if FArt.Width <> Side then BuildArt(Side);
-    var State := SaveDC(Canvas.Handle);
+    // Painted as a round shape: a clip region would leave steps at the corners.
+    var Shown := TGPBitmap.Create(FArt.Handle, FArt.Palette);
+    var G := TGPGraphics.Create(Canvas.Handle);
+    var Path := TGPGraphicsPath.Create;
+    var Cover := TGPTextureBrush.Create(Shown, WrapModeTileFlipXY);
     try
-      var Clip := CreateRoundRectRgn(Art.Left, Art.Top, Art.Right + 1, Art.Bottom + 1,
-        Round(R * 2), Round(R * 2));
-      SelectClipRgn(Canvas.Handle, Clip);
-      DeleteObject(Clip);
-      BitBlt(Canvas.Handle, Art.Left, Art.Top, Side, Side, FArt.Canvas.Handle, 0, 0, SRCCOPY);
-    finally RestoreDC(Canvas.Handle, State); end;
+      G.SetSmoothingMode(SmoothingModeAntiAlias); G.SetSmoothingMode(SmoothingModeAntiAlias8x8);
+      G.SetPixelOffsetMode(PixelOffsetModeHalf);
+      Path.AddArc(Art.Left, Art.Top, R * 2, R * 2, 180, 90);
+      Path.AddArc(Art.Right - R * 2, Art.Top, R * 2, R * 2, 270, 90);
+      Path.AddArc(Art.Right - R * 2, Art.Bottom - R * 2, R * 2, R * 2, 0, 90);
+      Path.AddArc(Art.Left, Art.Bottom - R * 2, R * 2, R * 2, 90, 90);
+      Path.CloseFigure;
+      Cover.TranslateTransform(Art.Left, Art.Top);
+      G.FillPath(Cover, Path);
+    finally Cover.Free; Path.Free; G.Free; Shown.Free; end;
   end
   else
   begin
     var G := TGPGraphics.Create(Canvas.Handle);
     var Path := TGPGraphicsPath.Create;
     var Fill := TGPSolidBrush.Create(MakeColor(46, 255, 255, 255));
-    var Note := TGPSolidBrush.Create(MakeColor(210, 255, 255, 255));
-    var Pen := TGPPen.Create(MakeColor(210, 255, 255, 255), Side * 0.032);
     try
-      G.SetSmoothingMode(SmoothingModeAntiAlias);
+      G.SetSmoothingMode(SmoothingModeAntiAlias); G.SetSmoothingMode(SmoothingModeAntiAlias8x8);
       Path.AddArc(Art.Left, Art.Top, R * 2, R * 2, 180, 90);
       Path.AddArc(Art.Right - R * 2, Art.Top, R * 2, R * 2, 270, 90);
       Path.AddArc(Art.Right - R * 2, Art.Bottom - R * 2, R * 2, R * 2, 0, 90);
       Path.AddArc(Art.Left, Art.Bottom - R * 2, R * 2, R * 2, 90, 90);
       Path.CloseFigure;
       G.FillPath(Fill, Path);
-      var K: Single := Side / 170; var X: Single := Art.Left; var Y: Single := Art.Top;
-      G.FillEllipse(Note, X + 56 * K, Y + 103 * K, 26 * K, 20 * K);
-      G.FillEllipse(Note, X + 96 * K, Y + 93 * K, 26 * K, 20 * K);
-      G.DrawLine(Pen, X + 79 * K, Y + 112 * K, X + 79 * K, Y + 60 * K);
-      G.DrawLine(Pen, X + 119 * K, Y + 102 * K, X + 119 * K, Y + 50 * K);
-      Pen.SetWidth(Side * 0.05);
-      G.DrawLine(Pen, X + 79 * K, Y + 60 * K, X + 119 * K, Y + 50 * K);
-    finally Pen.Free; Note.Free; Fill.Free; Path.Free; G.Free; end;
+      PaintMusicNote(G, Art.Left, Art.Top, Side, MakeColor(210, 255, 255, 255));
+    finally Fill.Free; Path.Free; G.Free; end;
   end;
   var Second := FSubtitle;
   if FLyricShown <> '' then Second := FLyricShown;

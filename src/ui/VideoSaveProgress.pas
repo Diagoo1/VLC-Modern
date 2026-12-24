@@ -2,18 +2,23 @@ unit VideoSaveProgress;
 
 interface
 
-uses PlayerChrome, CurvedControls, System.SysUtils, System.Classes, Vcl.Forms, Vcl.StdCtrls, Vcl.ComCtrls, OnlineVideoSave;
+uses PromptWindows, CurvedControls, System.SysUtils, System.Classes, Vcl.Graphics, OnlineVideoSave;
 
 type
-  TVideoSaveProgress = class(TPlayerWindow)
+  TVideoSaveProgress = class(TPromptWindow)
   private
-    FStatus: TLabel;
-    FBar: TPlayerProgress;
+    FPercent: Integer; // -1 before the first figure
+    FFailed: Boolean;
+    FWords: string;
     FCancel, FRetry: TPlayerTextButton;
     FRetryAction: TProc;
     procedure RetryClick(Sender: TObject);
     procedure CancelClick(Sender: TObject);
     procedure CancelOnClose(Sender: TObject; var CanClose: Boolean);
+    procedure Say(const Words: string);
+  protected
+    function Arrange: Integer; override;
+    procedure DrawSheet(Canvas: TCanvas); override;
   public
     Task: IOnlineVideoSave;
     constructor Create(AOwner: TComponent); override;
@@ -25,76 +30,82 @@ type
 
 implementation
 
-uses Winapi.Windows, PlayerDialogs, PlayerLanguage;
+uses Winapi.Windows, Winapi.GDIPAPI, Winapi.GDIPOBJ, System.Types, System.Math, PremiumParts, PlayerDialogs, PlayerLanguage, IconSets;
 
 constructor TVideoSaveProgress.Create(AOwner: TComponent);
 begin
-  inherited CreateNew(AOwner);
-  Caption := 'Saving YouTube Video';
-  Position := poOwnerFormCenter;
-  BorderStyle := bsDialog;
-  ClientWidth := 440;
-  ClientHeight := 160;
-
-  FStatus := TLabel.Create(Self);
-  FStatus.Parent := Self;
-  FStatus.SetBounds(24, 24, 392, 24);
-  if PlayerIsArabic then
-  begin
-    FStatus.AutoSize := False;
-    FStatus.Alignment := taRightJustify;
-  end;
-  FStatus.Caption := Translate('Connecting...');
-
-  FBar := TPlayerProgress.Create(Self);
-  FBar.Parent := Self;
-  FBar.SetBounds(24, 59, 392, 8);
-  FBar.Max := 100;
-
-  FCancel := TPlayerTextButton.Create(Self);
-  FCancel.Parent := Self;
-  FCancel.SetBounds(295, 98, 120, 34);
-  FCancel.Caption := Translate('Cancel');
+  CreatePrompt(AOwner, Translate('Saving YouTube Video'), 360);
+  FPercent := -1;
+  FWords := Translate('Connecting...');
+  FCancel := Answer('Cancel', False, 0);
   FCancel.OnClick := CancelClick;
-  FRetry := TPlayerTextButton.Create(Self);
-  FRetry.Parent := Self;
-  FRetry.SetBounds(164, 98, 120, 34);
-  FRetry.Caption := 'Retry';
-  FRetry.Visible := False;
+  FRetry := Answer('Retry', True, 0);
   FRetry.OnClick := RetryClick;
+  FRetry.Visible := False;
   OnCloseQuery := CancelOnClose;
-  ApplyPlayerAppearance(Self, True);
+  Dress([]);
+end;
+
+function TVideoSaveProgress.Arrange: Integer;
+begin
+  Result := 30 + 104 + 18 + 28;
+  if FFailed then Result := 28 + 68 + 16 + 28;
+  Inc(Result, Max(20, Tall(FWords, 10, FWide - 56)) + 24);
+  Answers(Result, [FCancel, FRetry]);
+  Inc(Result, AnswerHeight + 24);
+end;
+
+procedure TVideoSaveProgress.DrawSheet(Canvas: TCanvas);
+begin
+  inherited;
+  var Y := 28 + 68 + 16;
+  if FFailed then DrawEmblem(Canvas, ugWarning, 28, ptCaution)
+  else
+  begin
+    Y := 30 + 104 + 18;
+    var U: Single := CurrentPPI / 96;
+    var X: Single := FSheet.Width / 2 - 48 * U;
+    var G := SmoothGraphics(Canvas.Handle);
+    var Ring := TGPPen.Create(MakeGDIColor(DP_COLOR_TEXT, 24), 7 * U);
+    var Done := TGPPen.Create(MakeGDIColor(DP_COLOR_ACCENT), 7 * U);
+    try
+      Done.SetStartCap(LineCapRound); Done.SetEndCap(LineCapRound);
+      G.DrawEllipse(Ring, X, 34 * U, 96 * U, 96 * U);
+      if FPercent > 0 then G.DrawArc(Done, X, 34 * U, 96 * U, 96 * U, -90, 3.6 * FPercent);
+      if FPercent < 0 then DrawUiGlyph(G, ugDownload, FSheet.Width / 2, 82 * U, 34 * U, MakeGDIColor(DP_COLOR_ACCENT));
+    finally Done.Free; Ring.Free; G.Free; end;
+    if FPercent >= 0 then DrawWords(Canvas, IntToStr(FPercent) + '%', Spot(28, 60, FWide - 56, 44), 18, DP_COLOR_TEXT, DT_CENTER, True, True);
+  end;
+  DrawWords(Canvas, Translate('Saving the video'), Spot(28, Y, FWide - 56, 26), 13, DP_COLOR_TEXT, DT_CENTER, True);
+  Passage(Canvas, FWords, Spot(28, Y + 28, FWide - 56, 100), 10, DP_COLOR_MUTED);
+end;
+
+procedure TVideoSaveProgress.Say(const Words: string);
+begin
+  FWords := Words;
+  FSheet.Invalidate;
 end;
 
 procedure TVideoSaveProgress.BeginAttempt;
 begin
-  FStatus.AutoSize := not PlayerIsArabic;
-  if PlayerIsArabic then
-  begin
-    FStatus.Width := FBar.Width;
-    FStatus.Alignment := taRightJustify;
-  end;
-  FStatus.WordWrap := False;
-  FStatus.Caption := Translate('Connecting...');
-  FBar.Visible := True;
-  FBar.Position := 0;
+  FFailed := False;
+  FPercent := -1;
+  Say(Translate('Connecting...'));
   FRetry.Visible := False;
   FCancel.Caption := Translate('Cancel');
   FCancel.Enabled := True;
+  Fit;
 end;
 
 procedure TVideoSaveProgress.ShowInterrupted(const Retry: TProc);
 begin
   FRetryAction := Retry;
-  FBar.Visible := False;
-  FStatus.AutoSize := False;
-  FStatus.WordWrap := True;
-  FStatus.Width := FBar.Width;
-  FStatus.Height := MulDiv(42, CurrentPPI, 96);
-  FStatus.Caption := Translate('The connection was interrupted. The incomplete download was removed.');
+  FFailed := True;
+  Say(Translate('The connection was interrupted. The incomplete download was removed.'));
   FCancel.Caption := Translate('Close');
   FCancel.Enabled := True;
   FRetry.Visible := True;
+  Fit;
 end;
 
 procedure TVideoSaveProgress.RetryClick(Sender: TObject);
@@ -111,24 +122,24 @@ begin
   if not FCancel.Enabled then Exit;
   if Percent < 0 then
   begin
-    FStatus.Caption := Translate('Downloading...');
+    Say(Translate('Downloading...'));
     Exit;
   end;
-  FBar.Position := Percent;
+  FPercent := Percent;
   if Percent = 100 then
-    FStatus.Caption := Translate('100% | Verifying MP4...')
+    Say(Translate('100% | Verifying MP4...'))
   else
   begin
     if RemainingSeconds < 0 then Estimate := Translate('Estimating time remaining...')
     else Estimate := Format(Translate('~%d:%.2d remaining'), [RemainingSeconds div 60, RemainingSeconds mod 60]);
-    FStatus.Caption := IntToStr(Percent) + '% | ' + Estimate;
+    Say(Estimate);
   end;
 end;
 
 procedure TVideoSaveProgress.RequestCancel;
 begin
   if Task <> nil then Task.Cancel;
-  FStatus.Caption := Translate('Cancelling...');
+  Say(Translate('Cancelling...'));
   FCancel.Enabled := False;
 end;
 

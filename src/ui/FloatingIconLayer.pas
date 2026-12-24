@@ -189,7 +189,7 @@ begin
       var Surface := TGPBitmap.Create(W, H, W * 4, PixelFormat32bppPARGB, Bits);
       var G := TGPGraphics.Create(Surface);
       try
-        G.SetSmoothingMode(SmoothingModeAntiAlias);
+        G.SetSmoothingMode(SmoothingModeAntiAlias); G.SetSmoothingMode(SmoothingModeAntiAlias8x8);
         G.SetPixelOffsetMode(PixelOffsetModeHighQuality);
         G.SetCompositingQuality(CompositingQualityHighQuality);
         for var I := 0 to High(FIcons) do
@@ -207,6 +207,14 @@ begin
           try G.FillRectangle(HitBrush, R.Left, R.Top, R.Width, R.Height); finally HitBrush.Free; end;
           G.SetCompositingQuality(CompositingQualityHighQuality);
           if I = FHot then Size := Size * 1.1;
+          if (I = FHot) and (FIcons[I].Kind = ikClose) then
+          begin
+            var Fill: Single := CloseButtonHover;
+            if I = FPressed then Fill := CloseButtonPress;
+            var Disc: Single := Min(R.Width, R.Height) - 3;
+            var RedBrush := TGPSolidBrush.Create(MakeGDIColor(CloseButtonRed, Round(255 * Fill)));
+            try G.FillEllipse(RedBrush, CX - Disc / 2, CY - Disc / 2, Disc, Disc); finally RedBrush.Free; end;
+          end;
           // Soft drop shadow so white icons stay readable on bright pictures.
           for var Step := 1 to 3 do
           begin

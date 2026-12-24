@@ -72,7 +72,9 @@ New-Item -ItemType Directory -Force (Join-Path $stage 'licenses') | Out-Null
 Copy-Item (Join-Path $src 'LICENSE') (Join-Path $stage 'licenses\VLCModern-GPL-3.0.txt') -Force
 Copy-Item (Join-Path $src 'COPYRIGHT.md') (Join-Path $stage 'licenses\VLCModern-COPYRIGHT.txt') -Force
 Copy-Item (Join-Path $src 'res\fonts\SidraPro-OFL.txt') (Join-Path $stage 'licenses\SidraPro-OFL.txt') -Force
-Copy-Item (Join-Path $src 'third_party\LUCIDE_LICENSE.txt') (Join-Path $stage 'licenses\LUCIDE_LICENSE.txt') -Force
+foreach ($name in 'LUCIDE_LICENSE', 'FLUENT_ICONS_LICENSE', 'MATERIAL_SYMBOLS_LICENSE', 'PHOSPHOR_LICENSE', 'MINGCUTE_LICENSE') {
+  Copy-Item (Join-Path $src "third_party\$name.txt") (Join-Path $stage "licenses\$name.txt") -Force
+}
 Copy-Item (Join-Path $src 'THIRD_PARTY_NOTICES.md') (Join-Path $stage 'licenses\THIRD_PARTY_NOTICES.md') -Force
 foreach ($n in 'LibVLC-COPYING.txt', 'RUNTIME_PROVENANCE.json') { $p = Join-Path $runtimeDir $n; if (Test-Path $p) { Copy-Item $p (Join-Path $stage "licenses\$n") -Force } }
 @"

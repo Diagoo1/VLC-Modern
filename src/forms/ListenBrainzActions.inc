@@ -1,5 +1,5 @@
 { ListenBrainz: send what is listened to (local audio files with artist+title tags).
-  Off by default: Preferences > Audio > "Enable ListenBrainz" ([Audio] ListenBrainzEnabled)
+  Off by default: Preferences > Network and TV > "Music on ListenBrainz" ([Audio] ListenBrainzEnabled)
   shows the Audio > ListenBrainz menu; nothing is sent while it is off.
   Included by MainForm.pas. Settings: [Audio] ListenBrainz (0/1),
   ListenBrainzToken (DPAPI-protected, bound to this Windows account). }

@@ -5,7 +5,7 @@ interface
 uses
   DockThemes, Winapi.Windows, Winapi.Messages, System.Classes, System.Types, System.SysUtils,
   System.UITypes, Vcl.Controls, Vcl.Graphics, Vcl.Forms, Vcl.StdCtrls, Vcl.Menus, Vcl.ExtCtrls,
-  Winapi.GDIPAPI, Winapi.GDIPOBJ, System.Math;
+  Winapi.GDIPAPI, Winapi.GDIPOBJ, System.Math, IconSets;
 
 type
   TPlayerProgress = class(TCustomControl)
@@ -118,11 +118,33 @@ var
 
 type
   // 1. Modern Vector Button with crisp GDI+ anti-aliased icon rendering
+  // The player's own set, then the families of IconSets in the same order.
+  TDockIcons = (diModern, diFluent, diFluentFilled, diMaterial, diPhosphor, diPhosphorFill,
+    diPhosphorDuotone, diMingCute);
+  TDockShape = (dhAutomatic, dhCircle, dhRounded, dhSquare);
+  TDockBack = (dbHover, dbAlways, dbNone);
+  TDockPlay = (dpFilled, dpTinted, dpOutlined, dpPlain);
+  // How the buttons of the control bar look; one for the whole program.
+  TDockLook = record
+    Icons: TDockIcons;
+    Shape: TDockShape;
+    Back: TDockBack;
+    Frame: Boolean;
+    IconSize: Integer; // 0 small, 1 normal, 2 large
+    AccentIcons: Boolean;
+    Play: TDockPlay;
+  end;
+
   TModernVectorButton = class(TGraphicControl)
   private
     FIsHovered: Boolean;
     FHoverAmount: Single;
     FHoverTimer: TTimer;
+    FPressAmount, FSwapAmount: Single;
+    FMotionAt: Double;
+    FOldIcon: TIconKind;
+    FHaloRoom: Integer;
+    FTile, FSoftAccent, FDockButton, FQuickHover: Boolean;
     FIsPressed: Boolean;
     FIsAccent: Boolean;
     FIsCircular: Boolean;
@@ -138,6 +160,8 @@ type
     procedure SetNavigationAuxHover(Value: Boolean);
     procedure SetCaptionPointSize(const Value: Single);
     procedure HoverTick(Sender: TObject);
+    procedure StartMotion;
+    procedure CMHitTest(var Msg: TCMHitTest); message CM_HITTEST;
     procedure SetIconKind(const Value: TIconKind);
     procedure SetPremiumIcon(const Value: Boolean);
     procedure SetIsAccent(const Value: Boolean);
@@ -156,6 +180,17 @@ type
   public
     // Stroke weight factor for outline icons (1 = default Size/12 pen).
     IconStrokeScale: Single;
+    // Free pixels around a round button for the halo; they do not take clicks.
+    // Resting tile behind the icon.
+    property Tile: Boolean read FTile write FTile;
+    // A see-through accent tile with an accent icon.
+    property SoftAccent: Boolean read FSoftAccent write FSoftAccent;
+    // Follows DockLook.
+    property DockButton: Boolean read FDockButton write FDockButton;
+    // The highlight leaves at once with the pointer.
+    property IsHovered: Boolean read FIsHovered;
+    property QuickHover: Boolean read FQuickHover write FQuickHover;
+    property HaloRoom: Integer read FHaloRoom write FHaloRoom;
     procedure DrawVectorIcon(G: TGPGraphics; Kind: TIconKind; CX, CY, Size: Single; PenColor, FillColor: TGPColor);
     constructor Create(AOwner: TComponent); override;
   published
@@ -190,12 +225,20 @@ type
   private
     FIsHovered: Boolean;
     FIsPressed: Boolean;
+    FFade: TTimer;
+    FFadeAt: Double;
     FIsAccent: Boolean;
     FCornerRadius: Single;
     FDefault, FCancel: Boolean;
     FFlat: Boolean;
     FEllipsisIcon: Boolean;
+    FHasGlyph, FIconOnly: Boolean;
+    FGlyph: TUiGlyph;
     FModalResult: TModalResult;
+    procedure SetIconOnly(Value: Boolean);
+    function InkColor: TColor;
+    procedure StartFade;
+    procedure FadeTick(Sender: TObject);
     procedure SetIsAccent(const Value: Boolean);
     procedure SetCornerRadius(const Value: Single);
     procedure SetDefault(Value: Boolean);
@@ -208,14 +251,20 @@ type
     procedure CMEnabledChanged(var Msg: TMessage); message CM_ENABLEDCHANGED;
     procedure CMTextChanged(var Msg: TMessage); message CM_TEXTCHANGED;
   protected
+    FHoverAmount, FPressAmount: Single;
     // A width change repaints everything; old pixels stayed on screen otherwise.
     procedure Resize; override;
     procedure Paint; override;
     procedure Click; override;
+    function MoveParts(Elapsed: Double): Boolean; virtual; // True while more is to come
     procedure MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer); override;
     procedure MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Integer); override;
     procedure KeyDown(var Key: Word; Shift: TShiftState); override;
   public
+    Danger: Boolean; // the main button of a deletion
+    procedure UseGlyph(Glyph: TUiGlyph); // an icon before the caption
+    function NeededWidth: Integer;       // with icon and caption
+    property IconOnly: Boolean read FIconOnly write SetIconOnly;
     constructor Create(AOwner: TComponent); override;
   published
     property Caption;
@@ -240,6 +289,8 @@ type
   TPlayerCheckBox = class(TPlayerTextButton)
   private
     FState: TCheckBoxState;
+    FKnob: Single;
+    procedure PaintSwitch;
     function GetChecked: Boolean;
     procedure SetChecked(Value: Boolean);
     procedure SetState(Value: TCheckBoxState);
@@ -247,6 +298,7 @@ type
   protected
     procedure Paint; override;
     procedure Click; override;
+    function MoveParts(Elapsed: Double): Boolean; override;
   published
     property Checked: Boolean read GetChecked write SetChecked stored False;
     property State: TCheckBoxState read FState write SetState default cbUnchecked;
@@ -292,6 +344,9 @@ type
     FIsDragging: Boolean;
     FHoverAmount: Single;
     FEase: TTimer;
+    FEaseAt, FGlideAt, FGlideMs: Double;
+    FShown, FGlideFrom: Single; // where the knob is drawn on its way to FPosition
+    FGliding: Boolean;
     FIsHovered: Boolean;
     FHoverPos: Single;
     FDragSeekX: Integer; // last X sent while dragging
@@ -306,6 +361,7 @@ type
     FTextColour, FTrackColour: TColor;
     FFontName: string;
     FRightToLeft: Boolean;
+    procedure MoveShown(OldPosition: Single; Limit: Double);
     procedure StartHoverEase;
     procedure EaseTick(Sender: TObject);
     procedure SetDockStyle(Value: TDockStyle);
@@ -337,6 +393,7 @@ type
     property RightToLeft: Boolean read FRightToLeft write FRightToLeft;
   published
     property Position: Single read FPosition write SetPosition;
+    property Shown: Single read FShown;
     property Buffered: Single read FBuffered write SetBuffered;
     property TotalTimeMs: Int64 read FTotalTimeMs write FTotalTimeMs;
     property IsDragging: Boolean read FIsDragging;
@@ -358,6 +415,14 @@ type
     FIsHovered: Boolean;
     FOnVolumeChange: TOnVolumeChangeEvent;
     FVertical: Boolean;
+    FMuted: Boolean;
+    FShown: Single; // the level drawn, on its way to the real one
+    FHoverAmount: Single;
+    FEase: TTimer;
+    FEaseAt: Double;
+    procedure Animate;
+    procedure EaseTick(Sender: TObject);
+    procedure SetMuted(Value: Boolean);
     procedure SetVolume(const Value: Integer);
     procedure CMMouseEnter(var Msg: TMessage); message CM_MOUSEENTER;
     procedure CMMouseLeave(var Msg: TMessage); message CM_MOUSELEAVE;
@@ -373,6 +438,9 @@ type
     procedure HandleMouseWheel(WheelDelta: Integer);
   published
     property Volume: Integer read FVolume write SetVolume default 100;
+    // The bar runs down to its end and stays closed; Volume is kept, and any
+    // change by the user opens it again.
+    property Muted: Boolean read FMuted write SetMuted default False;
     property IsDragging: Boolean read FIsDragging;
     property OnVolumeChange: TOnVolumeChangeEvent read FOnVolumeChange write FOnVolumeChange;
     // Same look, drawn bottom-to-top (mini player volume popup).
@@ -458,10 +526,88 @@ type
     class procedure DrawMenuItem(Sender: TObject; ACanvas: TCanvas; ARect: TRect; State: TOwnerDrawState);
   end;
 
+// Motion of small parts: measured time, fast start, soft landing.
+function MotionClock: Double; // milliseconds
+function MotionCurve(Progress: Single): Single;
+function MixColor(A, B: TColor; Amount: Single): TColor;
+
+// One rule for every button (owner): the pointer moves the colour one step
+// towards the text colour, a press one more equal step the same way. Accent
+// buttons take the same two steps. Nothing ever jumps back or turns black.
+function ButtonFill(Accent: Boolean; Hover, Press: Single): TColor;
+function ButtonEdge(Accent: Boolean; Hover, Press: Single): TColor;
+// What is chosen (capsule, menu row, list row, card) has one colour everywhere;
+// Near = 1 under the pointer.
+// The chosen row or tile: a calm neutral step above its surface, never a
+// coloured block or an outline.
+// A filled round shape in the brush colour of the canvas; GDI alone draws steps.
+procedure SmoothRound(Canvas: TCanvas; L, T, R, B, Diameter: Single);
+function SelectedFill(Near: Single = 0): TColor;
+// Keyboard focus is drawn only while the keyboard is being used.
+function ShowsFocus(Control: TWinControl): Boolean;
+var KeyboardInUse: Boolean = False;
+
+const
+  // Asks a drawn surface whether the client point in LParam is free of buttons
+  // and may move the window. Answer 1.
+  CM_DRAGSPOT = $0400 + $5C1;
+
+// True for a group box drawn as a card (SettingsCards), and the colour that
+// is behind a control.
+function CardParent(Control: TControl): Boolean;
+function ColorBehind(Control: TControl): TColor;
+
+// The answers of every window: at its end, Cancel first and the main one last,
+// both as wide as the longer words need (design units). One main button in the
+// accent colour, the others calm, red only where something is deleted. What
+// applies at once has no answers, and tools stand in the first line.
+const
+  AnswerHeight = 36;
+  AnswerGap = 10;
+  AnswerRadius = 10;
+function AnswerWidth(const Buttons: array of TPlayerTextButton): Integer;
+
+// Close buttons: a see-through red under the pointer; no rim, and the cross
+// keeps its own colour (owner).
+const
+  CloseButtonRed = TColor($005045FF); // #FF4550
+  CloseButtonHover = 0.3;
+  CloseButtonPress = 0.44;
+  // Title bar of every window: as tall as the one of Windows, with the player's
+  // own rounded buttons in it (owner).
+  TitleBarHeight = 32;
+  TitleButtonWidth = 30;
+  TitleButtonHeight = 26;
+  TitleButtonGap = 4;
+  TitleButtonEdge = 6;
+  TitleButtonRadius = 6;
+  DockIconScale: array[0..2] of Single = (0.86, 1, 1.18);
+
+var DockLook: TDockLook = (Icons: diModern; Shape: dhAutomatic; Back: dbHover; Frame: False;
+  IconSize: 1; AccentIcons: False; Play: dpFilled);
+
+// Two joined notes for music without a cover, centred in a square tile.
+procedure PaintMusicNote(G: TGPGraphics; X, Y, Side: Single; Colour: TGPColor);
+
+// The rounded frame of the picture: covers the four corners with the window
+// colour, smoothly. Radius in pixels.
+const PictureRadius = 14; // the same curve as the control bar
+procedure PaintPictureCorners(DC: HDC; W, H, Radius: Integer);
+// The same shape for what is not painted by the player (moving video).
+function PictureRegion(W, H, Radius: Integer): HRGN;
+
 // Utility functions
 function MakeGDIColor(DelphiColor: TColor; Alpha: Byte = 255): TGPColor;
 procedure PaintMediaSlider(DC: HDC; const Bounds: TRect; Position, Buffered, Zero: Single;
-  Vertical, Hovered, Enabled: Boolean; DPI: Integer; Boost: Single = 0);
+  Vertical, Hovered, Enabled: Boolean; DPI: Integer; Boost: Single = 0; Glow: Single = -1);
+// The room a switch with its words needs.
+function SwitchWidth(Box: TPlayerCheckBox): Integer;
+// The one switch of the program, 28 x 14 at 96 dpi, with its corner at X, Y.
+// At: 0 off, 1 on. Near: the pointer.
+procedure DrawSwitch(G: TGPGraphics; X, Y, U, At, Near: Single; Enabled, RTL: Boolean);
+// The one place and shape of the buttons at the top corner of every window:
+// Index 0 closes, 1 stands beside it.
+procedure PlaceTitleButton(Button: TModernVectorButton; Index, HostWidth: Integer);
 procedure EnableDwmRoundedCorners(Wnd: HWND);
 procedure EnableWindows11DarkMenus(AFormHandle: HWND);
 
@@ -477,6 +623,7 @@ uses PlayerLanguage, Winapi.ActiveX, PremiumIcons;
 var
   GCachedAppIcon: TGPBitmap = nil;
   GCachedAppIconName: string = '';
+  DrawingIcons: TDockIcons = diModern; // the set DrawDockIcon uses right now
 
 function MakeGDIColor(DelphiColor: TColor; Alpha: Byte = 255): TGPColor;
 var
@@ -486,8 +633,176 @@ begin
   Result := MakeColor(Alpha, GetRValue(RGBVal), GetGValue(RGBVal), GetBValue(RGBVal));
 end;
 
+function MotionClock: Double;
+var Counter, Frequency: Int64;
+begin
+  QueryPerformanceCounter(Counter);
+  QueryPerformanceFrequency(Frequency);
+  Result := Counter * 1000.0 / Frequency;
+end;
+
+function MotionCurve(Progress: Single): Single;
+begin
+  Progress := EnsureRange(Progress, 0.0, 1.0);
+  Result := 3 * Power(Progress, 2 / 3) - 2 * Progress;
+end;
+
+function MixColor(A, B: TColor; Amount: Single): TColor;
+begin
+  A := ColorToRGB(A); B := ColorToRGB(B);
+  Result := RGB(Round(GetRValue(A) + (GetRValue(B) - GetRValue(A)) * Amount),
+    Round(GetGValue(A) + (GetGValue(B) - GetGValue(A)) * Amount),
+    Round(GetBValue(A) + (GetBValue(B) - GetBValue(A)) * Amount));
+end;
+
+function ButtonFill(Accent: Boolean; Hover, Press: Single): TColor;
+begin
+  if Accent then
+    Result := MixColor(MixColor(DP_COLOR_ACCENT, DP_COLOR_ACCHOVER, MotionCurve(Hover)), DP_COLOR_ACCPRESS, MotionCurve(Press))
+  else Result := MixColor(DP_COLOR_SURFACE, DP_COLOR_TEXT, 0.085 + 0.06 * MotionCurve(Hover) + 0.06 * MotionCurve(Press));
+end;
+
+function ButtonEdge(Accent: Boolean; Hover, Press: Single): TColor;
+begin
+  Result := ButtonFill(Accent, Hover, Press);
+  if not Accent then Result := MixColor(Result, DP_COLOR_TEXT, 0.07);
+end;
+
+function SelectedFill(Near: Single): TColor;
+begin
+  Result := MixColor(DP_COLOR_ELEVATED, DP_COLOR_TEXT, 0.085 + 0.045 * Near);
+end;
+
+function ShowsFocus(Control: TWinControl): Boolean;
+begin
+  Result := KeyboardInUse and Control.HandleAllocated and Control.Focused;
+end;
+
+function CardParent(Control: TControl): Boolean;
+begin
+  Result := (Control is TCustomGroupBox) and (TCustomGroupBox(Control).HelpKeyword = 'card');
+end;
+
+function ColorBehind(Control: TControl): TColor;
+begin
+  Result := DP_COLOR_SURFACE;
+  var Host := Control.Parent;
+  if Control.HelpKeyword = 'oncard' then Result := DP_COLOR_ELEVATED // the card is drawn by its host
+  else if Host is TModernCardPanel then Result := TModernCardPanel(Host).CardColor
+  else if Host is TPanel then Result := TPanel(Host).Color
+  else if CardParent(Host) then Result := DP_COLOR_ELEVATED
+  else if Host is TCustomForm then Result := TCustomForm(Host).Color;
+end;
+
+function AnswerWidth(const Buttons: array of TPlayerTextButton): Integer;
+begin
+  Result := 104;
+  for var Button in Buttons do
+    if (Button <> nil) and Button.Visible then
+    begin
+      Button.CornerRadius := AnswerRadius;
+      Result := Max(Result, MulDiv(Button.NeededWidth, 96, Button.CurrentPPI) + 12);
+    end;
+end;
+
+procedure PaintMusicNote(G: TGPGraphics; X, Y, Side: Single; Colour: TGPColor);
+// One closed shape, so a see-through colour stays even where the parts meet.
+const
+  // Drawn on a 24-unit grid: stem, beam, stem.
+  Outline: array[0..7, 0..2] of Single = ( // X, Y, corner radius
+    (8.3, 18.2, 0), (8.3, 5.9, 1.3), (20.5, 3.2, 1.3), (20.5, 16.0, 0),
+    (18.9, 16.0, 0), (18.9, 7.9, 0.35), (9.9, 9.9, 0.35), (9.9, 18.2, 0));
+begin
+  var K: Single := Side * 0.5 / 24;
+  var OX: Single := X + Side / 2 - 12.1 * K;
+  var OY: Single := Y + Side / 2 - 12.0 * K;
+  var Path := TGPGraphicsPath.Create(FillModeWinding);
+  var Brush := TGPSolidBrush.Create(Colour);
+  try
+    Path.StartFigure;
+    var Px: Single := 0; var Py: Single := 0;
+    for var I := 0 to 7 do
+    begin
+      var CX: Single := Outline[I, 0]; var CY: Single := Outline[I, 1]; var R: Single := Outline[I, 2];
+      var BX: Single := Outline[(I + 7) mod 8, 0] - CX; var BY: Single := Outline[(I + 7) mod 8, 1] - CY;
+      var NX: Single := Outline[(I + 1) mod 8, 0] - CX; var NY: Single := Outline[(I + 1) mod 8, 1] - CY;
+      var BL: Single := Sqrt(BX * BX + BY * BY); var NL: Single := Sqrt(NX * NX + NY * NY);
+      var InX: Single := OX + (CX + BX / BL * R) * K; var InY: Single := OY + (CY + BY / BL * R) * K;
+      var OutX: Single := OX + (CX + NX / NL * R) * K; var OutY: Single := OY + (CY + NY / NL * R) * K;
+      if I > 0 then Path.AddLine(Px, Py, InX, InY);
+      if R > 0 then Path.AddBezier(InX, InY, (InX + 2 * (OX + CX * K)) / 3, (InY + 2 * (OY + CY * K)) / 3,
+        (OutX + 2 * (OX + CX * K)) / 3, (OutY + 2 * (OY + CY * K)) / 3, OutX, OutY);
+      Px := OutX; Py := OutY;
+    end;
+    Path.CloseFigure;
+    // The heads lean upwards, like printed notes.
+    for var I := 0 to 1 do
+    begin
+      var CX: Single := OX + (6.75 + 10.6 * I) * K; var CY: Single := OY + (18.35 - 2.2 * I) * K;
+      var Head := TGPGraphicsPath.Create;
+      var Turn := TGPMatrix.Create;
+      try
+        Head.AddEllipse(CX - 3.35 * K, CY - 2.55 * K, 6.7 * K, 5.1 * K);
+        Turn.RotateAt(-20, MakePoint(CX, CY));
+        Head.Transform(Turn);
+        Path.AddPath(Head, False);
+      finally Turn.Free; Head.Free; end;
+    end;
+    G.FillPath(Brush, Path);
+  finally Brush.Free; Path.Free; end;
+end;
+
+procedure PaintPictureCorners(DC: HDC; W, H, Radius: Integer);
+begin
+  if (W < Radius * 2) or (H < Radius * 2) then Exit;
+  var G := TGPGraphics.Create(DC);
+  var Brush := TGPSolidBrush.Create(MakeGDIColor(DP_COLOR_BG));
+  try
+    G.SetSmoothingMode(SmoothingModeAntiAlias); G.SetSmoothingMode(SmoothingModeAntiAlias8x8);
+    G.SetPixelOffsetMode(PixelOffsetModeHalf);
+    var D: Single := Radius * 2;
+    for var Corner := 0 to 3 do
+    begin
+      var CX: Single := 0; var CY: Single := 0; var AX: Single := 0; var AY: Single := 0;
+      if Corner in [1, 2] then begin CX := W; AX := W - D; end;
+      if Corner in [2, 3] then begin CY := H; AY := H - D; end;
+      var Path := TGPGraphicsPath.Create;
+      try
+        Path.AddArc(AX, AY, D, D, 180 + 90 * Corner, 90);
+        Path.AddLine(CX, CY, CX, CY);
+        Path.CloseFigure;
+        G.FillPath(Brush, Path);
+      finally Path.Free; end;
+    end;
+  finally Brush.Free; G.Free; end;
+end;
+
+function PictureRegion(W, H, Radius: Integer): HRGN;
+begin
+  Radius := Min(Radius, Min(W, H) div 2);
+  Result := CreateRectRgn(0, Radius, W, H - Radius);
+  for var Y := 0 to Radius - 1 do
+  begin
+    // Only pixels wholly outside the curve are left out.
+    var Rise: Single := Radius - Y - 1;
+    var Inset := Max(0, Trunc(Radius - Sqrt(Max(0, Radius * Radius - Rise * Rise))));
+    for var Row in TArray<Integer>.Create(Y, H - 1 - Y) do
+    begin
+      var Line := CreateRectRgn(Inset, Row, W - Inset, Row + 1);
+      CombineRgn(Result, Result, Line, RGN_OR);
+      DeleteObject(Line);
+    end;
+  end;
+end;
+
+procedure MoveToward(var Value: Single; Target: Single; Duration, Elapsed: Double);
+begin
+  if Value < Target then Value := Min(Target, Value + Elapsed / Duration)
+  else Value := Max(Target, Value - Elapsed / Duration);
+end;
+
 procedure PaintMediaSlider(DC: HDC; const Bounds: TRect; Position, Buffered, Zero: Single;
-  Vertical, Hovered, Enabled: Boolean; DPI: Integer; Boost: Single = 0);
+  Vertical, Hovered, Enabled: Boolean; DPI: Integer; Boost: Single = 0; Glow: Single = -1);
 var G: TGPGraphics; Pen: TGPPen; Brush: TGPSolidBrush;
     Scale, Padding, Radius, X, Y: Single; Accent, Core: TColor;
   function At(Value: Single): TGPPointF;
@@ -508,7 +823,11 @@ var G: TGPGraphics; Pen: TGPPen; Brush: TGPSolidBrush;
 begin
   Scale := DPI / 96;
   Padding := Round(10 * Scale);
-  Radius := 5.5 * Scale;
+  if Glow < 0 then Glow := Ord(Hovered);
+  if not Enabled then Glow := 0;
+  Glow := MotionCurve(Glow);
+  Radius := (5.5 + Glow) * Scale;
+  var Thick: Single := (4 + 1.2 * Glow) * Scale;
   var Center := At(Position);
   X := Center.X; Y := Center.Y;
   Accent := DP_COLOR_ACCENT; Core := clWhite;
@@ -517,9 +836,9 @@ begin
     Round(96+(255-96)*Boost), Round(205+(96-205)*Boost), Round(255+(96-255)*Boost));
   if not Enabled then begin Accent := DP_COLOR_SCROLL; Core := DP_COLOR_MUTED; end;
   G := TGPGraphics.Create(DC);
-  Pen := TGPPen.Create(MakeGDIColor(DP_COLOR_BORDER), 4 * Scale);
+  Pen := TGPPen.Create(MakeGDIColor(DP_COLOR_BORDER), Thick);
   try
-    G.SetSmoothingMode(SmoothingModeAntiAlias);
+    G.SetSmoothingMode(SmoothingModeAntiAlias); G.SetSmoothingMode(SmoothingModeAntiAlias8x8);
     G.SetPixelOffsetMode(PixelOffsetModeHighQuality);
     Pen.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
     Segment(DP_COLOR_BORDER, 0, 1);
@@ -537,7 +856,7 @@ begin
         var GradientStart:=A; GradientStart.X:=GradientStart.X-2*Scale;
         var GradientEnd:=B; GradientEnd.X:=GradientEnd.X+2*Scale;
         var Gradient:=TGPLinearGradientBrush.Create(GradientStart,GradientEnd,MakeGDIColor(DP_COLOR_ACCENT),MakeGDIColor(Accent));
-        var GradientPen:=TGPPen.Create(Gradient,4*Scale);
+        var GradientPen:=TGPPen.Create(Gradient,Thick);
         try
           Gradient.SetWrapMode(WrapModeClamp);
           GradientPen.SetLineCap(LineCapFlat,LineCapRound,DashCapFlat);
@@ -547,11 +866,11 @@ begin
     end
     else if Zero < 0 then Segment(Accent, 0, Position)
     else Segment(Accent, Zero, Position);
-    if Hovered and Enabled then
+    if Glow > 0 then
     begin
-      Brush := TGPSolidBrush.Create(MakeGDIColor(DP_COLOR_ACCENT, 24));
-      try G.FillEllipse(Brush, X - Radius - 4 * Scale, Y - Radius - 4 * Scale,
-        2 * Radius + 8 * Scale, 2 * Radius + 8 * Scale);
+      Brush := TGPSolidBrush.Create(MakeGDIColor(DP_COLOR_ACCENT, Round(40 * Glow)));
+      var Halo := Radius + 4 * Glow * Scale;
+      try G.FillEllipse(Brush, X - Halo, Y - Halo, 2 * Halo, 2 * Halo);
       finally Brush.Free; end;
     end;
     Brush := TGPSolidBrush.Create(MakeGDIColor(Core));
@@ -573,6 +892,7 @@ begin
   FHoverTimer.Enabled := False;
   FHoverTimer.Interval := 16;
   FHoverTimer.OnTimer := HoverTick;
+  FSwapAmount := 1;
   FCornerRadius := 8;
   FIsAccent := False;
   FIsCircular := False;
@@ -589,19 +909,43 @@ begin
   Font.Color := DP_COLOR_TEXT;
 end;
 
+procedure TModernVectorButton.StartMotion;
+begin
+  if not Assigned(FHoverTimer) then Exit;
+  if not FHoverTimer.Enabled then FMotionAt := MotionClock;
+  FHoverTimer.Enabled := True;
+end;
+
 procedure TModernVectorButton.HoverTick(Sender: TObject);
 begin
-  if FIsHovered then FHoverAmount := Min(1.0, FHoverAmount + 0.18)
-  else FHoverAmount := Max(0.0, FHoverAmount - 0.18);
-  FHoverTimer.Enabled := (FHoverAmount > 0) and (FHoverAmount < 1);
+  // Measured time, so a slow computer shows fewer frames, not slower motion.
+  var Now := MotionClock;
+  var Elapsed := EnsureRange(Now - FMotionAt, 1, 100);
+  FMotionAt := Now;
+  if FQuickHover then FHoverAmount := Ord(FIsHovered);
+  if FIsHovered then MoveToward(FHoverAmount, 1, 110, Elapsed) else MoveToward(FHoverAmount, 0, 190, Elapsed);
+  if FIsPressed then MoveToward(FPressAmount, 1, 80, Elapsed) else MoveToward(FPressAmount, 0, 170, Elapsed);
+  MoveToward(FSwapAmount, 1, 230, Elapsed);
+  FHoverTimer.Enabled := (FHoverAmount <> Ord(FIsHovered)) or (FPressAmount <> Ord(FIsPressed)) or (FSwapAmount < 1);
   Invalidate;
+end;
+
+procedure TModernVectorButton.CMHitTest(var Msg: TCMHitTest);
+begin
+  inherited;
+  if FHaloRoom > 0 then
+  begin
+    var R := ClientRect;
+    R.Inflate(-FHaloRoom, -FHaloRoom);
+    if not PtInRect(R, Point(Msg.XPos, Msg.YPos)) then Msg.Result := 0;
+  end;
 end;
 
 procedure TModernVectorButton.CMMouseEnter(var Msg: TMessage);
 begin
   inherited;
   FIsHovered := True;
-  if Assigned(FHoverTimer) then FHoverTimer.Enabled := True;
+  StartMotion;
   Invalidate;
 end;
 
@@ -609,7 +953,7 @@ procedure TModernVectorButton.CMMouseLeave(var Msg: TMessage);
 begin
   inherited;
   FIsHovered := False;
-  if Assigned(FHoverTimer) then FHoverTimer.Enabled := True;
+  StartMotion;
   Invalidate;
 end;
 
@@ -619,6 +963,7 @@ begin
   if Button = mbLeft then
   begin
     FIsPressed := True;
+    StartMotion;
     Invalidate;
   end;
 end;
@@ -629,6 +974,7 @@ begin
   if Button = mbLeft then
   begin
     FIsPressed := False;
+    StartMotion;
     Invalidate;
   end;
 end;
@@ -637,6 +983,10 @@ procedure TModernVectorButton.SetIconKind(const Value: TIconKind);
 begin
   if FIconKind <> Value then
   begin
+    // Play and pause trade places instead of jumping.
+    if Visible and (Parent <> nil) and (FIconKind in [ikPlay, ikPause]) and
+      (Value in [ikPlay, ikPause]) and not FOverlayIcon then
+    begin FOldIcon := FIconKind; FSwapAmount := 0; StartMotion; end;
     FIconKind := Value;
     Invalidate;
   end;
@@ -704,6 +1054,11 @@ begin
   D := Radius * 2;
   if D > W then D := W;
   if D > H then D := H;
+  if D <= 0 then
+  begin
+    Result.AddRectangle(MakeRect(X, Y, W, H));
+    Exit;
+  end;
 
   Result.AddArc(X, Y, D, D, 180, 90);
   Result.AddArc(X + W - D, Y, D, D, 270, 90);
@@ -722,7 +1077,7 @@ begin
   try
     var L := TGPGraphics.Create(Layer);
     try
-      L.SetSmoothingMode(SmoothingModeAntiAlias);
+      L.SetSmoothingMode(SmoothingModeAntiAlias); L.SetSmoothingMode(SmoothingModeAntiAlias8x8);
       L.SetPixelOffsetMode(PixelOffsetModeHighQuality);
       L.Clear(0);
       DrawPremiumGlyph(L, pgVolume2, Side / 2, Side / 2, Side, Ink, False, Stroke);
@@ -840,6 +1195,31 @@ begin
     ikClose, ikMaximize, ikRestore, ikMinimize, ikAdd, ikRemove, ikClear, ikRepeat,
     ikRepeatOne, ikShuffle];
   if not Result then Exit;
+  if (DrawingIcons <> diModern) and (Kind in [ikPlay, ikPause, ikStop, ikPrev, ikNext, ikJumpBack, ikJumpFwd,
+    ikVolume, ikMute, ikEqualizer, ikPlaylist, ikFullscreen]) then
+  begin
+    var Glyph := sgPlay;
+    case Kind of
+      ikPause: Glyph := sgPause;
+      ikStop: Glyph := sgStop;
+      ikPrev: Glyph := sgPrev;
+      ikNext: Glyph := sgNext;
+      ikJumpBack: Glyph := sgRewind;
+      ikJumpFwd: Glyph := sgForward;
+      ikVolume: Glyph := sgVolume;
+      ikMute: Glyph := sgMute;
+      ikEqualizer: Glyph := sgEqualizer;
+      ikPlaylist: Glyph := sgPlaylist;
+      ikFullscreen: Glyph := sgFullscreen;
+    end;
+    // Same optical size as its neighbours: a full square looks larger than it
+    // is, and the transport signs of Material sit small in their grid.
+    if DrawingIcons <> diMaterial then
+    begin if Glyph = sgStop then Size := Size * 0.8; end
+    else if Glyph in [sgPlay, sgPause, sgPrev, sgNext, sgRewind, sgForward] then Size := Size * 1.25;
+    DrawFamilyGlyph(G, Ord(DrawingIcons) - 1, Glyph, CX, CY, Size, Ink);
+    Exit;
+  end;
   case Kind of
     ikVolume: begin DrawPremiumGlyph(G, pgVolume2, CX, CY, Size, Ink, False, Line * StrokeScale); Exit; end;
     ikMute: begin DrawMutedSpeaker(G, CX, CY, Size, Line * StrokeScale, Ink); Exit; end;
@@ -1174,19 +1554,85 @@ begin
   if not Enabled then IconColor := MakeGDIColor(DP_COLOR_SCROLL);
   if FIsAccent and Enabled then
   begin
-    if FIsPressed then BgColor := MakeGDIColor(DP_COLOR_ACCPRESS)
-    else if FIsHovered then BgColor := MakeGDIColor(DP_COLOR_ACCHOVER)
-    else BgColor := MakeGDIColor(DP_COLOR_ACCENT);
+    BgColor := MakeGDIColor(ButtonFill(True, FHoverAmount, FPressAmount));
     IconColor := MakeGDIColor(DP_COLOR_BG);
   end
-  else if FIsPressed then BgColor := MakeGDIColor(DP_COLOR_ELEVATED)
   else if FIsActive then
   begin
-    BgColor := MakeGDIColor(DP_COLOR_HOVER);
+    BgColor := MakeGDIColor(SelectedFill(MotionCurve(FHoverAmount) + FPressAmount));
     IconColor := MakeGDIColor(DP_COLOR_ACCENT);
   end
   else if FNavigationAuxHover then BgColor := MakeGDIColor(DP_COLOR_HOVER)
-  else BgColor := MakeGDIColor(DP_COLOR_HOVER, Round(255 * FHoverAmount));
+  else BgColor := MakeGDIColor(MixColor(DP_COLOR_HOVER, DP_COLOR_TEXT, 0.07 * MotionCurve(FPressAmount)),
+    Round(255 * Max(FHoverAmount, FPressAmount)));
+
+  if FTile and not FIsAccent then
+  begin
+    BgColor := MakeGDIColor(MixColor(DP_COLOR_SURFACE, DP_COLOR_TEXT, 0.085 + 0.06 * MotionCurve(FHoverAmount) + 0.06 * FPressAmount));
+    if FIsActive then BgColor := MakeGDIColor(MixColor(DP_COLOR_SURFACE, DP_COLOR_TEXT, 0.18 + 0.06 * MotionCurve(FHoverAmount)));
+    if FSoftAccent then
+    begin
+      BgColor := MakeGDIColor(MixColor(DP_COLOR_SURFACE, DP_COLOR_ACCENT, 0.15 + 0.12 * MotionCurve(FHoverAmount) + 0.06 * FPressAmount));
+      if Enabled then IconColor := MakeGDIColor(DP_COLOR_ACCENT);
+    end;
+  end;
+
+  if FDockButton then
+  begin
+    var Near := MotionCurve(FHoverAmount);
+    var Filled := FIsAccent and (DockLook.Play <> dpPlain);
+    if FIsAccent and Enabled and (DockLook.Play <> dpFilled) then
+    begin
+      IconColor := MakeGDIColor(DP_COLOR_ACCENT);
+      case DockLook.Play of
+        dpTinted: BgColor := MakeGDIColor(DP_COLOR_ACCENT, Round(50 + 34 * Near + 20 * FPressAmount));
+        dpOutlined:
+          begin
+            BgColor := MakeGDIColor(DP_COLOR_ACCENT, Round(44 * Near + 20 * FPressAmount));
+            PenColor := MakeGDIColor(DP_COLOR_ACCENT);
+          end;
+      else IconColor := MakeGDIColor(DP_COLOR_TEXT);
+      end;
+    end;
+    if not Filled then
+    begin
+      if FIsAccent then BgColor := MakeGDIColor(DP_COLOR_HOVER, Round(255 * Near));
+      case DockLook.Back of
+        dbAlways: BgColor := MakeGDIColor(DP_COLOR_TEXT, Round(20 + 24 * Near + 12 * FPressAmount));
+        dbNone: BgColor := 0;
+      end;
+      if FIsActive and (DockLook.Back = dbAlways) then
+        BgColor := MakeGDIColor(DP_COLOR_ACCENT, Round(52 + 26 * Near));
+      if DockLook.Frame then
+        if FIsActive then PenColor := MakeGDIColor(DP_COLOR_ACCENT, Round(120 + 60 * Near))
+        else PenColor := MakeGDIColor(DP_COLOR_TEXT, Round(48 + 50 * Near));
+      if Enabled and not FIsActive then
+        if DockLook.AccentIcons then IconColor := MakeGDIColor(DP_COLOR_ACCENT)
+        else if DockLook.Back = dbNone then IconColor := MakeGDIColor(MixColor(DP_COLOR_TEXT, DP_COLOR_ACCENT, Near));
+    end;
+  end;
+
+  // Muted is off, not selected: no accent colour.
+  if (FIconKind = ikMute) and FIsActive and not FOverlayIcon then
+  begin
+    IconColor := MakeGDIColor(DP_COLOR_MUTED);
+    if FDockButton and (DockLook.Back = dbAlways) then
+      BgColor := MakeGDIColor(DP_COLOR_TEXT, Round(20 + 24 * MotionCurve(FHoverAmount) + 12 * FPressAmount))
+    else if FTile then BgColor := MakeGDIColor(MixColor(DP_COLOR_SURFACE, DP_COLOR_TEXT, 0.07 + 0.1 * MotionCurve(FHoverAmount)))
+    else BgColor := MakeGDIColor(DP_COLOR_HOVER, Round(255 * Max(FHoverAmount, FPressAmount)));
+    if FDockButton and (DockLook.Back = dbNone) then BgColor := 0;
+    if FDockButton and DockLook.Frame then
+      PenColor := MakeGDIColor(DP_COLOR_TEXT, Round(48 + 50 * MotionCurve(FHoverAmount)));
+  end;
+
+  // Every close button turns red under the pointer, as Windows users expect.
+  if (FIconKind = ikClose) and Enabled and not FIsAccent and not FOverlayIcon then
+  begin
+    var Lit := MotionCurve(Max(FHoverAmount, FPressAmount)) *
+      (CloseButtonHover + (CloseButtonPress - CloseButtonHover) * FPressAmount);
+    if FTile then BgColor := MakeGDIColor(MixColor(MixColor(DP_COLOR_SURFACE, DP_COLOR_TEXT, 0.07), CloseButtonRed, Lit))
+    else BgColor := MakeGDIColor(CloseButtonRed, Round(255 * Lit));
+  end;
 
   if FSubtleBadge then
   begin
@@ -1221,10 +1667,41 @@ begin
   // 3. High-Quality Anti-Aliased GDI+ Vector Drawing
   G := TGPGraphics.Create(Canvas.Handle);
   try
-    G.SetSmoothingMode(SmoothingModeAntiAlias);
+    G.SetSmoothingMode(SmoothingModeAntiAlias); G.SetSmoothingMode(SmoothingModeAntiAlias8x8);
     G.SetPixelOffsetMode(PixelOffsetModeHighQuality);
 
-    if FIsCircular or FOverlayIcon then
+    if FHaloRoom > 0 then
+    begin
+      // The play disc: a soft halo and a slightly larger disc under the pointer.
+      var U: Single := CurrentPPI / 96;
+      var Glow := MotionCurve(FHoverAmount);
+      if not Enabled then Glow := 0;
+      var Disc := (Min(Width, Height) / 2 - FHaloRoom - 2 + 1.2 * U * Glow) * (1 - 0.08 * MotionCurve(FPressAmount));
+      var Corner: Single := Disc;
+      if FDockButton then
+        case DockLook.Shape of
+          dhRounded: Corner := 13 * U;
+          dhSquare: Corner := 4 * U;
+        end;
+      if FDockButton and (DockLook.Play <> dpFilled) then Glow := 0;
+      Brush := TGPSolidBrush.Create(MakeGDIColor(DP_COLOR_ACCENT, Round(52 * Glow)));
+      try
+        var Halo := Disc + 4 * U * Glow;
+        Path := CreateRoundRectPath(Width / 2 - Halo, Height / 2 - Halo, 2 * Halo, 2 * Halo, Corner + Halo - Disc);
+        try if FIsAccent then G.FillPath(Brush, Path); finally Path.Free; end;
+        Brush.SetColor(BgColor);
+        Path := CreateRoundRectPath(Width / 2 - Disc, Height / 2 - Disc, 2 * Disc, 2 * Disc, Corner);
+        try
+          G.FillPath(Brush, Path);
+          if GetAlpha(PenColor) > 0 then
+          begin
+            Pen := TGPPen.Create(PenColor, 1.4 * U);
+            try G.DrawPath(Pen, Path); finally Pen.Free; end;
+          end;
+        finally Path.Free; end;
+      finally Brush.Free; end;
+    end
+    else if FIsCircular or FOverlayIcon then
     begin
       // Perfectly round button (e.g. large center Play button)
       Brush := TGPSolidBrush.Create(BgColor);
@@ -1246,7 +1723,14 @@ begin
       // Curved pill rectangle
       if (GetAlpha(BgColor) > 0) or (GetAlpha(PenColor) > 0) then
       begin
-        Path := CreateRoundRectPath(1, 1, Width - 2, Height - 2, FCornerRadius * CurrentPPI / 96);
+        var Radius := FCornerRadius;
+        if FDockButton then
+          case DockLook.Shape of
+            dhCircle: Radius := Height;
+            dhRounded: Radius := 10;
+            dhSquare: Radius := 3;
+          end;
+        Path := CreateRoundRectPath(1, 1, Width - 2, Height - 2, Radius * CurrentPPI / 96);
         try
           if GetAlpha(BgColor) > 0 then
           begin
@@ -1276,7 +1760,7 @@ begin
     // 4. Draw Vector Icon
     CX := Width * 0.5;
     CY := Height * 0.5;
-    IconSize := Min(Width, Height) * 0.56;
+    IconSize := (Min(Width, Height) - 2 * FHaloRoom) * 0.56;
 
     var ShowNavigationText := FNavigationRow and (Width >= MulDiv(94, CurrentPPI, 96));
     if FNavigationRow then
@@ -1312,8 +1796,23 @@ begin
       IconSize := MulDiv(12, CurrentPPI, 96);
       if FIsActive then DrawKind := ikChevronDown;
     end;
-    if DrawKind <> ikNone then
-      DrawVectorIcon(G, DrawKind, CX, CY, IconSize, IconColor, IconColor);
+    if not FNavigationRow and (FIconKind <> ikNone) then IconSize := IconSize * (1 - 0.12 * MotionCurve(FPressAmount));
+    if FSwapAmount < 1 then
+      if FSwapAmount < 0.4 then
+      begin
+        DrawKind := FOldIcon;
+        IconSize := IconSize * (1 - 1.75 * FSwapAmount);
+      end
+      else IconSize := IconSize * (0.3 + 0.7 * MotionCurve((FSwapAmount - 0.4) / 0.6));
+    if FDockButton then
+    begin
+      DrawingIcons := DockLook.Icons;
+      IconSize := IconSize * DockIconScale[EnsureRange(DockLook.IconSize, 0, 2)];
+    end;
+    try
+      if DrawKind <> ikNone then
+        DrawVectorIcon(G, DrawKind, CX, CY, IconSize, IconColor, IconColor);
+    finally DrawingIcons := diModern; end;
 
     // 5. Render Optional Text / Badge with ClearType (e.g. "10s", "1.0x", "Media", "Playback")
     if ShowNavigationText or (FBadgeText <> '') or ((FIconKind = ikNone) and (Caption <> '')) then
@@ -1425,21 +1924,47 @@ end;
 
 procedure TModernSeekBar.StartHoverEase;
 begin
-  if FDockStyle = dsClassic then Exit;
   if FEase = nil then
   begin
     FEase := TTimer.Create(Self);
-    FEase.Interval := 16;
+    FEase.Enabled := False;
+    FEase.Interval := 15;
     FEase.OnTimer := EaseTick;
   end;
+  if not FEase.Enabled then FEaseAt := MotionClock;
   FEase.Enabled := True;
+end;
+
+// A small step is drawn at once; a jump (stop, another place) glides there.
+procedure TModernSeekBar.MoveShown(OldPosition: Single; Limit: Double);
+begin
+  var Pixels := Abs(FPosition - OldPosition) * Width;
+  if (Parent = nil) or not Parent.Showing or (csDestroying in ComponentState) then FGliding := False
+  else if Pixels > MulDiv(4, CurrentPPI, 96) then
+  begin
+    FGlideFrom := FShown; FGlideAt := MotionClock;
+    FGlideMs := Min(Limit, 320 + 380 * Abs(FPosition - FShown));
+    FGliding := True;
+    StartHoverEase;
+  end;
+  if not FGliding then FShown := FPosition;
 end;
 
 procedure TModernSeekBar.EaseTick(Sender: TObject);
 begin
-  if FIsHovered or FIsDragging then FHoverAmount := Min(1.0, FHoverAmount + 0.16)
-  else FHoverAmount := Max(0.0, FHoverAmount - 0.16);
-  FEase.Enabled := (FHoverAmount > 0) and (FHoverAmount < 1);
+  var Now := MotionClock;
+  var Elapsed := EnsureRange(Now - FEaseAt, 1, 100);
+  FEaseAt := Now;
+  var Over := FIsHovered or FIsDragging;
+  if Over then MoveToward(FHoverAmount, 1, 110, Elapsed) else MoveToward(FHoverAmount, 0, 190, Elapsed);
+  if FGliding then
+  begin
+    var Part := Min(1.0, (Now - FGlideAt) / FGlideMs);
+    FShown := FGlideFrom + (FPosition - FGlideFrom) * MotionCurve(Part);
+    if Part >= 1 then begin FGliding := False; FShown := FPosition; end;
+    if Assigned(FOnMoved) then FOnMoved(Self);
+  end;
+  FEase.Enabled := FGliding or (FHoverAmount <> Ord(Over));
   Invalidate;
 end;
 
@@ -1501,7 +2026,9 @@ begin
   begin
     FIsDragging := True;
     FDragSeekX := X;
+    var Old := FPosition;
     FPosition := PosFromX(X);
+    MoveShown(Old, 150); // quick, the hand is already there
     Invalidate;
     if Assigned(FOnSeek) then
       FOnSeek(Self, FPosition);
@@ -1518,6 +2045,7 @@ begin
   begin
     FDragSeekX := X;
     FPosition := FHoverPos;
+    if not FGliding then FShown := FPosition;
     Invalidate;
     if Assigned(FOnSeek) then
       FOnSeek(Self, FPosition);
@@ -1536,6 +2064,8 @@ begin
   begin
     FIsDragging := False;
     FPosition := PosFromX(X);
+    if not FGliding then FShown := FPosition;
+    StartHoverEase;
     Invalidate;
     if Assigned(FOnSeek) then
       FOnSeek(Self, FPosition);
@@ -1564,9 +2094,11 @@ begin
   Clamped := Value;
   if Clamped < 0.0 then Clamped := 0.0;
   if Clamped > 1.0 then Clamped := 1.0;
-  if Abs(FPosition - Clamped) > 0.0005 then
+  if (Abs(FPosition - Clamped) > 0.0005) or ((Clamped = 0) and (FPosition <> 0)) then
   begin
+    var Old := FPosition;
     FPosition := Clamped;
+    MoveShown(Old, 680);
     Invalidate;
   end;
   if Assigned(FOnMoved) then FOnMoved(Self);
@@ -1600,16 +2132,16 @@ begin
   if FDockStyle <> dsClassic then
   begin
     var Info: TDockSeekInfo;
-    Info.Position := FPosition; Info.Buffered := FBuffered; Info.TotalMs := FTotalTimeMs;
+    Info.Position := FShown; Info.Buffered := FBuffered; Info.TotalMs := FTotalTimeMs;
     Info.Markers := FMarkers; Info.Names := FChapterNames;
-    Info.Hover := FHoverAmount;
+    Info.Hover := FHoverAmount; Info.Dimmed := not (Enabled or FGliding);
     Info.PPI := CurrentPPI; Info.RightToLeft := FRightToLeft;
     Info.Track := FTrackColour; Info.Text := FTextColour; Info.FontName := FFontName;
     PaintDockSeek(Canvas, Width, Height, FDockStyle, Info);
     Exit;
   end;
-  PaintMediaSlider(Canvas.Handle, ClientRect, FPosition, FBuffered, -1, False,
-    FIsHovered or FIsDragging, Enabled, CurrentPPI);
+  PaintMediaSlider(Canvas.Handle, ClientRect, FShown, FBuffered, -1, False,
+    FIsHovered or FIsDragging, Enabled or FGliding, CurrentPPI, 0, FHoverAmount);
   if Length(FMarkers) = 0 then Exit;
   var Scale := CurrentPPI / 96;
   var Padding := Round(10 * Scale);
@@ -1618,9 +2150,9 @@ begin
   var G := TGPGraphics.Create(Canvas.Handle);
   var Brush := TGPSolidBrush.Create(MakeGDIColor(DP_COLOR_TEXT, 170)); // theme text colour: visible in light and dark
   try
-    G.SetSmoothingMode(SmoothingModeAntiAlias);
+    G.SetSmoothingMode(SmoothingModeAntiAlias); G.SetSmoothingMode(SmoothingModeAntiAlias8x8);
     var MidY := Height / 2;
-    var KnobX := Padding + Track * EnsureRange(FPosition, 0.0, 1.0);
+    var KnobX := Padding + Track * EnsureRange(FShown, 0.0, 1.0);
     for var M in FMarkers do
     begin
       if (M <= 0.002) or (M >= 0.998) then Continue;
@@ -1638,6 +2170,7 @@ begin
   inherited Create(AOwner);
   ControlStyle := [csCaptureMouse, csClickEvents];
   FVolume := 100;
+  FShown := 100;
   FIsDragging := False;
   FIsHovered := False;
   Cursor := crHandPoint;
@@ -1648,12 +2181,14 @@ end;
 procedure TModernVolumeSlider.CMMouseEnter(var Msg: TMessage);
 begin
   FIsHovered := True;
+  Animate;
   Invalidate;
 end;
 
 procedure TModernVolumeSlider.CMMouseLeave(var Msg: TMessage);
 begin
   FIsHovered := False;
+  Animate;
   Invalidate;
 end;
 
@@ -1702,6 +2237,7 @@ begin
   if Button = mbLeft then
   begin
     FIsDragging := False;
+    Animate;
     if FVertical then ChangeFromPointer(Y) else ChangeFromPointer(X);
   end;
 end;
@@ -1713,6 +2249,7 @@ var
 begin
   if not Enabled then Exit;
   Previous := FVolume;
+  if FMuted then begin Previous := -1; Muted := False; end;
   SetVolume(FVolume + Round(WheelDelta / WHEEL_DELTA * 5));
   if (FVolume <> Previous) and Assigned(FOnVolumeChange) then FOnVolumeChange(Self, FVolume);
 end;
@@ -1722,7 +2259,8 @@ var
   Value: Integer;
 begin
   Value := VolFromX(X);
-  if Value = FVolume then Exit;
+  if (Value = FVolume) and not FMuted then Exit;
+  Muted := False;
   SetVolume(Value);
   if Assigned(FOnVolumeChange) then FOnVolumeChange(Self, FVolume);
 end;
@@ -1737,16 +2275,61 @@ begin
   if FVolume <> Clamped then
   begin
     FVolume := Clamped;
+    Animate;
     Invalidate;
   end;
+end;
+
+procedure TModernVolumeSlider.SetMuted(Value: Boolean);
+begin
+  if FMuted = Value then Exit;
+  FMuted := Value;
+  Animate;
+end;
+
+procedure TModernVolumeSlider.Animate;
+begin
+  if (Parent = nil) or not Parent.Showing or (csDestroying in ComponentState) then
+  begin
+    if FMuted then FShown := 0 else FShown := FVolume;
+    Invalidate;
+    Exit;
+  end;
+  if FEase = nil then
+  begin
+    FEase := TTimer.Create(Self);
+    FEase.Enabled := False;
+    FEase.Interval := 15;
+    FEase.OnTimer := EaseTick;
+  end;
+  if not FEase.Enabled then FEaseAt := MotionClock;
+  FEase.Enabled := True;
+end;
+
+procedure TModernVolumeSlider.EaseTick(Sender: TObject);
+begin
+  var Now := MotionClock;
+  var Elapsed := EnsureRange(Now - FEaseAt, 1, 100);
+  FEaseAt := Now;
+  var Over := FIsHovered or FIsDragging;
+  if Over then MoveToward(FHoverAmount, 1, 110, Elapsed) else MoveToward(FHoverAmount, 0, 190, Elapsed);
+  // Closer each frame: quick under the hand, softer for a click or a mute.
+  var Target: Single := FVolume;
+  if FMuted then Target := 0;
+  var Pace := 105;
+  if FIsDragging then Pace := 28;
+  FShown := Target + (FShown - Target) * Exp(-Elapsed / Pace);
+  if Abs(FShown - Target) < 0.5 then FShown := Target;
+  FEase.Enabled := (FShown <> Target) or (FHoverAmount <> Ord(Over));
+  Invalidate;
 end;
 
 procedure TModernVolumeSlider.Paint;
 begin
   if not FVertical then
   begin
-    PaintMediaSlider(Canvas.Handle, ClientRect, FVolume / 200, 0, -1, False,
-      FIsHovered or FIsDragging, Enabled, CurrentPPI, Max(0,(FVolume-100)/100));
+    PaintMediaSlider(Canvas.Handle, ClientRect, FShown / 200, 0, -1, False,
+      FIsHovered or FIsDragging, Enabled and not FMuted, CurrentPPI, Max(0,(FShown-100)/100), FHoverAmount);
     Exit;
   end;
   // Paint the horizontal slider into a buffer, then rotate it 90 degrees counter-clockwise.
@@ -1759,8 +2342,8 @@ begin
     else if Parent <> nil then Bg := Parent.Brush.Color;
     Buf.Canvas.Brush.Color := Bg;
     Buf.Canvas.FillRect(Rect(0, 0, Buf.Width, Buf.Height));
-    PaintMediaSlider(Buf.Canvas.Handle, Rect(0, 0, Buf.Width, Buf.Height), FVolume / 200, 0, -1, False,
-      FIsHovered or FIsDragging, Enabled, CurrentPPI, Max(0,(FVolume-100)/100));
+    PaintMediaSlider(Buf.Canvas.Handle, Rect(0, 0, Buf.Width, Buf.Height), FShown / 200, 0, -1, False,
+      FIsHovered or FIsDragging, Enabled and not FMuted, CurrentPPI, Max(0,(FShown-100)/100), FHoverAmount);
     var Pts: array[0..2] of TPoint;
     Pts[0] := Point(0, Height);          // buffer top-left    -> bottom-left
     Pts[1] := Point(0, 0);               // buffer top-right   -> top-left
@@ -1857,14 +2440,16 @@ var
   Pen: TGPPen;
   D: Single;
 begin
-  if Parent is TModernCardPanel then Canvas.Brush.Color := TModernCardPanel(Parent).CardColor
+  if HelpKeyword = 'oncard' then Canvas.Brush.Color := DP_COLOR_ELEVATED
+  else if Parent is TModernCardPanel then Canvas.Brush.Color := TModernCardPanel(Parent).CardColor
   else if Parent is TPanel then Canvas.Brush.Color := TPanel(Parent).Color
+  else if CardParent(Parent) then Canvas.Brush.Color := DP_COLOR_ELEVATED
   else if Parent <> nil then Canvas.Brush.Color := Parent.Brush.Color
   else Canvas.Brush.Color := DP_COLOR_BG;
   Canvas.FillRect(ClientRect);
   G := TGPGraphics.Create(Canvas.Handle);
   try
-    G.SetSmoothingMode(SmoothingModeAntiAlias);
+    G.SetSmoothingMode(SmoothingModeAntiAlias); G.SetSmoothingMode(SmoothingModeAntiAlias8x8);
     G.SetPixelOffsetMode(PixelOffsetModeHighQuality);
 
     Path := TGPGraphicsPath.Create;
@@ -2024,7 +2609,7 @@ begin
             FAppIconImage := TGPBitmap.Create(TempBmp.GetWidth, TempBmp.GetHeight, PixelFormat32bppARGB);
             G := TGPGraphics.Create(FAppIconImage);
             try
-              G.SetSmoothingMode(SmoothingModeAntiAlias);
+              G.SetSmoothingMode(SmoothingModeAntiAlias); G.SetSmoothingMode(SmoothingModeAntiAlias8x8);
               G.SetInterpolationMode(InterpolationModeHighQualityBicubic);
               G.DrawImage(TempBmp, 0, 0, TempBmp.GetWidth, TempBmp.GetHeight);
             finally
@@ -2070,7 +2655,7 @@ begin
         FAppIconImage := TGPBitmap.Create(TempImg.GetWidth, TempImg.GetHeight, PixelFormat32bppARGB);
         G := TGPGraphics.Create(FAppIconImage);
         try
-          G.SetSmoothingMode(SmoothingModeAntiAlias);
+          G.SetSmoothingMode(SmoothingModeAntiAlias); G.SetSmoothingMode(SmoothingModeAntiAlias8x8);
           G.SetInterpolationMode(InterpolationModeHighQualityBicubic);
           G.DrawImage(TempImg, 0, 0, TempImg.GetWidth, TempImg.GetHeight);
         finally
@@ -2100,6 +2685,13 @@ begin
   inherited;
   var Host:=GetParentForm(Self);
   if Host=nil then Exit;
+  // The buttons reach the corner of the window: only a thin line around it
+  // still resizes there, the rest is the button.
+  var Spot:=ScreenToClient(Point(Msg.Pos.X,Msg.Pos.Y));
+  var Thin:=MulDiv(2,CurrentPPI,96);
+  if IsZoomed(Host.Handle) then Thin:=0;
+  if (Spot.Y>=Thin) and (Spot.X>=Thin) and (Spot.X<Width-Thin) and
+     (ControlAtPos(Spot,False) is TModernVectorButton) then Exit;
   var Hit:=SendMessage(Host.Handle,WM_NCHITTEST,0,MakeLParam(Msg.Pos.X,Msg.Pos.Y));
   if Hit in [HTLEFT,HTRIGHT,HTTOP,HTBOTTOM,HTTOPLEFT,HTTOPRIGHT,HTBOTTOMLEFT,HTBOTTOMRIGHT] then Msg.Result:=HTTRANSPARENT;
 end;
@@ -2124,8 +2716,8 @@ begin
   inherited;
   var Host:=GetParentForm(Self);
   if (Host=nil) or (Host.BorderStyle<>bsSizeable) then Exit;
-  if Host.WindowState = wsMaximized then Host.WindowState := wsNormal
-  else Host.WindowState := wsMaximized;
+  if Host.WindowState = wsMaximized then SendMessage(Host.Handle, WM_SYSCOMMAND, SC_RESTORE, 0)
+  else SendMessage(Host.Handle, WM_SYSCOMMAND, SC_MAXIMIZE, 0);
 end;
 
 procedure TModernTitleBar.Paint;
@@ -2158,15 +2750,17 @@ begin
     end;
 
     // Draw Crisp Glossy App Icon using GDI+ Bicubic Scaling
-    IconRight := 8;
-    var IconX := 8;
-    if PlayerIsArabic then IconX := Width - 30;
+    var IconSide := MulDiv(18, CurrentPPI, 96);
+    var IconGap := MulDiv(10, CurrentPPI, 96);
+    IconRight := IconGap;
+    var IconX := IconGap;
+    if PlayerIsArabic then IconX := Width - IconGap - IconSide;
     if (FAppIconImage <> nil) and (FAppIconImage.GetLastStatus = Ok) then
     begin
       G.SetInterpolationMode(InterpolationModeHighQualityBicubic);
-      G.SetSmoothingMode(SmoothingModeAntiAlias);
-      G.DrawImage(FAppIconImage, IconX, (Height - 22) div 2, 22, 22);
-      IconRight := 36;
+      G.SetSmoothingMode(SmoothingModeAntiAlias); G.SetSmoothingMode(SmoothingModeAntiAlias8x8);
+      G.DrawImage(FAppIconImage, IconX, (Height - IconSide) div 2, IconSide, IconSide);
+      IconRight := IconGap + IconSide + MulDiv(8, CurrentPPI, 96);
     end
     else if (FIconBitmap <> nil) and (FIconBitmap.Width > 0) then
     begin
@@ -2182,17 +2776,19 @@ begin
         StringFormat := TGPStringFormat.Create;
         try
           StringFormat.SetLineAlignment(StringAlignmentCenter);
+          StringFormat.SetTrimming(StringTrimmingEllipsisCharacter);
+          StringFormat.SetFormatFlags(StringFormatFlagsNoWrap);
           Brush := TGPSolidBrush.Create(MakeGDIColor(DP_COLOR_TEXT));
           try
             G.SetTextRenderingHint(TextRenderingHintClearTypeGridFit);
             TitleRect.X := IconRight;
             TitleRect.Y := 0;
-            TitleRect.Width := Width - IconRight - 110;
+            TitleRect.Width := Width - IconRight - MulDiv(3 * (TitleButtonWidth + TitleButtonGap) + 12, CurrentPPI, 96);
             TitleRect.Height := Height;
             if PlayerIsArabic then
             begin
-              TitleRect.X := 110;
-              StringFormat.SetFormatFlags(StringFormatFlagsDirectionRightToLeft);
+              TitleRect.X := Width - IconRight - TitleRect.Width;
+              StringFormat.SetFormatFlags(StringFormatFlagsDirectionRightToLeft or StringFormatFlagsNoWrap);
             end;
             G.DrawString(PWideChar(FTitleText), Length(FTitleText), FontObj, TitleRect, StringFormat, Brush);
           finally
@@ -2280,7 +2876,7 @@ begin
 
   G := TGPGraphics.Create(ACanvas.Handle);
   try
-    G.SetSmoothingMode(SmoothingModeAntiAlias);
+    G.SetSmoothingMode(SmoothingModeAntiAlias); G.SetSmoothingMode(SmoothingModeAntiAlias8x8);
 
     // 1. Menu background (#1D3646)
     Brush := TGPSolidBrush.Create(MakeColor(255, $1D, $36, $46));
@@ -2382,6 +2978,19 @@ begin
   end;
 end;
 
+procedure PlaceTitleButton(Button: TModernVectorButton; Index, HostWidth: Integer);
+
+  function S(Value: Integer): Integer;
+  begin Result := MulDiv(Value, Button.CurrentPPI, 96); end;
+
+begin
+  var W := S(TitleButtonWidth); var H := S(TitleButtonHeight);
+  var X := S(TitleButtonEdge) + Index * (W + S(TitleButtonGap));
+  if not PlayerIsArabic then X := HostWidth - X - W;
+  Button.CornerRadius := TitleButtonRadius;
+  Button.SetBounds(X, (S(TitleBarHeight) - H) div 2, W, H);
+end;
+
 procedure EnableDwmRoundedCorners(Wnd: HWND);
 type
   TDwmSetWindowAttribute = function(hwnd: HWND; dwAttribute: DWORD; pvAttribute: LPCVOID; cbAttribute: DWORD): HRESULT; stdcall;
@@ -2458,6 +3067,7 @@ procedure TPlayerSlider.Paint;
 var Ratio, Zero: Single;
 begin
   Canvas.Brush.Color := DP_COLOR_SURFACE;
+  if CardParent(Parent) or (HelpKeyword = 'oncard') then Canvas.Brush.Color := DP_COLOR_ELEVATED;
   Canvas.FillRect(ClientRect);
   Ratio := 0;
   Zero := -1;
@@ -2575,6 +3185,36 @@ begin
   TabStop := True;
 end;
 
+procedure TPlayerTextButton.StartFade;
+begin
+  if FFade = nil then
+  begin
+    FFade := TTimer.Create(Self);
+    FFade.Enabled := False;
+    FFade.Interval := 12;
+    FFade.OnTimer := FadeTick;
+  end;
+  if not FFade.Enabled then FFadeAt := MotionClock;
+  FFade.Enabled := True;
+end;
+
+procedure TPlayerTextButton.FadeTick(Sender: TObject);
+begin
+  var Now := MotionClock;
+  var Elapsed := EnsureRange(Now - FFadeAt, 1, 100);
+  FFadeAt := Now;
+  if FIsHovered then MoveToward(FHoverAmount, 1, 110, Elapsed) else MoveToward(FHoverAmount, 0, 190, Elapsed);
+  if FIsPressed then MoveToward(FPressAmount, 1, 70, Elapsed) else MoveToward(FPressAmount, 0, 170, Elapsed);
+  var More := MoveParts(Elapsed);
+  FFade.Enabled := More or (FHoverAmount <> Ord(FIsHovered)) or (FPressAmount <> Ord(FIsPressed));
+  Invalidate;
+end;
+
+function TPlayerTextButton.MoveParts(Elapsed: Double): Boolean;
+begin
+  Result := False;
+end;
+
 procedure TPlayerTextButton.SetIsAccent(const Value: Boolean);
 begin
   if FIsAccent <> Value then begin FIsAccent := Value; Invalidate; end;
@@ -2589,14 +3229,14 @@ procedure TPlayerTextButton.CMMouseEnter(var Msg: TMessage);
 begin
   inherited;
   FIsHovered := True;
-  Invalidate;
+  StartFade;
 end;
 
 procedure TPlayerTextButton.CMMouseLeave(var Msg: TMessage);
 begin
   inherited;
   FIsHovered := False;
-  Invalidate;
+  StartFade;
 end;
 
 procedure TPlayerTextButton.WMEraseBkgnd(var Msg: TWMEraseBkgnd);
@@ -2607,7 +3247,7 @@ end;
 procedure TPlayerTextButton.MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
 begin
   inherited;
-  if Button = mbLeft then begin FIsPressed := False; Invalidate; end;
+  if Button = mbLeft then begin FIsPressed := False; StartFade; end;
 end;
 
 procedure TPlayerTextButton.Paint;
@@ -2622,10 +3262,7 @@ var
   Rad, D: Single;
 begin
   R := ClientRect;
-  if Parent is TModernCardPanel then ParentBgColor := TModernCardPanel(Parent).CardColor
-  else if Parent is TPanel then ParentBgColor := TPanel(Parent).Color
-  else if (Parent <> nil) and (Parent is TCustomForm) then ParentBgColor := TCustomForm(Parent).Color
-  else ParentBgColor := DP_COLOR_SURFACE;
+  ParentBgColor := ColorBehind(Self);
   Canvas.Brush.Color := ParentBgColor;
   Canvas.Brush.Style := bsSolid;
   Canvas.FillRect(R);
@@ -2633,50 +3270,21 @@ begin
   // Focus is a keyboard cue (light outline, only after keyboard use as in
   // Windows), never the hover fill: the first button of a dialog looked
   // permanently hovered.
-  var KeyboardFocus := Focused and HandleAllocated and
-    ((SendMessage(Handle, WM_QUERYUISTATE, 0, 0) and UISF_HIDEFOCUS) = 0);
+  var KeyboardFocus := ShowsFocus(Self);
   if FIsAccent and Enabled then
   begin
-    if FIsPressed then BgColor := MakeGDIColor(DP_COLOR_ACCPRESS)
-    else if FIsHovered then BgColor := MakeGDIColor(DP_COLOR_ACCHOVER)
-    else BgColor := MakeGDIColor(DP_COLOR_ACCENT);
-  end
-  // Three clearly different states (owner): the resting button stands out
-  // from the elevated action band, hover is lighter, pressed sinks darker.
-  // Light theme: the same three steps in light neutrals, so the dark text of
-  // the light palette stays readable on every state.
-  else if PlayerLightTheme then
-  begin
-    if FIsPressed then
-    begin
-      BgColor := MakeGDIColor($00D6D1CB);
-      PenColor := MakeGDIColor($00B9B0A6);
-    end
-    else if FIsHovered then
-    begin
-      BgColor := MakeGDIColor($00E4E0DC);
-      PenColor := MakeGDIColor($00C9C1B8);
-    end
-    else
-    begin
-      BgColor := MakeGDIColor($00EEEBE8);
-      PenColor := MakeGDIColor($00D8D1C9);
-    end;
-  end
-  else if FIsPressed then
-  begin
-    BgColor := MakeGDIColor($001C1C1C);
-    PenColor := MakeGDIColor($00505050);
-  end
-  else if FIsHovered then
-  begin
-    BgColor := MakeGDIColor($00454545);
-    PenColor := MakeGDIColor($005A5A5A);
+    BgColor := MakeGDIColor(ButtonFill(True, FHoverAmount, FPressAmount));
+    PenColor := 0;
   end
   else
   begin
-    BgColor := MakeGDIColor($00353535);
-    PenColor := MakeGDIColor($00444444);
+    BgColor := MakeGDIColor(ButtonFill(False, FHoverAmount * Ord(Enabled), FPressAmount));
+    PenColor := MakeGDIColor(ButtonEdge(False, FHoverAmount * Ord(Enabled), FPressAmount));
+  end;
+  if Danger and Enabled then
+  begin
+    BgColor := MakeGDIColor(MixColor(clBlack, CloseButtonRed, 0.76 + 0.1 * MotionCurve(FHoverAmount) - 0.1 * MotionCurve(FPressAmount)));
+    PenColor := 0;
   end;
   // Neutral keyboard cue: the owner wants no blue edges anywhere.
   if KeyboardFocus then
@@ -2685,16 +3293,18 @@ begin
   if FFlat then
   begin
     PenColor := 0;
-    if not (FIsPressed or FIsHovered or KeyboardFocus) then BgColor := 0
-    else if FEllipsisIcon then
-    begin
-      if FIsPressed then BgColor := MakeGDIColor(DP_COLOR_TEXT,66)
-      else BgColor := MakeGDIColor(DP_COLOR_TEXT,35);
-    end;
+    BgColor := MakeGDIColor(DP_COLOR_TEXT, Round(26 * Max(MotionCurve(FHoverAmount), Ord(KeyboardFocus)) + 18 * MotionCurve(FPressAmount)));
+  end;
+  var RedClose := (Caption = #$00D7) and Enabled and (FHoverAmount + FPressAmount > 0);
+  if RedClose then
+  begin
+    BgColor := MakeGDIColor(CloseButtonRed, Round(255 * (CloseButtonHover * MotionCurve(FHoverAmount) +
+      (CloseButtonPress - CloseButtonHover) * MotionCurve(FPressAmount))));
+    PenColor := 0;
   end;
   G := TGPGraphics.Create(Canvas.Handle);
   try
-    G.SetSmoothingMode(SmoothingModeAntiAlias);
+    G.SetSmoothingMode(SmoothingModeAntiAlias); G.SetSmoothingMode(SmoothingModeAntiAlias8x8);
     G.SetPixelOffsetMode(PixelOffsetModeHighQuality);
     Rad := FCornerRadius * CurrentPPI / 96;
     D := Rad * 2;
@@ -2729,13 +3339,68 @@ begin
   if PlayerIsEnglish and (Canvas.Font.Size > 8) and
      not SameText(Canvas.Font.Name, 'Segoe MDL2 Assets') then
     Canvas.Font.Size := Canvas.Font.Size - 1;
-  if FIsAccent and Enabled then Canvas.Font.Color := DP_COLOR_BG
-  else if Enabled then Canvas.Font.Color := DP_COLOR_TEXT
-  else Canvas.Font.Color := DP_COLOR_MUTED;
+  Canvas.Font.Color := InkColor;
+  if FHasGlyph then
+  begin
+    var Side := MulDiv(18, CurrentPPI, 96);
+    var Gap := MulDiv(7, CurrentPPI, 96);
+    var Words := Canvas.TextWidth(Caption);
+    if FIconOnly then begin Words := 0; Gap := 0; end;
+    Words := Min(Words, Width - Side - Gap - MulDiv(12, CurrentPPI, 96));
+    var Left := (Width - Side - Gap - Words) div 2;
+    var IconX := Left + Side div 2;
+    R := Rect(Left + Side + Gap, 0, Left + Side + Gap + Words + 2, Height);
+    if PlayerIsArabic then
+    begin
+      IconX := Width - IconX;
+      R := Rect(Left - 2, 0, Left + Words, Height);
+    end;
+    G := TGPGraphics.Create(Canvas.Handle);
+    try
+      G.SetSmoothingMode(SmoothingModeAntiAlias); G.SetSmoothingMode(SmoothingModeAntiAlias8x8);
+      G.SetPixelOffsetMode(PixelOffsetModeHalf);
+      DrawUiGlyph(G, FGlyph, IconX, Height / 2, Side, MakeGDIColor(InkColor));
+    finally G.Free; end;
+    if FIconOnly then Exit;
+  end
+  else InflateRect(R, -MulDiv(5, CurrentPPI, 96), 0);
   SetBkMode(Canvas.Handle, TRANSPARENT);
-  InflateRect(R, -MulDiv(5, CurrentPPI, 96), 0);
-  DrawText(Canvas.Handle, PChar(Caption), Length(Caption), R,
-    DT_CENTER or DT_VCENTER or DT_SINGLELINE or DT_END_ELLIPSIS or DT_NOPREFIX);
+  var Flags: UINT := DT_CENTER or DT_VCENTER or DT_SINGLELINE or DT_END_ELLIPSIS or DT_NOPREFIX;
+  if PlayerIsArabic then Flags := Flags or DT_RTLREADING;
+  DrawText(Canvas.Handle, PChar(Caption), Length(Caption), R, Flags);
+end;
+
+function TPlayerTextButton.InkColor: TColor;
+begin
+  if not Enabled then Result := DP_COLOR_MUTED
+  else if Danger then Result := clWhite
+  else if FIsAccent then Result := DP_COLOR_BG
+  else Result := DP_COLOR_TEXT;
+end;
+
+procedure TPlayerTextButton.UseGlyph(Glyph: TUiGlyph);
+begin
+  FHasGlyph := True;
+  FGlyph := Glyph;
+  Invalidate;
+end;
+
+procedure TPlayerTextButton.SetIconOnly(Value: Boolean);
+begin
+  if FIconOnly = Value then Exit;
+  FIconOnly := Value;
+  if Value then begin Hint := Caption; ShowHint := True; end
+  else ShowHint := False;
+  Invalidate;
+end;
+
+function TPlayerTextButton.NeededWidth: Integer;
+begin
+  Canvas.Font.Assign(Font);
+  if PlayerIsEnglish and (Canvas.Font.Size > 8) then Canvas.Font.Size := Canvas.Font.Size - 1;
+  Result := Canvas.TextWidth(Caption) + MulDiv(28, CurrentPPI, 96);
+  if FHasGlyph then Inc(Result, MulDiv(25, CurrentPPI, 96));
+  if FIconOnly then Result := MulDiv(38, CurrentPPI, 96);
 end;
 
 procedure TPlayerTextButton.SetDefault(Value: Boolean);
@@ -2802,7 +3467,7 @@ end;
 
 procedure TPlayerTextButton.MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
 begin
-  if Button = mbLeft then begin FIsPressed := True; if CanFocus then SetFocus; Invalidate; end;
+  if Button = mbLeft then begin FIsPressed := True; if CanFocus then SetFocus; StartFade; end;
   inherited;
 end;
 
@@ -2839,21 +3504,44 @@ begin
   Invalidate;
 end;
 
+procedure SmoothRound(Canvas: TCanvas; L, T, R, B, Diameter: Single);
+begin
+  if (R <= L) or (B <= T) then Exit;
+  var G := TGPGraphics.Create(Canvas.Handle);
+  var Brush := TGPSolidBrush.Create(MakeGDIColor(Canvas.Brush.Color));
+  var Path := TGPGraphicsPath.Create;
+  var D: Single := Min(Diameter, Min(R - L, B - T));
+  if D <= 0 then Path.AddRectangle(MakeRect(L, T, R - L, B - T))
+  else
+  begin
+    Path.AddArc(L, T, D, D, 180, 90);
+    Path.AddArc(R - D, T, D, D, 270, 90);
+    Path.AddArc(R - D, B - D, D, D, 0, 90);
+    Path.AddArc(L, B - D, D, D, 90, 90);
+    Path.CloseFigure;
+  end;
+  try
+    G.SetSmoothingMode(SmoothingModeAntiAlias); G.SetSmoothingMode(SmoothingModeAntiAlias8x8);
+    G.SetPixelOffsetMode(PixelOffsetModeHalf);
+    G.FillPath(Brush, Path);
+  finally Path.Free; Brush.Free; G.Free; end;
+end;
+
 procedure TPlayerProgress.Paint;
 begin
   Canvas.Brush.Color := DP_COLOR_SURFACE;
   Canvas.FillRect(ClientRect);
   Canvas.Pen.Style := psClear;
   Canvas.Brush.Color := DP_COLOR_BORDER;
-  Canvas.RoundRect(0, 0, Width + 1, Height + 1, Height, Height);
+  SmoothRound(Canvas, 0, 0, Width, Height, Height);
   var FillWidth := MulDiv(Width, Position, Max);
   if FillWidth = 0 then Exit;
   Canvas.Brush.Color := DP_COLOR_ACCENT;
   var Radius := Min(Height, FillWidth);
   if UseRightToLeftAlignment then
-    Canvas.RoundRect(Width - FillWidth, 0, Width + 1, Height + 1, Radius, Radius)
+    SmoothRound(Canvas, Width - FillWidth, 0, Width, Height, Radius)
   else
-    Canvas.RoundRect(0, 0, FillWidth + 1, Height + 1, Radius, Radius);
+    SmoothRound(Canvas, 0, 0, FillWidth, Height, Radius);
 end;
 
 function TPlayerCheckBox.GetChecked: Boolean;
@@ -2870,8 +3558,90 @@ procedure TPlayerCheckBox.SetState(Value: TCheckBoxState);
 begin
   if FState = Value then Exit;
   FState := Value;
+  if Showing and (CardParent(Parent) or (HelpKeyword = 'oncard')) then StartFade else FKnob := Ord(FState = cbChecked);
   Invalidate;
   if not (csLoading in ComponentState) then inherited Click;
+end;
+
+function TPlayerCheckBox.MoveParts(Elapsed: Double): Boolean;
+begin
+  MoveToward(FKnob, Ord(FState = cbChecked), 160, Elapsed);
+  Result := FKnob <> Ord(FState = cbChecked);
+end;
+
+function SwitchWidth(Box: TPlayerCheckBox): Integer;
+begin
+  Box.HandleNeeded;
+  Box.Canvas.Font.Assign(Box.Font);
+  Box.Canvas.Font.Size := 9;
+  Result := Box.Canvas.TextWidth(Box.Caption) + MulDiv(44, Box.CurrentPPI, 96);
+end;
+
+procedure DrawSwitch(G: TGPGraphics; X, Y, U, At, Near: Single; Enabled, RTL: Boolean);
+begin
+  var W: Single := 28 * U; var H: Single := 14 * U;
+  // On dark a deep tone of the accent with a light knob: seen, never glaring.
+  var Lit := ButtonFill(True, 0, 0);
+  if not PlayerLightTheme then Lit := MixColor(DP_COLOR_ELEVATED, DP_COLOR_ACCENT, 0.46 + 0.08 * Near);
+  var Track := MixColor(MixColor(DP_COLOR_ELEVATED, DP_COLOR_TEXT, 0.15 + 0.06 * Near), Lit, At);
+  var Knob: TColor := clWhite;
+  if not PlayerLightTheme then Knob := MixColor(MixColor(DP_COLOR_MUTED, DP_COLOR_TEXT, 0.4 * Near), RGB(244, 247, 250), At);
+  if not Enabled then begin Track := MixColor(DP_COLOR_ELEVATED, Track, 0.5); Knob := MixColor(DP_COLOR_ELEVATED, DP_COLOR_MUTED, 0.6); end;
+  var Path := TGPGraphicsPath.Create;
+  var Brush := TGPSolidBrush.Create(MakeGDIColor(Track));
+  try
+    Path.AddArc(X, Y, H, H, 90, 180);
+    Path.AddArc(X + W - H, Y, H, H, 270, 180);
+    Path.CloseFigure;
+    G.FillPath(Brush, Path);
+    var Radius: Single := H / 2 - (2.6 - 0.5 * Near) * U;
+    if RTL then At := 1 - At;
+    var Middle: Single := X + H / 2 + (W - H) * At;
+    Brush.SetColor(MakeGDIColor(Knob));
+    G.FillEllipse(Brush, Middle - Radius, Y + H / 2 - Radius, 2 * Radius, 2 * Radius);
+  finally Brush.Free; Path.Free; end;
+end;
+
+// On a card: the switch first and its words right beside it.
+procedure TPlayerCheckBox.PaintSwitch;
+begin
+  var U: Single := CurrentPPI / 96;
+  Canvas.Brush.Color := DP_COLOR_ELEVATED;
+  Canvas.FillRect(ClientRect);
+  if not Showing then FKnob := Ord(FState = cbChecked);
+  var RTL := BiDiMode <> bdLeftToRight;
+  var W: Single := 28 * U; var H: Single := 14 * U;
+  var X: Single := 1;
+  // Without words of its own it stands at the end of the card that has them.
+  if RTL <> (Caption = '') then X := Width - W - 1;
+  var Y: Single := (Height - H) / 2;
+  var G := TGPGraphics.Create(Canvas.Handle);
+  try
+    G.SetSmoothingMode(SmoothingModeAntiAlias); G.SetSmoothingMode(SmoothingModeAntiAlias8x8);
+    G.SetPixelOffsetMode(PixelOffsetModeHalf);
+    DrawSwitch(G, X, Y, U, MotionCurve(FKnob), MotionCurve(FHoverAmount), Enabled, RTL);
+    if ShowsFocus(Self) then
+    begin
+      var Path := TGPGraphicsPath.Create;
+      var Pen := TGPPen.Create(MakeGDIColor(DP_COLOR_TEXT), U);
+      try
+        Path.AddArc(X - 1, Y - 1, H + 2, H + 2, 90, 180);
+        Path.AddArc(X + W - H - 1, Y - 1, H + 2, H + 2, 270, 180);
+        Path.CloseFigure;
+        G.DrawPath(Pen, Path);
+      finally Pen.Free; Path.Free; end;
+    end;
+  finally G.Free; end;
+  if Caption = '' then Exit;
+  Canvas.Font.Assign(Font);
+  Canvas.Font.Size := 9;
+  Canvas.Font.Color := DP_COLOR_TEXT;
+  if not Enabled then Canvas.Font.Color := DP_COLOR_MUTED;
+  SetBkMode(Canvas.Handle, TRANSPARENT);
+  var R := Rect(Round(X + W + 11 * U), 0, Width, Height);
+  var Flags: Cardinal := DT_VCENTER or DT_SINGLELINE or DT_END_ELLIPSIS or DT_NOPREFIX;
+  if RTL then begin R := Rect(0, 0, Round(X - 11 * U), Height); Flags := Flags or DT_RIGHT or DT_RTLREADING; end;
+  DrawText(Canvas.Handle, PChar(Caption), Length(Caption), R, Flags);
 end;
 
 procedure TPlayerCheckBox.Click;
@@ -2912,7 +3682,7 @@ begin
   var Brush := TGPSolidBrush.Create(MakeGDIColor(FillColor));
   var Pen := TGPPen.Create(MakeGDIColor(EdgeColor));
   try
-    Graphics.SetSmoothingMode(SmoothingModeAntiAlias);
+    Graphics.SetSmoothingMode(SmoothingModeAntiAlias); Graphics.SetSmoothingMode(SmoothingModeAntiAlias8x8);
     var Diameter := Side * 0.48;
     var Edge := Side - 1;
     Shape.AddArc(X + 0.5, Y + 0.5, Diameter, Diameter, 180, 90);
@@ -2960,7 +3730,8 @@ end;
 
 procedure TPlayerCheckBox.Paint;
 begin
-  PaintPlayerCheckBox(Self, Canvas, Caption, FState, Focused);
+  if CardParent(Parent) or (HelpKeyword = 'oncard') then PaintSwitch
+  else PaintPlayerCheckBox(Self, Canvas, Caption, FState, ShowsFocus(Self));
 end;
 
 constructor TPlayerGraphicCheckBox.Create(AOwner: TComponent);

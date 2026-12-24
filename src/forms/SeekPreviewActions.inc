@@ -143,6 +143,14 @@ begin
       not StartsText('m3u8', FPlatformMedia.Protocol);
     if Result.NetworkDecodeAllowed then
     begin
+      Result.Film := (Result.Kind = pskRemote) and (FIPTVResumeKey <> '') and (FPlatformBridgeVideo <> nil);
+      var Film := Result.Film;
+      if Film then
+      begin
+        var Watched := FPlatformBridgeVideo;
+        if (Result.UserAgent = '') and (FSettings.UserAgent <> '') then Result.UserAgent := FSettings.UserAgent;
+        Result.Drops := function: Integer begin Result := Watched.Drops; end;
+      end;
       var Scope := FActiveIPTVPolicy.Scope;
       var Category := FActiveIPTVPolicy.Category;
       var Owner := 'seek-preview:' + Result.SourceID;
@@ -156,6 +164,14 @@ begin
           try if not Policy.MayAccess(Category) then Exit; finally Policy.Free; end;
           if not Alive() then Exit;
           Result := TryAcquireIPTVConnection(Scope, Owner);
+          // Nobody said how many connections this server gives: one more is
+          // tried for a picture, and left alone when the server minds.
+          if (Result = nil) and Film then
+          begin
+            var Known := TAppSettings.Create(ExtractFilePath(ParamStr(0)) + 'VLCModern_IPTV.ini');
+            try if not Known.ValueExists('CoreConnections', Scope) then Result := TInterfacedObject.Create;
+            finally Known.Free; end;
+          end;
           {$IFDEF QA_HOOK}
           try TFile.AppendAllText(ExtractFilePath(ParamStr(0)) + 'qa_lease.txt',
             Format('lease=%s scope#=%d limit=%d inuse=%d'#13#10, [BoolToStr(Result <> nil, True), Scope.GetHashCode,
@@ -213,7 +229,11 @@ begin
   end;
   FSeekRevealDue := 0;
   if FSeekRevealTimer <> nil then FSeekRevealTimer.Enabled := False;
-  if FSeekPictureCapable and (FSeekDecoder <> nil) and FSeekDecoder.HasFrame then
+  // Pictures of a server come later than the pointer: the card opens with the
+  // picture of this place, and from there follows the pointer.
+  if not FSeekPictureOpen and (FSeekDecoder <> nil) and FSeekDecoder.HasFrame then
+    FSeekPictureOpen := FSeekLocalVideo or (Abs(FSeekDecoder.ImagePositionMS - FSeekHoverTarget) <= 20000);
+  if FSeekPictureCapable and FSeekPictureOpen and (FSeekDecoder <> nil) and FSeekDecoder.HasFrame then
   begin
     CardW := MulDiv(192, DPI, 96); CardH := MulDiv(148, DPI, 96);
     imgSeekPreview.SetBounds(MulDiv(8, DPI, 96), MulDiv(8, DPI, 96), MulDiv(176, DPI, 96), MulDiv(99, DPI, 96));
@@ -304,6 +324,7 @@ end;
 procedure TFrmMain.OnSeekBarLeave(Sender: TObject);
 begin
   FSeekHoverActive := False;
+  FSeekPictureOpen := False;
   FSeekRevealDue := 0;
   if FSeekRevealTimer <> nil then FSeekRevealTimer.Enabled := False;
   if Assigned(cardSeekPreview) then cardSeekPreview.Visible := False;

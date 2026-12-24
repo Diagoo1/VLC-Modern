@@ -107,7 +107,7 @@ procedure TTaskbarManager.CreateIcons;
     try
       G := TGPGraphics.Create(Bmp);
       try
-        G.SetSmoothingMode(SmoothingModeAntiAlias);
+        G.SetSmoothingMode(SmoothingModeAntiAlias); G.SetSmoothingMode(SmoothingModeAntiAlias8x8);
         G.SetPixelOffsetMode(PixelOffsetModeHighQuality);
         G.Clear(0);
         var IconSize: Single := 36;

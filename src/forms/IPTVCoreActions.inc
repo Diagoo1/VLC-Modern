@@ -13,6 +13,44 @@ procedure TFrmIPTV.OpenIndexedLibraryEntry(const Entry:TLibraryEntry;
   const StillCurrent:TFunc<Boolean>;const OnDispatched:TProc<Boolean>);
 begin OpenLibraryEntry(Entry,StillCurrent,OnDispatched); end;
 
+// The picture of a title when it is already in memory.
+function TFrmIPTV.EntryPicture(const Entry: TLibraryEntry): TGPImage;
+begin
+  Result := nil;
+  if FLogoCache=nil then Exit;
+  if (Entry.Artwork<>'') and FLogoCache.TryGetValue(Entry.Artwork,Result) and (Result<>nil) then Exit;
+  for var URL in Entry.ArtworkCandidates do
+    if FLogoCache.TryGetValue(URL,Result) and (Result<>nil) then Exit;
+  if Entry.SourceKey=CurrentSourceKey then
+    for var Item in FChannels do
+      if (Item.LogoUrl<>'') and (Item.Name=Entry.Title) and FLogoCache.TryGetValue(Item.LogoUrl,Result) and
+         (Result<>nil) then Exit;
+  Result := nil;
+end;
+
+function LibraryKindGlyph(const Entry: TLibraryEntry): TUiGlyph;
+begin
+  Result := ugTV;
+  if Entry.Radio then Result := ugMusic
+  else if Entry.Kind='Movies / VOD' then Result := ugFilm
+  else if Entry.Kind='Series' then Result := ugMovies;
+end;
+
+function LibraryModeTitle(Mode: TLibraryMode): string;
+begin
+  case Mode of
+    lmFavorites: Result := Translate('Favorites');
+    lmRecentlyAdded: Result := Translate('Latest');
+    lmContinueWatching: Result := Translate('Continue watching');
+    lmRadio: Result := Translate('Radio');
+    lmWatchlist: Result := Translate('Watchlist');
+    lmHistory: Result := Translate('History');
+    lmUnwatched: Result := Translate('Unwatched');
+    lmRecommendations: Result := Translate('Local suggestions');
+  else Result := IPTVText('Library','المكتبة');
+  end;
+end;
+
 procedure TFrmIPTV.BrowseLibraryPage(Mode:TLibraryMode;const Search:string;Offset:Integer);
 begin
   QueryCachedLibrary(SavedLibraryScopes,Search,Mode,
@@ -20,34 +58,42 @@ begin
     begin
       if not Visible then Exit;
       if Answer.ErrorText<>'' then begin PlayerMessage(Answer.ErrorText); Exit; end;
-      var Rows:=TList<TLibraryEntry>.Create; var Labels:=TList<string>.Create;
-      try
-        for var Entry in Answer.Entries do
-          if PermitPolicyCategory(Entry.SourceKey,Entry.CategoryKey) then
-          begin
-            var ID,Name:string;
-            if not LibraryProfileInfo(Entry.SourceKey,ID,Name) then Continue;
-            Rows.Add(Entry); Labels.Add(Entry.Title+' — '+Name);
-          end;
-        var NextIndex:=-1; var PreviousIndex:=-1;
-        if Answer.HasMore then
-        begin NextIndex:=Labels.Count; Labels.Add(IPTVText('Next page →','الصفحة التالية ←')); end;
-        if Offset>0 then
-        begin PreviousIndex:=Labels.Count; Labels.Add(IPTVText('← Previous page','→ الصفحة السابقة')); end;
-        if Labels.Count=0 then
+      var Rows: TArray<TLibraryEntry> := nil;
+      var Cards: TArray<TProfileBoard.TCard> := nil;
+      for var Entry in Answer.Entries do
+        if PermitPolicyCategory(Entry.SourceKey,Entry.CategoryKey) then
         begin
-          PlayerMessage(IPTVText('No matching entries. Use Synchronize source library to index the complete provider catalog.',
-            'لا توجد نتائج مطابقة. استخدم مزامنة مكتبة المصدر لفهرسة كتالوج المزود كاملًا.'));
-          Exit;
+          var ID,Name:string;
+          if not LibraryProfileInfo(Entry.SourceKey,ID,Name) then Continue;
+          Rows := Rows+[Entry];
+          var Card := Default(TProfileBoard.TCard);
+          Card.Name := Entry.Title;
+          Card.Kind := Name;
+          if Trim(Entry.Group)<>'' then Card.Kind := Trim(Entry.Group)+'   ·   '+Name;
+          if (Mode=lmHistory) and (Entry.LastPlayedUTC>0) then
+            Card.Kind := Card.Kind+'   ·   '+FormatDateTime('ddddd hh:nn',UnixToDateTime(Entry.LastPlayedUTC,False));
+          Card.Glyph := LibraryKindGlyph(Entry);
+          Card.Logo := EntryPicture(Entry);
+          Cards := Cards+[Card];
         end;
-        var Caption:=IPTVText('Library — 150 entries per page','المكتبة — ١٥٠ عنصرًا للصفحة');
-        if Answer.PartialCoverage then Caption:=Caption+IPTVText(' (partial index)',' (فهرس غير مكتمل)');
-        var Choice:=PlayerChooseSubtitle(Labels.ToArray,Caption);
-        if Choice<0 then Exit;
-        if Choice=NextIndex then BrowseLibraryPage(Mode,Search,Answer.NextOffset)
-        else if Choice=PreviousIndex then BrowseLibraryPage(Mode,Search,Max(0,Offset-150))
-        else if Choice<Rows.Count then ChooseLibraryEntryAction(Rows[Choice]);
-      finally Labels.Free; Rows.Free; end;
+      var NextIndex:=-1; var PreviousIndex:=-1;
+      var Turn := Default(TProfileBoard.TCard);
+      Turn.Plain := True;
+      if Answer.HasMore then
+      begin NextIndex:=Length(Cards); Turn.Glyph:=ugNext; Turn.Name:=Translate('Next page'); Cards:=Cards+[Turn]; end;
+      if Offset>0 then
+      begin PreviousIndex:=Length(Cards); Turn.Glyph:=ugBack; Turn.Name:=Translate('Previous page'); Cards:=Cards+[Turn]; end;
+      var Note:=Translate('Press a title to play it.');
+      if Length(Cards)=0 then Note:='';
+      var Empty:=Translate('What you open from this source appears here.');
+      if Mode=lmRecentlyAdded then Empty:=Translate('Titles your source adds appear here.');
+      var Dots:=False;
+      var Choice:=ChooseTitle(Self,LibraryModeTitle(Mode),Note,Empty,Cards,Dots);
+      if Choice<0 then Exit;
+      if Choice=NextIndex then BrowseLibraryPage(Mode,Search,Answer.NextOffset)
+      else if Choice=PreviousIndex then BrowseLibraryPage(Mode,Search,Max(0,Offset-150))
+      else if Dots then ChooseLibraryEntryAction(Rows[Choice])
+      else if Choice<Length(Rows) then OpenLibraryEntry(Rows[Choice]);
     end,Offset);
 end;
 
@@ -63,8 +109,13 @@ begin
     IPTVText('Next unwatched episode','الحلقة التالية غير المشاهدة'),
     IPTVText('Verified alternatives','بدائل موثقة الهوية'),
     IPTVText('Download this title','تنزيل هذا العنوان'));
-  var Choice:=PlayerChooseSubtitle(Options,Entry.Title);
+  LibraryEntryAction(Entry,PlayerChooseSubtitle(Options,Entry.Title));
+end;
+
+procedure TFrmIPTV.LibraryEntryAction(const Entry:TLibraryEntry;Choice:Integer);
+begin
   if Choice<0 then Exit;
+  if FCoreProfile='' then FCoreProfile:=IPTVActiveProfile;
   if not PermitPolicyCategory(Entry.SourceKey,Entry.CategoryKey) then Exit;
   try
     var Accepted:=True;

@@ -2,7 +2,7 @@ unit AdvancedSettings;
 
 interface
 
-uses CurvedControls, System.Classes, Vcl.Controls, Vcl.ComCtrls, Vcl.StdCtrls, Vcl.ExtCtrls, SettingsStore, ComboMenus;
+uses CurvedControls, System.Classes, Vcl.Controls, Vcl.ComCtrls, Vcl.StdCtrls, Vcl.ExtCtrls, SettingsStore, ComboMenus, PicturePreview, SettingsPictures, SettingsStages;
 
 type
   TAdvancedSettings = class(TComponent)
@@ -10,7 +10,14 @@ type
     Aspect, Crop, Zoom, AudioLanguage, SubLanguage, SubMargin: TPlayerDropList;
     AudioTrack, SubTrack, Device: TPlayerDropList;
     Transform, ReplayGain, ReplayPreamp, ReplayDefault: TPlayerDropList;
-    Sharpen, Deband: TPlayerDropList;
+    Sharpen, Deband, Denoise, Grain, Upscale: TPlayerDropList;
+    Sample: TPicturePreview;
+    Frame_: TFramePicture;
+    Levels_: TLevelPicture;
+    Lines: array[0..1] of TSubtitlePicture;
+    NightMode, ClearVoices, HeadphoneSpace, NoVocals: TPlayerCheckBox;
+    Font_, Size_: TPlayerDropList; // on the subtitle page itself
+    Bold_: TPlayerCheckBox;
     TextColor, OutlineSize, Shadow, Background: TPlayerDropList;
     PeakProtection: TPlayerCheckBox;
     DeviceIDs: TStringList;
@@ -21,6 +28,10 @@ type
     procedure LoadExternal(Sender: TObject);
     procedure RefreshAfterLoad(Sender: TObject);
     procedure SelectRuntime(Sender: TObject);
+    procedure ShowSample(Sender: TObject);
+    procedure ShowLevels(Sender: TObject);
+    procedure ShowLines(Sender: TObject);
+    procedure ShowFrame(Sender: TObject);
   public
     constructor CreatePages(AOwner: TComponent; VideoPage, AudioPage, SubtitlePage,
       ProcessingPage, LevelingPage, AppearancePage: TTabSheet);
@@ -34,17 +45,18 @@ type
 
 implementation
 
-uses System.SysUtils, Winapi.Windows, MainForm, LibVLC, Vcl.Dialogs, PlayerDialogs, PlayerLanguage;
+uses System.SysUtils, System.Math, Winapi.Windows, MainForm, LibVLC, Vcl.Dialogs, PlayerDialogs, PlayerLanguage, IconSets, SettingsCards;
 
 constructor TAdvancedSettings.CreatePages(AOwner: TComponent; VideoPage, AudioPage, SubtitlePage,
   ProcessingPage, LevelingPage, AppearancePage: TTabSheet);
-  function Group(Page: TTabSheet; const Caption: string; Top, Height: Integer): TGroupBox;
+  function Group(Page: TTabSheet; const Caption: string; Top, Height: Integer; Glyph: TUiGlyph): TGroupBox;
   begin
     Result := TGroupBox.Create(Self);
     Result.Parent := Page;
     Result.Caption := Caption;
     Result.SetBounds(MulDiv(12, Page.CurrentPPI, 96), MulDiv(Top, Page.CurrentPPI, 96),
       MulDiv(546, Page.CurrentPPI, 96), MulDiv(Height, Page.CurrentPPI, 96));
+    MakeCard(Result, Glyph);
   end;
   function Choice(Parent: TGroupBox; const Caption, Values: string; X, Y: Integer; Editable: Boolean = False): TPlayerDropList;
   var LabelControl: TLabel; D: Integer;
@@ -73,25 +85,50 @@ constructor TAdvancedSettings.CreatePages(AOwner: TComponent; VideoPage, AudioPa
       MulDiv(240, Parent.CurrentPPI, 96), MulDiv(30, Parent.CurrentPPI, 96));
     Button.OnClick := LoadExternal;
   end;
+  // A card at the top of its page that takes the room the others leave.
+  function Picture(Page: TTabSheet; const Name: string; Part: TWinControl; Least, Most: Integer): TGroupBox;
+  begin
+    Result := TGroupBox.Create(Self);
+    Result.Parent := Page;
+    Result.Caption := Name;
+    Result.SetBounds(0, -10, MulDiv(546, Page.CurrentPPI, 96), MulDiv(Least, Page.CurrentPPI, 96));
+    MakeCard(Result, ugEye, True);
+    FillCard(Result, Least, Most);
+    Part.Parent := Result;
+    Part.SetBounds(MulDiv(16, Page.CurrentPPI, 96), MulDiv(44, Page.CurrentPPI, 96),
+      MulDiv(514, Page.CurrentPPI, 96), MulDiv(Least - 60, Page.CurrentPPI, 96));
+    Part.Anchors := [akLeft, akTop, akRight, akBottom];
+  end;
+  function Switch(Parent: TGroupBox; const Caption: string; X, Y: Integer): TPlayerCheckBox;
+  begin
+    Result := TPlayerCheckBox.Create(Self);
+    Result.Parent := Parent;
+    Result.Caption := Caption;
+    Result.SetBounds(MulDiv(X, Parent.CurrentPPI, 96), MulDiv(Y, Parent.CurrentPPI, 96), MulDiv(240, Parent.CurrentPPI, 96), MulDiv(24, Parent.CurrentPPI, 96));
+  end;
 begin
   inherited Create(AOwner);
   DeviceIDs := TStringList.Create;
-  var Video := Group(VideoPage, 'Framing and zoom', 292, 178);
+  var Video := AOwner.FindComponent('grpFraming') as TGroupBox;
   Aspect := Choice(Video, 'Aspect ratio', 'Default|16:9|4:3|16:10|1:1|2.21:1|2.35:1|2.39:1', 18, 26);
-  Crop := Choice(Video, 'Crop', Aspect.Items.DelimitedText, 280, 26);
-  Zoom := Choice(Video, 'Video size', 'Fit window|50%|100%|150%|200%', 18, 100);
-  var Audio := Group(AudioPage, 'Language and output device', 254, 98);
-  AudioLanguage := Choice(Audio, 'Preferred language codes (next file)', 'Automatic|ara,ar|eng,en|ara,ar,eng,en', 18, 26, False);
-  Device := Choice(Audio, 'Audio output device', 'System default', 280, 26);
+  Crop := Choice(Video, 'Crop', Aspect.Items.DelimitedText, 18, 106);
+  Zoom := Choice(Video, 'Video size', 'Fit window|50%|100%|150%|200%', 18, 186);
+  Frame_ := TFramePicture.Create(Self);
+  ShowInCard(Video, Frame_, True, 172, 330);
+  for var List in TArray<TPlayerDropList>.Create(Aspect, Crop, Zoom) do List.OnChange := ShowFrame;
+  // The device first: the other choices of the card are about it.
+  Device := Choice(AOwner.FindComponent('grpAudioOut') as TGroupBox, 'Audio output device', 'System default', 18, 2);
   Device.OnChange := SelectRuntime;
-  var Tracks := Group(AudioPage, 'Current media', 360, 98);
-  AudioTrack := Choice(Tracks, 'Audio track', '', 18, 26);
+  var Tracks := AOwner.FindComponent('grpTracks') as TGroupBox;
+  AudioLanguage := Choice(Tracks, 'Preferred language codes (next file)', 'Automatic|ara,ar|eng,en|ara,ar,eng,en', 18, 26, False);
+  AudioTrack := Choice(Tracks, 'Audio track', '', 18, 106);
   AudioTrack.OnChange := SelectRuntime;
   LoadButton(Tracks, 'Load external audio...', True);
-  var Subtitles := Group(SubtitlePage, 'Language and placement (next file)', 196, 102);
+  Tracks.Controls[Tracks.ControlCount - 1].SetBounds(MulDiv(18, Tracks.CurrentPPI, 96), MulDiv(190, Tracks.CurrentPPI, 96), 200, 30);
+  var Subtitles := Group(SubtitlePage, 'Language and placement (next file)', 196, 102, ugLanguage);
   SubLanguage := Choice(Subtitles, 'Preferred language codes', 'Automatic|ara,ar|eng,en|ara,ar,eng,en', 18, 26, False);
   SubMargin := Choice(Subtitles, 'Raise subtitles above bottom edge', '0 px|20 px|40 px|60 px|80 px|100 px|120 px|140 px|160 px|180 px|200 px', 280, 26);
-  var CurrentSub := Group(SubtitlePage, 'Current media', 310, 102);
+  var CurrentSub := Group(SubtitlePage, 'Current media', 310, 102, ugCaptions);
   SubTrack := Choice(CurrentSub, 'Subtitle track', '', 18, 26);
   SubTrack.OnChange := SelectRuntime;
   LoadButton(CurrentSub, 'Load subtitle file...', False);
@@ -99,11 +136,29 @@ begin
   RefreshTimer.Enabled := False;
   RefreshTimer.Interval := 250;
   RefreshTimer.OnTimer := RefreshAfterLoad;
-  var Processing := Group(ProcessingPage, 'Orientation and detail (next file)', 12, 214);
+  var Looks := TGroupBox.Create(Self);
+  Looks.Parent := ProcessingPage;
+  Looks.Caption := 'Preview';
+  Looks.SetBounds(MulDiv(12, Looks.CurrentPPI, 96), MulDiv(12, Looks.CurrentPPI, 96), MulDiv(546, Looks.CurrentPPI, 96), MulDiv(222, Looks.CurrentPPI, 96));
+  MakeCard(Looks, ugEye, True);
+  FillCard(Looks, 200, 250);
+  Sample := TPicturePreview.Create(Self);
+  Sample.Parent := Looks;
+  Sample.SetBounds(MulDiv(16, Looks.CurrentPPI, 96), MulDiv(44, Looks.CurrentPPI, 96), MulDiv(514, Looks.CurrentPPI, 96), MulDiv(162, Looks.CurrentPPI, 96));
+  Sample.Anchors := [akLeft, akTop, akRight, akBottom];
+  const Levels = 'Off|Low|Medium|High';
+  var Processing := Group(ProcessingPage, 'Detail and clarity (next file)', 240, 214, ugWand);
+  Sharpen := Choice(Processing, 'Sharpen detail', Levels, 18, 30);
+  Denoise := Choice(Processing, 'Reduce noise', Levels, 280, 30);
+  Deband := Choice(Processing, 'Smooth color banding', Levels, 18, 118);
+  Grain := Choice(Processing, 'Film grain', Levels, 280, 118);
+  Processing := Group(ProcessingPage, 'Orientation and size (next file)', 470, 110, ugRotate);
   Transform := Choice(Processing, 'Rotate or mirror', 'Original|Rotate 90 degrees|Rotate 180 degrees|Rotate 270 degrees|Mirror horizontally|Flip vertically|Transpose|Anti-transpose', 18, 30);
-  Sharpen := Choice(Processing, 'Sharpen detail', 'Off|Low|Medium|High', 18, 118);
-  Deband := Choice(Processing, 'Smooth color banding', 'Off|Low|Medium|High', 280, 118);
-  var Leveling := Group(LevelingPage, 'ReplayGain (next file)', 12, 252);
+  Upscale := Choice(Processing, 'Enlarging small videos', 'Standard|Graphics card|Super resolution (NVIDIA, Intel)', 280, 30);
+  for var List in TArray<TPlayerDropList>.Create(Sharpen, Denoise, Deband, Grain, Transform) do List.OnChange := ShowSample;
+  Levels_ := TLevelPicture.Create(Self);
+  Picture(LevelingPage, 'Preview', Levels_, 176, 250);
+  var Leveling := Group(LevelingPage, 'ReplayGain (next file)', 12, 252, ugSpatial);
   ReplayGain := Choice(Leveling, 'Loudness metadata', 'Off|Track gain|Album gain', 18, 30);
   ReplayPreamp := Choice(Leveling, 'Preamp for tagged audio', '-12 dB|-9 dB|-6 dB|-3 dB|0 dB|+3 dB|+6 dB|+9 dB|+12 dB', 280, 30);
   ReplayDefault := Choice(Leveling, 'Gain when tags are missing', '-12 dB|-9 dB|-6 dB|-3 dB|0 dB|+3 dB|+6 dB|+9 dB|+12 dB', 18, 112);
@@ -111,12 +166,27 @@ begin
   PeakProtection.Parent := Leveling;
   PeakProtection.Caption := 'Prevent clipping from ReplayGain peaks';
   PeakProtection.SetBounds(MulDiv(18, Leveling.CurrentPPI, 96), MulDiv(206, Leveling.CurrentPPI, 96), MulDiv(490, Leveling.CurrentPPI, 96), MulDiv(24, Leveling.CurrentPPI, 96));
-  var Appearance := Group(AppearancePage, 'Text subtitles (next file; embedded ASS styling may override)', 12, 226);
+  for var List in TArray<TPlayerDropList>.Create(ReplayGain, ReplayPreamp, ReplayDefault) do List.OnChange := ShowLevels;
+  PeakProtection.OnClick := ShowLevels;
+  var Comfort := Group(LevelingPage, 'Listening comfort', 300, 118, ugAudio);
+  NightMode := Switch(Comfort, 'Night mode: loud scenes become quieter', 18, 40);
+  ClearVoices := Switch(Comfort, 'Clearer voices', 280, 40);
+  HeadphoneSpace := Switch(Comfort, 'Surround sound for headphones', 18, 70);
+  NoVocals := Switch(Comfort, 'Remove vocals (karaoke)', 280, 70);
+  Font_ := AOwner.FindComponent('cboSubFont') as TPlayerDropList;
+  Size_ := AOwner.FindComponent('cboSubSize') as TPlayerDropList;
+  Bold_ := AOwner.FindComponent('chkSubBold') as TPlayerCheckBox;
+  for var I := 0 to 1 do Lines[I] := TSubtitlePicture.Create(Self);
+  Picture(SubtitlePage, 'Preview', Lines[0], 150, 240);
+  Picture(AppearancePage, 'Preview', Lines[1], 170, 260);
+  var Appearance := Group(AppearancePage, 'Text subtitles (next file; embedded ASS styling may override)', 12, 226, ugTextFont);
   TextColor := Choice(Appearance, 'Text color', 'White|Warm yellow|Green|Cyan', 18, 30);
   OutlineSize := Choice(Appearance, 'Black outline', 'None|Thin|Normal|Thick', 280, 30);
   Shadow := Choice(Appearance, 'Black shadow', 'Off|Subtle|Medium|Strong', 18, 118);
   Background := Choice(Appearance, 'Black background opacity', 'Transparent|25%|50%|75%|Opaque', 280, 118);
-  var Dual := Group(Appearance.Parent as TTabSheet, 'Dual subtitles (UTF-8 SRT)', 260, 120);
+  for var List in TArray<TPlayerDropList>.Create(TextColor, OutlineSize, Shadow, Background, SubMargin, Font_, Size_) do List.OnChange := ShowLines;
+  Bold_.OnClick := ShowLines;
+  var Dual := Group(Appearance.Parent as TTabSheet, 'Dual subtitles (UTF-8 SRT)', 260, 120, ugLayers);
   var DualHint := TLabel.Create(Self);
   DualHint.Parent := Dual;
   DualHint.Caption := 'Load the primary SRT first. The secondary language appears at the top.';
@@ -179,6 +249,9 @@ begin
     Transform.ItemIndex := 0;
     Sharpen.ItemIndex := 0;
     Deband.ItemIndex := 0;
+    Denoise.ItemIndex := 0;
+    Grain.ItemIndex := 0;
+    Upscale.ItemIndex := 0;
     ReplayGain.ItemIndex := 0;
     ReplayPreamp.ItemIndex := 4;
     ReplayDefault.ItemIndex := 4;
@@ -187,7 +260,15 @@ begin
     OutlineSize.ItemIndex := 2;
     Shadow.ItemIndex := 2;
     Background.ItemIndex := 0;
+    NightMode.Checked := False;
+    ClearVoices.Checked := False;
+    HeadphoneSpace.Checked := False;
+    NoVocals.Checked := False;
   finally FLoading := False; end;
+  ShowSample(nil);
+  ShowLevels(nil);
+  ShowLines(nil);
+  ShowFrame(nil);
 end;
 
 procedure TAdvancedSettings.Load(Store: TAppSettings);
@@ -214,6 +295,9 @@ begin
     Transform.ItemIndex := Store.ReadInteger('Video', 'Transform', 0);
     Sharpen.ItemIndex := Store.ReadInteger('Video', 'Sharpen', 0);
     Deband.ItemIndex := Store.ReadInteger('Video', 'Deband', 0);
+    Denoise.ItemIndex := Store.ReadInteger('Video', 'Denoise', 0);
+    Grain.ItemIndex := Store.ReadInteger('Video', 'Grain', 0);
+    Upscale.ItemIndex := Store.ReadInteger('Video', 'Upscale', 0);
     ReplayGain.ItemIndex := Store.ReadInteger('Audio', 'ReplayGain', 0);
     ReplayPreamp.ItemIndex := Store.ReadInteger('Audio', 'ReplayPreamp', 4);
     ReplayDefault.ItemIndex := Store.ReadInteger('Audio', 'ReplayDefault', 4);
@@ -222,7 +306,15 @@ begin
     OutlineSize.ItemIndex := Store.ReadInteger('Subtitles', 'Outline', 2);
     Shadow.ItemIndex := Store.ReadInteger('Subtitles', 'Shadow', 2);
     Background.ItemIndex := Store.ReadInteger('Subtitles', 'Background', 0);
+    NightMode.Checked := Store.ReadBool('Audio', 'NightMode', False);
+    ClearVoices.Checked := Store.ReadBool('Audio', 'VoiceClarifier', False);
+    HeadphoneSpace.Checked := Store.ReadBool('Audio', 'HeadphoneSurround', False);
+    NoVocals.Checked := Store.ReadBool('Audio', 'KaraokeMode', False);
   finally FLoading := False; end;
+  ShowSample(nil);
+  ShowLevels(nil);
+  ShowLines(nil);
+  ShowFrame(nil);
 end;
 
 procedure TAdvancedSettings.Save(Store: TAppSettings);
@@ -244,10 +336,17 @@ begin
   Store.WriteInteger('Video', 'Transform', Transform.ItemIndex);
   Store.WriteInteger('Video', 'Sharpen', Sharpen.ItemIndex);
   Store.WriteInteger('Video', 'Deband', Deband.ItemIndex);
+  Store.WriteInteger('Video', 'Denoise', Denoise.ItemIndex);
+  Store.WriteInteger('Video', 'Grain', Grain.ItemIndex);
+  Store.WriteInteger('Video', 'Upscale', Upscale.ItemIndex);
   Store.WriteInteger('Audio', 'ReplayGain', ReplayGain.ItemIndex);
   Store.WriteInteger('Audio', 'ReplayPreamp', ReplayPreamp.ItemIndex);
   Store.WriteInteger('Audio', 'ReplayDefault', ReplayDefault.ItemIndex);
   Store.WriteBool('Audio', 'ReplayPeakProtection', PeakProtection.Checked);
+  Store.WriteBool('Audio', 'NightMode', NightMode.Checked);
+  Store.WriteBool('Audio', 'VoiceClarifier', ClearVoices.Checked);
+  Store.WriteBool('Audio', 'HeadphoneSurround', HeadphoneSpace.Checked);
+  Store.WriteBool('Audio', 'KaraokeMode', NoVocals.Checked);
   Store.WriteInteger('Subtitles', 'TextColor', TextColor.ItemIndex);
   Store.WriteInteger('Subtitles', 'Outline', OutlineSize.ItemIndex);
   Store.WriteInteger('Subtitles', 'Shadow', Shadow.ItemIndex);
@@ -268,6 +367,8 @@ procedure TAdvancedSettings.RefreshTracks;
     end;
     if Head <> nil then libvlc_track_description_list_release(Head);
     Combo.Enabled := Combo.Items.Count > 0;
+    // An empty box says why it is empty.
+    if not Combo.Enabled then Combo.ItemIndex := Combo.Items.Add(Translate('Open a file first'));
   end;
 begin
   if not Assigned(FrmMain) or (FrmMain.MediaPlayer = nil) then Exit;
@@ -297,6 +398,55 @@ begin
     finally Store.Free; end;
     if Device.ItemIndex < 0 then Device.ItemIndex := 0;
   finally FLoading := False; end;
+end;
+
+procedure TAdvancedSettings.ShowSample(Sender: TObject);
+begin
+  if FLoading then Exit;
+  Sample.Sharpen := EnsureRange(Sharpen.ItemIndex, 0, 3);
+  Sample.Denoise := EnsureRange(Denoise.ItemIndex, 0, 3);
+  Sample.Deband := EnsureRange(Deband.ItemIndex, 0, 3);
+  Sample.Grain := EnsureRange(Grain.ItemIndex, 0, 3);
+  Sample.Transform := EnsureRange(Transform.ItemIndex, 0, 7);
+  Sample.Invalidate;
+end;
+
+procedure TAdvancedSettings.ShowFrame(Sender: TObject);
+const Sizes: array[0..4] of Integer = (0, 50, 100, 150, 200);
+begin
+  if FLoading then Exit;
+  Frame_.Aspect := Aspect.Text;
+  Frame_.Crop := Crop.Text;
+  Frame_.Zoom := Sizes[EnsureRange(Zoom.ItemIndex, 0, 4)];
+  Frame_.Invalidate;
+end;
+
+procedure TAdvancedSettings.ShowLevels(Sender: TObject);
+begin
+  if FLoading then Exit;
+  Levels_.Mode := Max(0, ReplayGain.ItemIndex);
+  Levels_.Preamp := (EnsureRange(ReplayPreamp.ItemIndex, 0, 8) - 4) * 3;
+  Levels_.Missing := (EnsureRange(ReplayDefault.ItemIndex, 0, 8) - 4) * 3;
+  Levels_.Protect := PeakProtection.Checked;
+  Levels_.Invalidate;
+end;
+
+procedure TAdvancedSettings.ShowLines(Sender: TObject);
+const Sizes: array[0..3] of Integer = (16, 22, 28, 36);
+begin
+  if FLoading then Exit;
+  for var Line in Lines do
+  begin
+    Line.Face := Font_.Text;
+    Line.Size := Sizes[EnsureRange(Size_.ItemIndex, 0, 3)];
+    Line.Bold := Bold_.Checked;
+    Line.Ink := EnsureRange(TextColor.ItemIndex, 0, 3);
+    Line.Outline := EnsureRange(OutlineSize.ItemIndex, 0, 3);
+    Line.Shadow := EnsureRange(Shadow.ItemIndex, 0, 3);
+    Line.Back := EnsureRange(Background.ItemIndex, 0, 4);
+    Line.Margin := Max(0, SubMargin.ItemIndex) * 20;
+    Line.Invalidate;
+  end;
 end;
 
 procedure TAdvancedSettings.SelectRuntime(Sender: TObject);

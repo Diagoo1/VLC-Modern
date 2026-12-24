@@ -10,12 +10,12 @@ Video, music, live TV and subtitles in one player, powered by LibVLC.
 <p><a href="README.md"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/lang-en-on.png" alt="English" height="32"></a><a href="README_AR.md"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/lang-ar-off.png" alt="العربية" height="32"></a></p>
 
 <p>
-  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.22/VLC-Modern-v1.0.22-Setup-Full-Windows.exe"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-setup-en.png" alt="Setup Full" height="58"></a>
-  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.22/VLC-Modern-v1.0.22-Portable-Full-Windows.zip"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-portable-en.png" alt="Portable Full" height="58"></a>
+  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.1.0/VLC-Modern-v1.1.0-Setup-Full-Windows.exe"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-setup-en.png" alt="Setup Full" height="58"></a>
+  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.1.0/VLC-Modern-v1.1.0-Portable-Full-Windows.zip"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-portable-en.png" alt="Portable Full" height="58"></a>
 </p>
 <p>
-  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.22/VLC-Modern-v1.0.22-Setup-Lite-Windows.exe"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-setup-lite-en.png" alt="Setup Lite" height="58"></a>
-  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.22/VLC-Modern-v1.0.22-Portable-Lite-Windows.zip"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-portable-lite-en.png" alt="Portable Lite" height="58"></a>
+  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.1.0/VLC-Modern-v1.1.0-Setup-Lite-Windows.exe"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-setup-lite-en.png" alt="Setup Lite" height="58"></a>
+  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.1.0/VLC-Modern-v1.1.0-Portable-Lite-Windows.zip"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-portable-lite-en.png" alt="Portable Lite" height="58"></a>
 </p>
 <p>
   <img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/windows-en.png" alt="Windows 7 SP1 or newer" height="32">
@@ -29,22 +29,25 @@ Video, music, live TV and subtitles in one player, powered by LibVLC.
 
 </div>
 
-<p align="center"><img src="docs/screenshots/player.png" alt="The player" width="860"></p>
+<p align="center"><img src="docs/screenshots/cover.jpg" alt="VLC Modern" width="900"></p>
 
 ## Features
 
 | | |
 |---|---|
 | ▶️ **Your files** | Video and music, a docked playlist, speed control and frame stepping. |
-| 📺 **Live TV** | Xtream Codes, Stalker and M3U, with movies, series, favorites and a TV Guide. |
+| ⏩ **Picks up where you stopped** | Resumes films, and can skip the opening and ending of series. |
+| 📺 **IPTV library** | Xtream Codes, Stalker and M3U: live channels, films and series with posters, ratings, seasons and favorites. |
 | 🌐 **Online links** | Streams, YouTube and more, and saving videos. |
-| 💬 **Subtitles** | Track selection, sync, line editing and frame-rate conversion. |
-| 🎚️ **Audio and video** | Equalizer, audio filters, picture controls and HDR to SDR. |
+| 💬 **Subtitles** | Font, size, line editing, and timing you can see and drag. |
+| 🎚️ **Sound** | A ten-band equalizer, ready presets and steady volume. |
+| 🎨 **Picture** | Six ready-made looks with before and after, and HDR to SDR. |
+| 🎛️ **Your control bar** | Choose its shape, its icons and its buttons. |
 | 🖼️ **Timeline preview** | Point at the timeline to see the frame. |
 | 🪟 **Mini player and taskbar** | An always-on-top window and playback buttons in the taskbar preview. |
 | ✂️ **Clip and convert** | Media conversion and precise MP4 clips with FFmpeg. |
 | 🌓 **Dark and light** | Dark, light or follow the system. |
-| 🌍 **Arabic and English** | A full right-to-left interface in Sidra Pro. |
+| 🌍 **14 languages** | With a full right-to-left Arabic interface in Sidra Pro. |
 | 🔄 **In-app updates** | Portable copies fetch only changed files and verify each one. |
 
 ## Choose your edition
@@ -52,39 +55,53 @@ Video, music, live TV and subtitles in one player, powered by LibVLC.
 | Edition | Good for |
 |---|---|
 | **Full** | Every LibVLC playback plugin from the start |
-| **Lite** | Smaller; complete the plugins in **Preferences → Components** |
+| **Lite** | Smaller; complete the plugins in **Settings → Components** |
 | **Setup (EXE)** | A normal installation |
 | **Portable (ZIP)** | Extract and run `VLCModern.exe`; settings stay beside it |
 
-FFmpeg and the YouTube helpers are optional downloads in **Preferences → Components**.
+FFmpeg and the YouTube helpers are optional downloads in **Settings → Components**.
 
 To check a download, compare it with `SHA256SUMS` on the release page:
 
 ```powershell
-Get-FileHash .\VLC-Modern-v1.0.22-Setup-Full-Windows.exe -Algorithm SHA256
+Get-FileHash .\VLC-Modern-v1.1.0-Setup-Full-Windows.exe -Algorithm SHA256
 ```
 
 ## Screenshots
 
 | | |
 |---|---|
-| <img src="docs/screenshots/iptv-en-live-dark.png" alt="Live TV" width="100%"> | <img src="docs/screenshots/iptv-en-grid-dark.png" alt="Movies and series" width="100%"> |
-| **Live TV** | **Movies and series** |
-| <img src="docs/screenshots/chapters-en-dark.png" alt="Chapter marks" width="100%"> | <img src="docs/screenshots/subtitle-tools-en-dark.png" alt="Subtitle tools" width="100%"> |
-| **Chapter marks** | **Subtitle tools** |
-| <img src="docs/screenshots/floating-en-dark.png" alt="Mini player" width="100%"> | <img src="docs/screenshots/taskbar-en-dark.png" alt="Taskbar controls" width="100%"> |
-| **Mini player** | **Taskbar controls** |
-| <img src="docs/screenshots/audio-en-dark.png" alt="Music card" width="100%"> | <img src="docs/screenshots/light-player.png" alt="Light theme" width="100%"> |
-| **Music card** | **Light theme** |
+| <img src="docs/screenshots/player-en.jpg" alt="The player" width="100%"> | <img src="docs/screenshots/player-light-en.jpg" alt="Light theme" width="100%"> |
+| **The player** | **Light theme** |
+| <img src="docs/screenshots/iptv-movies-en.jpg" alt="Films" width="100%"> | <img src="docs/screenshots/iptv-series-en.jpg" alt="Series" width="100%"> |
+| **Films** | **Seasons and episodes** |
+| <img src="docs/screenshots/settings-picture-en.jpg" alt="Picture adjustments" width="100%"> | <img src="docs/screenshots/settings-timing-en.jpg" alt="Audio and subtitle timing" width="100%"> |
+| **Picture adjustments** | **Audio and subtitle timing** |
 
 <p align="center"><a href="docs/SCREENSHOTS.md"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/screens-en.png" alt="Every screen" height="58"></a></p>
 
-## New in 1.0.22
-- 15 control bar shapes, your own accent color, and 8 music screens that move with the sound.
-- Films open and resume much faster, and timeline previews show the right scene sooner.
-- The player closes at once, and live channels keep reconnecting after repeated drops.
+## New in 1.1
+- A new design for every window, in dark and light, in 14 languages.
+- An IPTV library built from the start: Home, channels, films and series.
+- Settings that show you the result: picture looks, timing, network and more.
+- Faster opening, and films continue sooner from where you stopped.
 
 **[All releases →](https://github.com/Diagoo1/VLC-Modern/releases)**
+
+## Project layout
+
+| Folder | What is in it |
+|---|---|
+| `src/core` | Playback, streaming, IPTV and storage |
+| `src/forms` | The windows |
+| `src/ui` | Controls and drawing |
+| `lang` | The interface in 14 languages |
+| `res` | Icons, fonts and form resources |
+| `native` | Small helper libraries in C |
+| `clients/web` | The web remote |
+| `tools` | Build, packaging and engine scripts |
+| `installer` | The Windows installer |
+| `third_party` | Licences of the icon sets |
 
 ## Build from source
 

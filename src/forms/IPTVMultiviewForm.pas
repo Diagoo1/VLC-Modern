@@ -2,16 +2,33 @@ unit IPTVMultiviewForm;
 
 interface
 
-uses Winapi.Windows, System.SysUtils, System.Classes, Vcl.Forms, Vcl.Controls,
-  Vcl.ExtCtrls, Vcl.StdCtrls, LibVLC, IPTVMultiview, PlaybackPerformance, PlayerChrome;
+uses Winapi.Windows, Winapi.Messages, System.SysUtils, System.Classes, Vcl.Forms, Vcl.Controls,
+  Vcl.ExtCtrls, Vcl.StdCtrls, LibVLC, IPTVMultiview, CurvedControls, PlaybackPerformance, PlayerChrome;
 
 type
+  // A tile without a channel says what it is for; a press chooses one.
+  TEmptyTile = class(TCustomControl)
+  private
+    FHot: Boolean;
+    procedure CMMouseEnter(var Msg: TMessage); message CM_MOUSEENTER;
+    procedure CMMouseLeave(var Msg: TMessage); message CM_MOUSELEAVE;
+    procedure WMEraseBkgnd(var Msg: TWMEraseBkgnd); message WM_ERASEBKGND;
+  protected
+    procedure Paint; override;
+  public
+    constructor Create(AOwner: TComponent); override;
+  end;
+
   TFrmIPTVMultiview=class(TPlayerWindow)
   private
     FRuntime:IIPTVMultiviewRuntime;
     FGrid:TPanel;
     FPanels:array[0..3] of TPanel;
     FLabels:array[0..3] of TLabel;
+    FEmpty:array[0..3] of TEmptyTile;
+    FStop:array[0..3] of TModernVectorButton;
+    FOnPick:TNotifyEvent;
+    FAudible:array[0..3] of TModernVectorButton; // lit for the one that is heard
     FScope,FCategory,FPortal,FMAC:array[0..3] of string;
     FAlive:array[0..3] of TFunc<Boolean>;
     FCloseLifetime:array[0..3] of TProc;
@@ -20,6 +37,8 @@ type
     FTimer:TTimer;
     FClosing:Boolean;
     procedure Layout(Sender:TObject);
+    procedure PickClick(Sender:TObject);
+    procedure ShowEmpty(Index:Integer;Value:Boolean);
     procedure Poll(Sender:TObject);
     procedure CloseSlot(Sender:TObject);
     procedure SelectAudio(Sender:TObject);
@@ -31,14 +50,58 @@ type
       const Options:TArray<string>;out ErrorText:string):Boolean;
     procedure BeginClose;
     function Idle:Boolean;
+    property OnPick:TNotifyEvent read FOnPick write FOnPick; // an empty tile was pressed
     property TileCapacity:Integer read FCapacity;
   end;
 
 implementation
 
-uses System.Math, System.IOUtils, Vcl.Graphics, CurvedControls, PlayerDialogs, PlaylistSource, PlaybackSession, IPTVChannelPolicy, MediaWorkCoordinator;
+uses System.Math, System.IOUtils, System.Types, Vcl.Graphics, IconSets, PremiumParts, PlayerDialogs, PlayerLanguage, PlaylistSource, PlaybackSession, IPTVChannelPolicy, MediaWorkCoordinator;
+
+constructor TEmptyTile.Create(AOwner: TComponent);
+begin
+  inherited;
+  ControlStyle := ControlStyle + [csOpaque];
+  DoubleBuffered := True;
+  Cursor := crHandPoint;
+end;
+
+procedure TEmptyTile.WMEraseBkgnd(var Msg: TWMEraseBkgnd);
+begin Msg.Result := 1; end;
+
+procedure TEmptyTile.CMMouseEnter(var Msg: TMessage);
+begin inherited; FHot := True; Invalidate; end;
+
+procedure TEmptyTile.CMMouseLeave(var Msg: TMessage);
+begin inherited; FHot := False; Invalidate; end;
+
+procedure TEmptyTile.Paint;
+begin
+  var U: Single := CurrentPPI / 96;
+  Canvas.Brush.Style := bsSolid;
+  Canvas.Brush.Color := DP_COLOR_BG;
+  Canvas.FillRect(ClientRect);
+  var X := Width / 2; var Y := Height / 2 - 24 * U;
+  var G := SmoothGraphics(Canvas.Handle);
+  try
+    var Round_ := Rect(Round(X - 28 * U), Round(Y - 28 * U), Round(X + 28 * U), Round(Y + 28 * U));
+    FillRound(G, Round_, 28 * U, MakeGDIColor(DP_COLOR_ACCENT, 24 + 22 * Ord(FHot)), 0);
+    DrawUiGlyph(G, ugAdd, X, Y, 24 * U, MakeGDIColor(DP_COLOR_ACCENT));
+  finally G.Free; end;
+  DrawWords(Canvas, Translate('Choose a channel'), Rect(0, Round(Y + 38 * U), Width, Round(Y + 62 * U)), 11, DP_COLOR_TEXT, DT_CENTER, True);
+  DrawWords(Canvas, Translate('In the channel''s menu: Add channel to multiview.'), Rect(0, Round(Y + 62 * U), Width, Round(Y + 84 * U)), 9, DP_COLOR_MUTED, DT_CENTER);
+end;
 
 constructor TFrmIPTVMultiview.CreateForPlayer(AOwner:TComponent;Instance:Plibvlc_instance_t;MaximumTiles:Integer);
+
+  function Key(Bar:TPanel;Kind:TIconKind;const Words:string;Action:TNotifyEvent):TModernVectorButton;
+  begin
+    Result:=TModernVectorButton.Create(Self);Result.Parent:=Bar;Result.Align:=alRight;
+    Result.Width:=MulDiv(TitleButtonWidth,CurrentPPI,96);Result.AlignWithMargins:=True;
+    Result.Margins.SetBounds(0,MulDiv(3,CurrentPPI,96),MulDiv(6,CurrentPPI,96),MulDiv(3,CurrentPPI,96));
+    Result.IconKind:=Kind;Result.CornerRadius:=TitleButtonRadius;Result.Hint:=Translate(Words);Result.ShowHint:=True;Result.OnClick:=Action;
+  end;
+
 begin
   inherited CreateNew(AOwner);
   if not (MaximumTiles in [2,4]) then raise EArgumentException.Create('Choose two or four multiview slots.');
@@ -57,33 +120,32 @@ begin
     Host.Name:='TileHost'+IntToStr(I);Host.Caption:='';
     var Bar:=TPanel.Create(Self);Bar.Parent:=Host;Bar.Align:=alBottom;Bar.Height:=MulDiv(40,CurrentPPI,96);
     Bar.BevelOuter:=bvNone;Bar.Caption:='';Bars[I]:=Bar;
-    var Stop:=TPlayerTextButton.Create(Self);Stop.Parent:=Bar;Stop.Align:=alRight;
-    Stop.Width:=MulDiv(96,CurrentPPI,96);Stop.AlignWithMargins:=True;Stop.Margins.SetBounds(0,5,6,5);
-    Stop.Caption:='Close tile';Stop.Tag:=I;Stop.OnClick:=CloseSlot;
-    var Audio:=TPlayerTextButton.Create(Self);Audio.Parent:=Bar;Audio.Align:=alRight;
-    Audio.Width:=MulDiv(84,CurrentPPI,96);Audio.AlignWithMargins:=True;Audio.Margins.SetBounds(0,5,6,5);
-    Audio.Caption:='Audio';Audio.Tag:=I;Audio.OnClick:=SelectAudio;
+    FAudible[I]:=Key(Bar,ikVolume,'Hear this one',SelectAudio);FAudible[I].Tag:=I;
+    FStop[I]:=Key(Bar,ikClose,'Close tile',CloseSlot);FStop[I].Tag:=I;
     FLabels[I]:=TLabel.Create(Self);FLabels[I].Parent:=Bar;FLabels[I].Align:=alClient;
     FLabels[I].Layout:=tlCenter;FLabels[I].AlignWithMargins:=True;FLabels[I].Transparent:=True;
-    FLabels[I].Margins.SetBounds(10,0,8,0);FLabels[I].EllipsisPosition:=epEndEllipsis;FLabels[I].Caption:='Choose a channel in IPTV actions';
+    FLabels[I].Margins.SetBounds(10,0,8,0);FLabels[I].EllipsisPosition:=epEndEllipsis;FLabels[I].Caption:='';
     FPanels[I]:=TPanel.Create(Self);FPanels[I].Parent:=Host;FPanels[I].Align:=alClient;
     FPanels[I].BevelOuter:=bvNone;FPanels[I].Caption:='';
+    FEmpty[I]:=TEmptyTile.Create(Self);FEmpty[I].Parent:=FPanels[I];FEmpty[I].Align:=alClient;
+    FEmpty[I].Tag:=I;FEmpty[I].OnClick:=PickClick;
   end;
   FTimer:=TTimer.Create(Self);FTimer.Interval:=1000;FTimer.OnTimer:=Poll;FTimer.Enabled:=False;
   OnClose:=CloseWindow;
   ApplyPlayerAppearance(Self);
-  ApplyPlayerChrome(Self,True);
+  ApplyPlayerChrome(Self);
   // Appearance themes every panel; video surfaces stay black, tile bars use the
   // player surface with readable text (black-on-black labels were a defect).
-  FGrid.ParentBackground:=False;FGrid.Color:=clBlack;FGrid.StyleElements:=[];
+  FGrid.ParentBackground:=False;FGrid.Color:=DP_COLOR_SURFACE;FGrid.StyleElements:=[];
   for var I:=0 to FCapacity-1 do
   begin
     var Host:=TPanel(FPanels[I].Parent);
-    Host.ParentBackground:=False;Host.Color:=clBlack;Host.StyleElements:=[];
+    Host.ParentBackground:=False;Host.Color:=DP_COLOR_ELEVATED;Host.StyleElements:=[];
     FPanels[I].ParentBackground:=False;FPanels[I].Color:=clBlack;FPanels[I].StyleElements:=[];
-    Bars[I].ParentBackground:=False;Bars[I].Color:=$00202020;Bars[I].StyleElements:=[];
-    FLabels[I].StyleElements:=[];FLabels[I].Font.Color:=$00ECECEC;
+    Bars[I].ParentBackground:=False;Bars[I].Color:=DP_COLOR_ELEVATED;Bars[I].StyleElements:=[];
+    FLabels[I].StyleElements:=[];FLabels[I].Font.Color:=DP_COLOR_TEXT;
   end;
+  for var I:=0 to FCapacity-1 do ShowEmpty(I,True);
   FGrid.OnResize:=Layout;Layout(Self);
 end;
 
@@ -106,12 +168,21 @@ begin
   for var I:=0 to FCapacity-1 do if FPanels[I]<>nil then
   begin
     var Column:=I mod 2;var Row:=I div 2;
-    // One-pixel seams between tiles keep adjacent black videos distinguishable.
-    var W:=FGrid.ClientWidth;var H:=FGrid.ClientHeight;var Gap:=1;
-    var X:=Column*(W div 2);var Y:=Row*(H div Rows);
-    var TW:=IfThen(Column=1,W-X,W div 2-Gap);var TH:=IfThen(Row=Rows-1,H-Y,H div Rows-Gap);
-    FPanels[I].Parent.SetBounds(X,Y,Max(0,TW),Max(0,TH));
+    // A quiet space around every tile.
+    var Gap:=MulDiv(8,CurrentPPI,96);
+    var W:=(FGrid.ClientWidth-3*Gap) div 2;var H:=(FGrid.ClientHeight-(Rows+1)*Gap) div Rows;
+    FPanels[I].Parent.SetBounds(Gap+Column*(W+Gap),Gap+Row*(H+Gap),Max(0,W),Max(0,H));
   end;
+end;
+
+procedure TFrmIPTVMultiview.PickClick(Sender:TObject);
+begin if Assigned(FOnPick) then FOnPick(Self);end;
+
+procedure TFrmIPTVMultiview.ShowEmpty(Index:Integer;Value:Boolean);
+begin
+  if FEmpty[Index].Visible<>Value then
+  begin FEmpty[Index].Visible:=Value;if Value then FEmpty[Index].BringToFront;end;
+  FStop[Index].Parent.Visible:=not Value; // the line with the name and its buttons
 end;
 
 function TFrmIPTVMultiview.Idle:Boolean;
@@ -124,7 +195,8 @@ begin
   begin
     if Assigned(FCloseLifetime[I]) then FCloseLifetime[I]();
     FCloseLifetime[I]:=nil;FAlive[I]:=nil;
-    if FLabels[I]<>nil then FLabels[I].Caption:='Closed';
+    if FLabels[I]<>nil then FLabels[I].Caption:='';
+    if FEmpty[I]<>nil then ShowEmpty(I,True);
   end;
   if FRuntime<>nil then FRuntime.CloseAll;
 end;
@@ -143,6 +215,7 @@ begin
   var Policy:=TChannelPolicy.Create(IPTVCacheDirectory('channel-policy'),Scope);
   try if not Policy.MayAccess(Category) then begin ErrorText:='The channel is locked.';Exit;end;
   finally Policy.Free;end;
+  ShowEmpty(Index,False);
   if FRuntime.OpenTile(Index,FPanels[Index].Handle,Scope,ItemKey,URL,Options,ErrorText) then
   begin
     FPerformance[Index].Reset(GetTickCount64);
@@ -151,7 +224,8 @@ begin
     NewMediaLifetime(FAlive[Index],FCloseLifetime[Index]);
     FLabels[Index].Caption:=Copy(Title,1,120);FTimer.Enabled:=True;Result:=True;
     FRuntime.SelectAudio(Index);Show;BringToFront;
-  end;
+  end
+  else ShowEmpty(Index,True);
 end;
 
 procedure TFrmIPTVMultiview.CloseSlot(Sender:TObject);
@@ -160,7 +234,7 @@ begin
   if (Index<0) or (Index>=FCapacity) or (FRuntime=nil) then Exit;
   if Assigned(FCloseLifetime[Index]) then FCloseLifetime[Index]();
   FCloseLifetime[Index]:=nil;FAlive[Index]:=nil;
-  FRuntime.CloseTile(Index);FLabels[Index].Caption:='Closed';
+  FRuntime.CloseTile(Index);FLabels[Index].Caption:='';ShowEmpty(Index,True);
 end;
 
 procedure TFrmIPTVMultiview.SelectAudio(Sender:TObject);
@@ -178,8 +252,9 @@ begin
   SetMultiviewForeground(Inputs,Buffering);
   for var I:=0 to Min(FCapacity-1,High(Tiles)) do
   begin
+    FAudible[I].IsActive:=Tiles[I].Active and Tiles[I].Audible;
     if Tiles[I].ReasonCode='multiview-resolution-limit' then
-      FLabels[I].Caption:='Source exceeds the 1080p multiview limit';
+      FLabels[I].Caption:=Translate('Source exceeds the 1080p multiview limit');
     if not Tiles[I].Active or Tiles[I].Closing then Continue;
     var Sample:=Default(TPlaybackPerformanceSample);
     Sample.AtTick:=GetTickCount64; Sample.MediaTimeMS:=Tiles[I].MediaTimeMS;
@@ -205,7 +280,8 @@ begin
         if Tiles[Other].Active and not Tiles[Other].Audible and not Tiles[Other].Closing then
         begin
           if Assigned(FCloseLifetime[Other]) then FCloseLifetime[Other]();
-          FRuntime.CloseTile(Other); FLabels[Other].Caption:='Tile closed to recover smooth playback';
+          FRuntime.CloseTile(Other); FLabels[Other].Caption:=Translate('Tile closed to recover smooth playback');
+          ShowEmpty(Other,True);
           Tiles[Other].Closing:=True; Break;
         end;
     if Tiles[I].Closing then Continue;
@@ -214,13 +290,13 @@ begin
       if not Policy.MayAccess(FCategory[I]) then
       begin
         if Assigned(FCloseLifetime[I]) then FCloseLifetime[I]();
-        FRuntime.CloseTile(I);FLabels[I].Caption:='Channel locked';Continue;
+        FRuntime.CloseTile(I);FLabels[I].Caption:=Translate('Channel locked');Continue;
       end;
     finally Policy.Free;end;
     if Tiles[I].State in [libvlc_Error,libvlc_Ended] then
     begin
       if Assigned(FCloseLifetime[I]) then FCloseLifetime[I]();
-      FRuntime.CloseTile(I);FLabels[I].Caption:='Source ended';Continue;
+      FRuntime.CloseTile(I);FLabels[I].Caption:=Translate('Source ended');Continue;
     end;
     if (FPortal[I]<>'') and Assigned(FAlive[I]) then PulseStalkerPlayback(FPortal[I],FMAC[I],FAlive[I]);
   end;

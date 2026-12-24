@@ -5,7 +5,7 @@ interface
 uses PlayerChrome, SettingsStore,
   Winapi.Windows, Winapi.Messages, System.SysUtils, System.Classes,
   Vcl.Graphics, Vcl.Controls, Vcl.Forms, Vcl.Dialogs, Vcl.StdCtrls,
-  Vcl.ComCtrls, Vcl.ExtCtrls, LibVLC, CurvedControls, ComboMenus;
+  Vcl.ComCtrls, Vcl.ExtCtrls, LibVLC, CurvedControls, ComboMenus, IconSets, EffectsView, SettingsStages;
 
 type
   TFrmEffects = class(TPlayerWindow)
@@ -130,29 +130,53 @@ type
   private
     FEqualizer: Plibvlc_equalizer_t;
     FBands: array[0..9] of TPlayerSlider;
-    FBandValues: array[0..9] of TLabel;
     FCompressorControls: TList;
     FSpatializerControls: TList;
     FWidenerControls: TList;
     FUpdatingUI: Boolean;
-    FLayoutBusy: Boolean;
     FPrepareEmbedded: Boolean;
-    FResetNotice: TLabel;
-    FResetNoticeTimer: TTimer;
-    procedure FrameEffectPage(Page: TTabSheet);
+    FBar: TEffectsBar;
+    FView: TEqualizerView;
+    FBarEmbedded: Boolean;
+    FKeeper: TTimer;                 // a window of its own keeps every change at once
+    FKept, FSeen: string;
+    FHeads: TArray<TEffectHead>; // in the order of the bar
+    FCards: TArray<TEffectCards>; // all pages after the equalizer
+    // Picture and timing as they stand inside Settings.
+    FStages: TArray<TGroupBox>;
+    FAdjustSwitch: TPlayerCheckBox;
+    FColours: TColourPicture;
+    FLooks: TLookStrip;
+    FTuning: TEffectCards;
+    FTiming: TTimingPicture;
+    FDelays: array[0..1] of TDelayBoard;
+    FLooking: Boolean;
+    procedure BuildStages;
+    procedure ShowStages;
+    procedure SwitchAdjust(Sender: TObject);
+    procedure PickLook(Sender: TObject);
+    function CurrentColours: TColours;
+    procedure RefreshViews;
+    procedure ResetCards(Sender: TObject);
+    procedure BuildPremiumViews;
+    procedure BarChange(Sender: TObject);
+    procedure SyncBar(Sender: TObject);
     procedure ShowResetNotice;
-    procedure HideResetNotice(Sender: TObject);
-    procedure ResetPage(Sender: TObject);
-    procedure AddResetActions;
     procedure LayoutEffects(Sender: TObject);
     procedure BuildAudioSubTabs;
     procedure ApplyEqualizer;
     procedure SyncUIFromEqualizer;
     procedure ApplyVideoAdjustments;
     procedure LoadEffects;
+    procedure StoreEffects(Quiet: Boolean);
+    function Choices: string;
+    procedure KeepChoices(Sender: TObject);
+    procedure CMDialogKey(var Msg: TCMDialogKey); message CM_DIALOGKEY;
   public
     constructor CreateForEmbedding(AOwner: TComponent);
     procedure AfterConstruction; override;
+    procedure DoShow; override;
+    procedure DoHide; override;
     procedure InitializeWithPlayer;
     procedure PrepareEffectTabs;
     procedure SyncSyncTab;
@@ -167,7 +191,7 @@ var
 
 implementation
 
-uses PlayerDialogs, MainForm, System.IniFiles, System.Math, PlayerLanguage;
+uses PageTransitions, PlayerDialogs, MainForm, SettingsCards, System.IniFiles, System.Math, PlayerLanguage;
 
 {$R *.dfm}
 
@@ -185,12 +209,11 @@ begin
     LoadEffects;
     BorderStyle := bsSizeable;
     Constraints.MinWidth := MulDiv(720, CurrentPPI, 96);
-    Constraints.MinHeight := MulDiv(500, CurrentPPI, 96);
+    Constraints.MinHeight := MulDiv(450, CurrentPPI, 96);
+    pnlBottom.Visible := False;
     ClientWidth := MulDiv(760, CurrentPPI, 96);
-    ClientHeight := MulDiv(520, CurrentPPI, 96);
-    AddResetActions;
-    for var Page in [tabEQ, tabCompressor, tabSpatializer, tabStereoWidener, tabVideo] do
-      FrameEffectPage(Page);
+    ClientHeight := MulDiv(470, CurrentPPI, 96);
+    BuildPremiumViews;
   finally
     EnableAlign;
   end;
@@ -203,60 +226,367 @@ begin
   end;
 end;
 
-procedure TFrmEffects.FrameEffectPage(Page: TTabSheet);
+procedure TFrmEffects.RefreshViews;
 begin
-  Page.DisableAlign;
-  try
-    var Card := TGroupBox.Create(Self);
-    var Body := TPanel.Create(Self);
-    Body.BevelOuter := bvNone;
-    Body.ParentBackground := False;
-    Body.Color := DP_COLOR_SURFACE;
-    Body.SetBounds(0, 0, Page.ClientWidth, Page.ClientHeight);
-    while Page.ControlCount > 0 do Page.Controls[0].Parent := Body;
-    Card.Parent := Page;
-    Card.Caption := Translate(Page.Caption);
-    Card.AlignWithMargins := True;
-    Card.Margins.SetBounds(10, 8, 10, 8);
-    Card.Align := alClient;
+  for var Head in FHeads do Head.Refresh;
+  for var Cards in FCards do Cards.Refresh;
+  if FView <> nil then FView.Refresh;
+  ShowStages;
+end;
 
-    Body.Parent := Card;
-    Body.AlignWithMargins := True;
-    Body.Margins.SetBounds(5, 0, 5, 5);
-    Body.Align := alClient;
-  finally
-    Page.EnableAlign;
+function TFrmEffects.CurrentColours: TColours;
+begin
+  Result.Contrast := tbContrast.Position;
+  Result.Brightness := tbBrightness.Position;
+  Result.Hue := tbHue.Position;
+  Result.Saturation := tbSaturation.Position;
+  Result.Gamma := tbGamma.Position;
+end;
+
+procedure TFrmEffects.ShowStages;
+begin
+  if FStages = nil then Exit;
+  FAdjustSwitch.Checked := chkEnableAdjust.Checked;
+  // Switched off, the picture is what it always was.
+  FColours.Colours := Looks[0];
+  if chkEnableAdjust.Checked then FColours.Colours := CurrentColours;
+  FColours.Invalidate;
+  if chkEnableAdjust.Checked then FLooks.Match(CurrentColours) else FLooks.ItemIndex := 0;
+  FTuning.Refresh;
+  FTiming.Refresh;
+  for var Board in FDelays do Board.Refresh;
+end;
+
+procedure TFrmEffects.SwitchAdjust(Sender: TObject);
+begin
+  if chkEnableAdjust.Checked <> FAdjustSwitch.Checked then chkEnableAdjust.Checked := FAdjustSwitch.Checked;
+end;
+
+procedure TFrmEffects.PickLook(Sender: TObject);
+begin
+  var Look := FLooks.Chosen;
+  if not chkEnableAdjust.Checked and (FLooks.ItemIndex > 0) then chkEnableAdjust.Checked := True;
+  tbContrast.Position := Look.Contrast;
+  tbBrightness.Position := Look.Brightness;
+  tbHue.Position := Look.Hue;
+  tbSaturation.Position := Look.Saturation;
+  tbGamma.Position := Look.Gamma;
+end;
+
+procedure TFrmEffects.BuildStages;
+
+  function Group(Page: TTabSheet; const Caption: string; Glyph: TUiGlyph): TGroupBox;
+  begin
+    Result := TGroupBox.Create(Self);
+    Result.Parent := Page;
+    Result.Caption := Translate(Caption);
+    if PlayerIsArabic then Result.BiDiMode := bdRightToLeftReadingOnly;
+    Result.SetBounds(0, Length(FStages) * 10, 400, 100); // the order on the page
+    MakeCard(Result, Glyph);
+    FStages := FStages + [Result];
   end;
+
+  function Value(Slider: TPlayerSlider; Name, Shown: TLabel; Default: Integer): TEffectCard;
+  begin
+    Result.Slider := Slider; Result.Name := Translate(Name.Caption); Result.Value := Shown;
+    Result.Default := Default; Result.Step := 0; Result.Glyph := ugAudio;
+  end;
+
+begin
+  var Card := Group(tabVideo, 'Preview', ugEye);
+  FColours := TColourPicture.Create(Self);
+  ShowInCard(Card, FColours, False, 140, 420);
+  FAdjustSwitch := TPlayerCheckBox.Create(Self);
+  FAdjustSwitch.Caption := Translate('Adjust the picture');
+  FAdjustSwitch.Checked := chkEnableAdjust.Checked;
+  FAdjustSwitch.OnClick := SwitchAdjust;
+  CornerInCard(Card, FAdjustSwitch);
+  Card := Group(tabVideo, 'Ready-made looks', ugWand);
+  FLooks := TLookStrip.Create(Self);
+  FLooks.OnPick := PickLook;
+  ShowInCard(Card, FLooks, False, 92, 92);
+  Card := Group(tabVideo, 'Fine tuning', ugOptions);
+  FTuning := TEffectCards.Create(Self);
+  FTuning.Inside := True;
+  FTuning.Attach([Value(tbBrightness, lblBrightness, lblBrightnessVal, 100),
+    Value(tbContrast, lblContrast, lblContrastVal, 100), Value(tbSaturation, lblSaturation, lblSaturationVal, 100),
+    Value(tbGamma, lblGamma, lblGammaVal, 100), Value(tbHue, lblHue, lblHueVal, 0)], 3, epNone);
+  ShowInCard(Card, FTuning, False, 112, 112);
+
+  Card := Group(tabSync, 'How they reach you', ugEye);
+  FTiming := TTimingPicture.Create(Self);
+  FTiming.Sliders[0] := tbAudioDelay;
+  FTiming.Sliders[1] := tbSubDelay;
+  ShowInCard(Card, FTiming, False, 126, 300);
+  for var I := 0 to 1 do
+  begin
+    FDelays[I] := TDelayBoard.Create(Self);
+    if I = 0 then
+    begin
+      Card := Group(tabSync, 'Sound', ugAudio);
+      FDelays[I].Slider := tbAudioDelay;
+      FDelays[I].Sooner := Translate('The sound comes %s sooner');
+      FDelays[I].Later := Translate('The sound comes %s later');
+    end
+    else
+    begin
+      Card := Group(tabSync, 'Subtitles', ugCaptions);
+      FDelays[I].Slider := tbSubDelay;
+      FDelays[I].Sooner := Translate('The subtitles come %s sooner');
+      FDelays[I].Later := Translate('The subtitles come %s later');
+    end;
+    PairCard(Card);
+    ShowInCard(Card, FDelays[I], False, 122, 150);
+  end;
+  Card := Group(tabSync, 'While you watch', ugKeyboard);
+  var Strip := TKeyStrip.Create(Self);
+  Strip.Names := [Translate('Sound'), Translate('Subtitles'), Translate('Back to zero')];
+  Strip.Keys := ['J K', 'G H', 'Shift J G'];
+  ShowInCard(Card, Strip, False, 38, 38);
+end;
+
+procedure TFrmEffects.ResetCards(Sender: TObject);
+begin
+  for var Cards in FCards do
+    if Cards.Parent = TControl(Sender).Parent then Cards.ResetAll;
+  ShowResetNotice;
 end;
 
 procedure TFrmEffects.ShowResetNotice;
 begin
-  if FResetNotice = nil then
-  begin
-    FResetNotice := TLabel.Create(Self);
-    FResetNotice.Parent := Self;
-    FResetNotice.Align := alBottom;
-    FResetNotice.AutoSize := False;
-    FResetNotice.Height := MulDiv(28, CurrentPPI, 96);
-    FResetNotice.Alignment := taCenter;
-    FResetNotice.Layout := tlCenter;
-    FResetNotice.Font.Name := PlayerUIFont;
-    FResetNotice.Font.Color := DP_COLOR_ACCENT;
-    FResetNoticeTimer := TTimer.Create(Self);
-    FResetNoticeTimer.Enabled := False;
-    FResetNoticeTimer.Interval := 2200;
-    FResetNoticeTimer.OnTimer := HideResetNotice;
-  end;
-  FResetNotice.Caption := Translate('Defaults restored');
-  FResetNotice.Visible := True;
-  FResetNoticeTimer.Enabled := False;
-  FResetNoticeTimer.Enabled := True;
+  for var Head in FHeads do
+    if Head.Showing then Head.Tell(Translate('Defaults restored'));
 end;
 
-procedure TFrmEffects.HideResetNotice(Sender: TObject);
+procedure TFrmEffects.LayoutEffects(Sender: TObject);
 begin
-  FResetNoticeTimer.Enabled := False;
-  FResetNotice.Visible := False;
+  if FHeads = nil then Exit;
+  SyncBar(Self);
+  cboPresets.BoundsRect := FHeads[0].FreeRect;
+  var Embedded := Parent <> nil;
+  if Embedded and (FStages = nil) then
+  begin
+    BuildStages;
+    ShowStages;
+    for var Page in [tabVideo, tabSync] do
+    begin
+      LocalizeControls(Page);
+      PreparePlayerPageAppearance(Page, True);
+    end;
+  end;
+  if FStages = nil then Exit;
+  // The window of its own keeps its heads and cards.
+  for var Stage in FStages do Stage.Visible := Embedded;
+  for var I := 4 to 5 do FHeads[I].Visible := not Embedded;
+  for var I := 3 to 4 do FCards[I].Visible := not Embedded;
+  if Embedded and HandleAllocated and ((PageControl1.ActivePage = tabVideo) or (PageControl1.ActivePage = tabSync)) then
+    ArrangeCards(PageControl1.ActivePage, PlayerIsArabic, 0,
+      PageControl1.ActivePage.ClientOrigin.X - Parent.ClientOrigin.X);
+end;
+
+// One bar on top holds every page; the two rows of tabs behind it are not shown.
+procedure TFrmEffects.BuildPremiumViews;
+
+  procedure Air(Control: TControl; Top, Bottom: Integer);
+  begin
+    Control.AlignWithMargins := True;
+    // The audio pages stand one frame deeper; all cards end on the edges of the bar.
+    var Side := 2;
+    if Control.Parent.Parent = PageControl1 then begin Side := 5; if Top < 10 then Inc(Top, 5); end;
+    Side := MulDiv(Side, CurrentPPI, 96);
+    Control.Margins.SetBounds(Side, MulDiv(Top, CurrentPPI, 96), Side, MulDiv(Bottom, CurrentPPI, 96));
+  end;
+
+  function AddHead(Page: TTabSheet; Glyph: TUiGlyph; const Title, Hint: string; Toggle, Chip: TPlayerCheckBox;
+    OnReset: TNotifyEvent): TEffectHead;
+  begin
+    for var I := 0 to Page.ControlCount - 1 do Page.Controls[I].Visible := False;
+    Result := TEffectHead.Create(Self);
+    Result.Parent := Page;
+    Air(Result, 6, 0);
+    Result.Height := MulDiv(66, CurrentPPI, 96);
+    Result.Align := alTop;
+    Result.Setup(Glyph, Translate(Title), Translate(Hint), Toggle, Chip, OnReset);
+    FHeads := FHeads + [Result];
+  end;
+
+  procedure PlaceBody(Page: TTabSheet; Body: TControl);
+  begin
+    Body.Parent := Page;
+    Air(Body, 10, 10);
+    Body.Align := alClient;
+  end;
+
+  procedure AddCards(Page: TTabSheet; const Items: TArray<TEffectCard>; Columns: Integer; Picture: TEffectPicture);
+  begin
+    var Cards := TEffectCards.Create(Self);
+    PlaceBody(Page, Cards);
+    Cards.Attach(Items, Columns, Picture);
+    FCards := FCards + [Cards];
+  end;
+
+  function Card(Slider: TPlayerSlider; Name, Value: TLabel; Default: Integer; Step: Integer = 0;
+    Glyph: TUiGlyph = ugAudio): TEffectCard;
+  begin
+    Result.Slider := Slider; Result.Name := Translate(Name.Caption); Result.Value := Value;
+    Result.Default := Default; Result.Step := Step; Result.Glyph := Glyph;
+  end;
+
+  function RowCards(List: TList): TArray<TEffectCard>;
+  begin
+    Result := nil;
+    for var I := 0 to List.Count div 3 - 1 do
+    begin
+      var Slider := TPlayerSlider(List[I * 3 + 1]);
+      Result := Result + [Card(Slider, TLabel(List[I * 3]), TLabel(List[I * 3 + 2]), Slider.HelpContext)];
+    end;
+  end;
+
+begin
+  for var Pages in [PageControl1, PageControlAudio] do
+  begin
+    var Active := Pages.ActivePage;
+    for var I := 0 to Pages.PageCount - 1 do Pages.Pages[I].TabVisible := False;
+    Pages.ActivePage := Active;
+    Pages.OnChange := SyncBar;
+  end;
+  FBar := TEffectsBar.Create(Self);
+  FBar.Parent := Self;
+  FBar.AlignWithMargins := True;
+  FBar.Margins.SetBounds(MulDiv(8, CurrentPPI, 96), MulDiv(8, CurrentPPI, 96), MulDiv(8, CurrentPPI, 96), 0);
+  FBar.Height := MulDiv(44, CurrentPPI, 96);
+  FBar.Align := alTop;
+  FBar.TabOrder := 0;
+  FBar.OnChange := BarChange;
+
+  var Names: TArray<string> := [];
+  for var L in TArray<TLabel>.Create(lblPreamp, lblBand0, lblBand1, lblBand2, lblBand3, lblBand4,
+    lblBand5, lblBand6, lblBand7, lblBand8, lblBand9) do Names := Names + [Translate(L.Caption)];
+
+  var EqualizerHead := AddHead(tabEQ, ugEqualizer, 'Equalizer', 'Shape the sound to your taste.',
+    chkEnableEQ, chk2Pass, btnResetEQClick);
+  FHeads[0].OnResize := LayoutEffects;
+  EqualizerHead.Room := 210;
+  cboPresets.Parent := EqualizerHead;
+  cboPresets.Visible := True;
+  cboPresets.OnCard := True;
+  FView := TEqualizerView.Create(Self);
+  FView.Attach([tbPreamp, tbBand0, tbBand1, tbBand2, tbBand3, tbBand4, tbBand5, tbBand6, tbBand7,
+    tbBand8, tbBand9], Names);
+  PlaceBody(tabEQ, FView);
+
+  AddHead(tabCompressor, ugCompressor, 'Compressor', 'Evens out loud and quiet parts.', chkEnableCompressor, nil, ResetCards);
+  AddCards(tabCompressor, RowCards(FCompressorControls), 2, epCompressor);
+  AddHead(tabSpatializer, ugSpatial, 'Spatializer', 'Adds the feel of a real room.', chkEnableSpatializer, nil, ResetCards);
+  AddCards(tabSpatializer, RowCards(FSpatializerControls), 2, epRoom);
+  AddHead(tabStereoWidener, ugWidener, 'Stereo Widener', 'Spreads the sound wider around you.', chkEnableWidener, nil, ResetCards);
+  AddCards(tabStereoWidener, RowCards(FWidenerControls), 2, epWide);
+
+  AddHead(tabVideo, ugPicture, 'Video Effects', 'Adjust the picture to suit your display.', chkEnableAdjust, nil, btnResetVideoClick);
+  AddCards(tabVideo, [
+    Card(tbContrast, lblContrast, lblContrastVal, 100), Card(tbBrightness, lblBrightness, lblBrightnessVal, 100),
+    Card(tbHue, lblHue, lblHueVal, 0), Card(tbSaturation, lblSaturation, lblSaturationVal, 100),
+    Card(tbGamma, lblGamma, lblGammaVal, 100)], 2, epImage);
+
+  AddHead(tabSync, ugSync, 'Synchronization', 'Keep audio and subtitles in time with the video.', nil, nil, ResetCards);
+  AddCards(tabSync, [Card(tbAudioDelay, lblAudioDelay, lblAudioDelayVal, 0, 50, ugAudio),
+    Card(tbSubDelay, lblSubDelay, lblSubDelayVal, 0, 50, ugCaptions)], 1, epNone);
+  SyncBar(nil);
+end;
+
+procedure TFrmEffects.BarChange(Sender: TObject);
+begin
+  if FBar.ItemIndex > 3 then SelectPageAnimated(PageControl1, FBar.ItemIndex - 3)
+  else
+  begin
+    SelectPageAnimated(PageControl1, 0);
+    SelectPageAnimated(PageControlAudio, FBar.ItemIndex);
+  end;
+end;
+
+// Inside Settings the list at the side already chooses audio, picture or sync,
+// so the bar shows the audio pages only.
+procedure TFrmEffects.SyncBar(Sender: TObject);
+begin
+  if FBar = nil then Exit;
+  var Embedded := Parent <> nil;
+  if (FBarEmbedded <> Embedded) or (Sender = nil) then
+  begin
+    FBarEmbedded := Embedded;
+    var Captions: TArray<string> := [Translate('Equalizer'), Translate('Compressor'), Translate('Spatializer'),
+      Translate('Stereo Widener')];
+    if not Embedded then Captions := Captions + [Translate('Video'), Translate('Synchronization')];
+    FBar.SetItems(Captions, [ugEqualizer, ugCompressor, ugSpatial, ugWidener, ugPicture, ugSync]);
+  end;
+  var Page := Max(0, PageControl1.ActivePageIndex);
+  FBar.Visible := not Embedded or (Page = 0);
+  if (Sender <> Self) and Embedded and (Page > 0) then LayoutEffects(Self);
+  if Page > 0 then FBar.ItemIndex := Page + 3 else FBar.ItemIndex := Max(0, PageControlAudio.ActivePageIndex);
+end;
+
+procedure TFrmEffects.DoShow;
+begin
+  SyncBar(Self);
+  inherited;
+  if Parent <> nil then Exit; // inside Settings its OK decides
+  FKept := Choices;
+  FSeen := FKept;
+  if FKeeper = nil then
+  begin
+    FKeeper := TTimer.Create(Self);
+    FKeeper.Interval := 450;
+    FKeeper.OnTimer := KeepChoices;
+  end;
+  FKeeper.Enabled := True;
+end;
+
+procedure TFrmEffects.DoHide;
+begin
+  if (FKeeper <> nil) and FKeeper.Enabled then
+  begin
+    FKeeper.Enabled := False;
+    if not GAppClosing and (Choices <> FKept) then StoreEffects(True);
+  end;
+  inherited;
+end;
+
+procedure TFrmEffects.CMDialogKey(var Msg: TCMDialogKey);
+begin
+  if (Msg.CharCode = VK_ESCAPE) and (Parent = nil) then
+  begin
+    Msg.Result := 1;
+    Close;
+  end
+  else inherited;
+end;
+
+// Everything that is kept, as one text. The delays belong to the film that plays.
+function TFrmEffects.Choices: string;
+
+  procedure Add(List: TList);
+  begin
+    for var I := 0 to List.Count div 3 - 1 do Result := Result + IntToStr(TPlayerSlider(List[I * 3 + 1]).Position) + ',';
+  end;
+
+begin
+  Result := '';
+  for var Box in TArray<TPlayerCheckBox>.Create(chkEnableEQ, chk2Pass, chkEnableCompressor, chkEnableSpatializer,
+    chkEnableWidener, chkEnableAdjust) do Result := Result + IntToStr(Ord(Box.Checked)) + ',';
+  Add(FCompressorControls); Add(FSpatializerControls); Add(FWidenerControls);
+  for var Slider in FBands do Result := Result + IntToStr(Slider.Position) + ',';
+  for var Slider in TArray<TPlayerSlider>.Create(tbPreamp, tbContrast, tbBrightness, tbHue, tbSaturation, tbGamma) do
+    Result := Result + IntToStr(Slider.Position) + ',';
+end;
+
+// Once a change stands still for a moment and the mouse has let go.
+procedure TFrmEffects.KeepChoices(Sender: TObject);
+begin
+  if (GetCapture <> 0) or (Parent <> nil) then Exit;
+  var Now := Choices;
+  if Now = FKept then Exit;
+  if Now <> FSeen then begin FSeen := Now; Exit; end;
+  FKept := Now;
+  StoreEffects(True);
 end;
 
 procedure TFrmEffects.PrepareEffectTabs;
@@ -270,171 +600,6 @@ end;
 procedure TFrmEffects.CreateParams(var Params: TCreateParams);
 begin
   inherited;
-  if Parent = nil then Params.ExStyle := Params.ExStyle or WS_EX_COMPOSITED;
-end;
-
-procedure TFrmEffects.LayoutEffects(Sender: TObject);
-  function S(Value: Integer): Integer;
-  begin Result := MulDiv(Value, CurrentPPI, 96); end;
-  procedure PlaceLabel(L: TLabel; X, Y, W: Integer; IsValue: Boolean = False);
-  begin
-    L.AutoSize := False;
-    if IsValue then L.BiDiMode := bdLeftToRight
-    else if PlayerIsArabic then L.Alignment := taRightJustify;
-    PlaceLocalized(L, X, Y, W, S(27));
-  end;
-  procedure SyncCard(Card: TGroupBox; NameLabel, ValueLabel: TLabel;
-    Slider: TPlayerSlider; MinusButton, PlusButton: TPlayerTextButton; Y: Integer);
-  begin
-    Card.SetBounds(S(20), S(Y), Max(S(260), pnlSync.ClientWidth-S(40)), S(120));
-
-    PlaceLabel(NameLabel, S(18), S(30), Card.ClientWidth-S(140));
-    PlaceLabel(ValueLabel, Card.ClientWidth-S(120), S(30), S(100), True);
-    PlaceLocalized(Slider, S(18), S(72), Card.ClientWidth-S(163), S(32));
-    PlaceLocalized(MinusButton, Card.ClientWidth-S(146), S(72), S(62), S(30));
-    PlaceLocalized(PlusButton, Card.ClientWidth-S(80), S(72), S(62), S(30));
-  end;
-  procedure Rows(Items: TList);
-  begin
-    for var I := 0 to Items.Count div 3 - 1 do
-    begin
-      var NameLabel := TLabel(Items[I * 3]);
-      var Slider := TPlayerSlider(Items[I * 3 + 1]);
-      var ValueLabel := TLabel(Items[I * 3 + 2]);
-      var RowY := S(66 + I * 42);
-      NameLabel.AutoSize := False;
-      if PlayerIsArabic then NameLabel.Alignment := taRightJustify;
-      PlaceLocalized(NameLabel, S(24), RowY + S(5), S(150), S(24));
-      PlaceLocalized(Slider, S(186), RowY, Max(S(120), Slider.Parent.ClientWidth - S(304)), S(32));
-      ValueLabel.AutoSize := False;
-      ValueLabel.BiDiMode := bdLeftToRight;
-      PlaceLocalized(ValueLabel, S(202) + Slider.Width, RowY + S(5), S(86), S(24));
-    end;
-  end;
-begin
-  if FLayoutBusy or (FCompressorControls = nil) or (pnlBands = nil) then Exit;
-  FLayoutBusy:=True;
-  DisableAlign;
-  try
-  if pnlBottom.Height <> S(56) then pnlBottom.Height := S(56);
-  PlaceLocalized(btnClose, pnlBottom.ClientWidth - S(124), S(12), S(108), S(32));
-  PlaceLocalized(btnSave, pnlBottom.ClientWidth - S(244), S(12), S(108), S(32));
-  if pnlAudioTop.Height <> S(56) then pnlAudioTop.Height := S(56);
-  PageControl1.TabHeight := S(36);
-  PageControlAudio.TabHeight := S(30);
-  var PresetX := S(226);
-  if PlayerIsArabic then PresetX := S(256);
-  PlaceLocalized(chkEnableEQ, S(16), S(12), S(66), S(32));
-  PlaceLocalized(chk2Pass, S(86), S(12), S(72), S(32));
-  lblPreset.AutoSize := False;
-  lblPreset.Layout := tlCenter;
-  if PlayerIsArabic then lblPreset.Alignment := taRightJustify;
-  PlaceLocalized(lblPreset, S(162), S(12), PresetX - S(170), S(32));
-  var ResetX := pnlAudioTop.ClientWidth - S(130);
-  PlaceLocalized(cboPresets, PresetX, S(12), Max(1, ResetX - PresetX - S(12)), S(32));
-  PlaceLocalized(btnResetEQ, ResetX, S(12), S(114), S(32));
-  var Labels: array[0..10] of TLabel;
-  Labels[0] := lblPreamp;
-  Labels[1] := lblBand0; Labels[2] := lblBand1; Labels[3] := lblBand2;
-  Labels[4] := lblBand3; Labels[5] := lblBand4; Labels[6] := lblBand5;
-  Labels[7] := lblBand6; Labels[8] := lblBand7; Labels[9] := lblBand8; Labels[10] := lblBand9;
-  var CellWidth := (pnlBands.ClientWidth - S(32)) div 11;
-  for var I := 0 to 10 do
-  begin
-    var Slider := tbPreamp;
-    var ValueLabel := lblPreampVal;
-    if I > 0 then begin Slider := FBands[I - 1]; ValueLabel := FBandValues[I - 1]; end;
-    var Center := S(16) + I * CellWidth + CellWidth div 2;
-    if PlayerIsArabic then Center := pnlBands.ClientWidth - Center;
-    var BandHeight:=Min(pnlBands.ClientHeight,S(260));
-    Slider.SetBounds(Center - S(18), S(40), S(36), Max(S(70), BandHeight - S(86)));
-    if PlayerIsArabic then
-    begin
-      ValueLabel.BiDiMode := bdLeftToRight;
-      if I > 0 then Labels[I].BiDiMode := bdLeftToRight;
-    end;
-    ValueLabel.Parent.SetBounds(Center - S(23), S(10), S(46), S(22));
-    Labels[I].AutoSize := False;
-    Labels[I].Alignment := taCenter;
-    Labels[I].SetBounds(Center - CellWidth div 2, BandHeight - S(30), CellWidth, S(22));
-  end;
-  Rows(FCompressorControls);
-  Rows(FSpatializerControls);
-  Rows(FWidenerControls);
-  PlaceLocalized(chkEnableAdjust, S(24), S(12), S(230), S(30));
-  var VideoLabels := TArray<TLabel>.Create(lblContrast, lblBrightness, lblHue, lblSaturation, lblGamma);
-  var VideoValues := TArray<TLabel>.Create(lblContrastVal, lblBrightnessVal, lblHueVal, lblSaturationVal, lblGammaVal);
-  var VideoSliders := TArray<TPlayerSlider>.Create(tbContrast, tbBrightness, tbHue, tbSaturation, tbGamma);
-  var VideoWidth := Max(S(90), pnlVideoAdjust.ClientWidth-S(300));
-  for var I := 0 to High(VideoLabels) do
-  begin
-    var Y := S(54 + I*40);
-    PlaceLabel(VideoLabels[I], S(24), Y+S(3), S(142));
-    PlaceLocalized(VideoSliders[I], S(178), Y, VideoWidth, S(32));
-    PlaceLabel(VideoValues[I], S(194)+VideoWidth, Y+S(3), S(76), True);
-  end;
-  PlaceLocalized(btnResetVideo, S(24), S(258), S(176), S(32));
-  SyncCard(grpAudioSync, lblAudioDelay, lblAudioDelayVal,
-    tbAudioDelay, btnAudioDelayMinus, btnAudioDelayPlus, 16);
-  SyncCard(grpSubSync, lblSubDelay, lblSubDelayVal,
-    tbSubDelay, btnSubDelayMinus, btnSubDelayPlus, 148);
-  for var Check in [chkEnableCompressor, chkEnableSpatializer, chkEnableWidener] do
-    PlaceLocalized(Check, S(24), S(10), Max(S(100), Check.Parent.ClientWidth - S(180)), S(30));
-  finally
-    EnableAlign; FLayoutBusy:=False;
-
-  end;
-end;
-procedure TFrmEffects.ResetPage(Sender: TObject);
-  procedure ResetControls(Parent: TWinControl);
-  begin
-    for var I:=0 to Parent.ControlCount-1 do
-      if Parent.Controls[I] is TPlayerSlider then TPlayerSlider(Parent.Controls[I]).Position:=Parent.Controls[I].HelpContext
-      else if Parent.Controls[I] is TWinControl then ResetControls(TWinControl(Parent.Controls[I]));
-  end;
-begin
-  ResetControls(TControl(Sender).Parent);
-  if TControl(Sender).Parent = pnlSync then
-  begin
-    tbAudioDelayChange(nil);
-    tbSubDelayChange(nil);
-  end;
-  ShowResetNotice;
-end;
-
-procedure TFrmEffects.AddResetActions;
-begin
-  for var I:=0 to ComponentCount-1 do
-    if Components[I] is TTabSheet then
-    begin
-      var Page:=TTabSheet(Components[I]);
-      var HasSlider:=False; var HasReset:=False;
-      for var J:=0 to Page.ControlCount-1 do
-      begin
-        HasSlider:=HasSlider or (Page.Controls[J] is TPlayerSlider);
-        if Page.Controls[J] is TPlayerTextButton then HasReset:=HasReset or (Pos('Reset',TPlayerTextButton(Page.Controls[J]).Caption)>0);
-      end;
-      if HasSlider and not HasReset then
-      begin
-        var Button:=TPlayerTextButton.Create(Self);
-        Button.Parent:=Page; Button.Caption:='Reset';
-        Button.TabStop := True;
-        var W := MulDiv(120, CurrentPPI, 96);
-        PlaceLocalized(Button, Page.ClientWidth - W - MulDiv(16, CurrentPPI, 96),
-          MulDiv(10, CurrentPPI, 96), W, MulDiv(30, CurrentPPI, 96));
-        if PlayerIsArabic then Button.Anchors := [akTop, akLeft]
-        else Button.Anchors := [akTop, akRight];
-        Button.OnClick:=ResetPage;
-      end;
-    end;
-  var SyncReset := TPlayerTextButton.Create(Self);
-  SyncReset.Parent := pnlSync;
-  SyncReset.Caption := 'Reset';
-  SyncReset.TabStop := True;
-  PlaceLocalized(SyncReset, MulDiv(20, CurrentPPI, 96), MulDiv(280, CurrentPPI, 96),
-    MulDiv(176, CurrentPPI, 96), MulDiv(32, CurrentPPI, 96));
-  if PlayerIsArabic then SyncReset.Anchors := [akTop, akRight];
-  SyncReset.OnClick := ResetPage;
 end;
 
 procedure TFrmEffects.FormCreate(Sender: TObject);
@@ -452,32 +617,6 @@ begin
   FBands[7] := tbBand7;
   FBands[8] := tbBand8;
   FBands[9] := tbBand9;
-
-  for I := -1 to 9 do
-  begin
-    var Slider := tbPreamp;
-    if I >= 0 then Slider := FBands[I];
-    var Badge := TModernCardPanel.Create(Self);
-    Badge.Parent := pnlBands;
-    Badge.SetBounds(Slider.Left - MulDiv(5, CurrentPPI, 96),
-      Slider.Top - MulDiv(24, CurrentPPI, 96), Slider.Width + MulDiv(10, CurrentPPI, 96), MulDiv(20, CurrentPPI, 96));
-    Badge.CornerRadius := 6;
-    Badge.CardColor := DP_COLOR_ELEVATED;
-    Badge.BorderColor := DP_COLOR_BORDER;
-    var ValueLabel := lblPreampVal;
-    if I >= 0 then
-    begin
-      ValueLabel := TLabel.Create(Self);
-      FBandValues[I] := ValueLabel;
-    end;
-    ValueLabel.Parent := Badge;
-    ValueLabel.Align := alClient;
-    ValueLabel.Alignment := taCenter;
-    ValueLabel.Layout := tlCenter;
-    ValueLabel.Caption := '0 dB';
-    ValueLabel.Font.Color := DP_COLOR_TEXT;
-    ValueLabel.Font.Size := 8;
-  end;
 
   FEqualizer := nil;
   FUpdatingUI := False;
@@ -596,6 +735,7 @@ begin
     else if Pos('%', Lbl.Caption) > 0 then UnitStr := '%';
     Lbl.Caption := Format('%d%s', [TB.Position, UnitStr]);
   end;
+  RefreshViews;
 end;
 
 procedure TFrmEffects.chkEnableCompressorClick(Sender: TObject);
@@ -605,6 +745,7 @@ begin
   for I := 0 to FCompressorControls.Count - 1 do
     if TControl(FCompressorControls[I]) is TLabel then TControl(FCompressorControls[I]).Enabled := True
     else TControl(FCompressorControls[I]).Enabled := chkEnableCompressor.Checked;
+  RefreshViews;
 end;
 
 procedure TFrmEffects.chkEnableSpatializerClick(Sender: TObject);
@@ -614,6 +755,7 @@ begin
   for I := 0 to FSpatializerControls.Count - 1 do
     if TControl(FSpatializerControls[I]) is TLabel then TControl(FSpatializerControls[I]).Enabled := True
     else TControl(FSpatializerControls[I]).Enabled := chkEnableSpatializer.Checked;
+  RefreshViews;
 end;
 
 procedure TFrmEffects.chkEnableWidenerClick(Sender: TObject);
@@ -623,6 +765,7 @@ begin
   for I := 0 to FWidenerControls.Count - 1 do
     if TControl(FWidenerControls[I]) is TLabel then TControl(FWidenerControls[I]).Enabled := True
     else TControl(FWidenerControls[I]).Enabled := chkEnableWidener.Checked;
+  RefreshViews;
 end;
 
 procedure TFrmEffects.FormDestroy(Sender: TObject);
@@ -728,6 +871,7 @@ begin
   for I := 0 to 9 do
     if Assigned(FBands[I]) then
       FBands[I].Enabled := chkEnableEQ.Checked;
+  RefreshViews;
   ApplyEqualizer;
 end;
 
@@ -752,13 +896,11 @@ begin
   try
     Pre := libvlc_audio_equalizer_get_preamp(FEqualizer);
     tbPreamp.Position := Round(Pre);
-    lblPreampVal.Caption := Format('%d dB', [tbPreamp.Position]);
 
     for I := 0 to 9 do
     begin
       Amp := libvlc_audio_equalizer_get_amp_at_index(FEqualizer, I);
       FBands[I].Position := Round(Amp);
-      FBandValues[I].Caption := Format('%d dB', [FBands[I].Position]);
     end;
   finally
     FUpdatingUI := False;
@@ -809,7 +951,7 @@ end;
 
 procedure TFrmEffects.tbPreampChange(Sender: TObject);
 begin
-  lblPreampVal.Caption := Format('%d dB', [tbPreamp.Position]);
+  RefreshViews;
   if FUpdatingUI or (FEqualizer = nil) then Exit;
   libvlc_audio_equalizer_set_preamp(FEqualizer, tbPreamp.Position);
   ApplyEqualizer;
@@ -820,12 +962,7 @@ var
   TB: TPlayerSlider;
   BandIdx: Integer;
 begin
-  if Sender is TPlayerSlider then
-  begin
-    var Index := TPlayerSlider(Sender).Tag;
-    if (Index >= 0) and (Index <= 9) and Assigned(FBandValues[Index]) then
-      FBandValues[Index].Caption := Format('%d dB', [TPlayerSlider(Sender).Position]);
-  end;
+  RefreshViews;
   if FUpdatingUI or (FEqualizer = nil) or not (Sender is TPlayerSlider) then Exit;
   TB := TPlayerSlider(Sender);
   BandIdx := TB.Tag;
@@ -844,12 +981,10 @@ begin
   FUpdatingUI := True;
   try
     tbPreamp.Position := 0;
-    lblPreampVal.Caption := '0 dB';
     libvlc_audio_equalizer_set_preamp(FEqualizer, 0.0);
     for I := 0 to 9 do
     begin
       FBands[I].Position := 0;
-      FBandValues[I].Caption := '0 dB';
       libvlc_audio_equalizer_set_amp_at_index(FEqualizer, 0.0, I);
     end;
     cboPresets.ItemIndex := 0;
@@ -866,6 +1001,7 @@ procedure TFrmEffects.chkEnableAdjustClick(Sender: TObject);
 begin
   for var Slider in [tbContrast, tbBrightness, tbHue, tbSaturation, tbGamma] do
     Slider.Enabled := chkEnableAdjust.Checked;
+  RefreshViews;
   ApplyVideoAdjustments;
 end;
 
@@ -898,10 +1034,11 @@ procedure TFrmEffects.tbVideoAdjustChange(Sender: TObject);
 begin
   lblContrastVal.Caption := Format('%.2f', [tbContrast.Position / 100.0]);
   lblBrightnessVal.Caption := Format('%.2f', [tbBrightness.Position / 100.0]);
-  lblHueVal.Caption := Format('%d deg', [tbHue.Position]);
+  lblHueVal.Caption := IntToStr(tbHue.Position) + #176;
   lblSaturationVal.Caption := Format('%.2f', [tbSaturation.Position / 100.0]);
   lblGammaVal.Caption := Format('%.2f', [tbGamma.Position / 100.0]);
 
+  RefreshViews;
   if chkEnableAdjust.Checked then
     ApplyVideoAdjustments;
 end;
@@ -943,6 +1080,7 @@ end;
 procedure TFrmEffects.tbAudioDelayChange(Sender: TObject);
 begin
   lblAudioDelayVal.Caption := Format('%d ms', [tbAudioDelay.Position]);
+  RefreshViews;
   if Assigned(FrmMain) and (FrmMain.MediaPlayer <> nil) then
     libvlc_audio_set_delay(FrmMain.MediaPlayer, Int64(tbAudioDelay.Position) * 1000);
 end;
@@ -960,6 +1098,7 @@ end;
 procedure TFrmEffects.tbSubDelayChange(Sender: TObject);
 begin
   lblSubDelayVal.Caption := Format('%d ms', [tbSubDelay.Position]);
+  RefreshViews;
   if Assigned(FrmMain) and (FrmMain.MediaPlayer <> nil) then
     libvlc_video_set_spu_delay(FrmMain.MediaPlayer, Int64(tbSubDelay.Position) * 1000);
 end;
@@ -1014,7 +1153,25 @@ begin
 end;
 
 procedure TFrmEffects.btnSaveClick(Sender: TObject);
-var Ini: TAppSettings; Before, After: string; RestartFilters: Boolean;
+begin
+  StoreEffects(False);
+end;
+
+procedure TFrmEffects.StoreEffects(Quiet: Boolean);
+var Ini: TAppSettings; Before, After: string;
+
+  // What LibVLC reads only when a film starts. A filter that is off changes nothing.
+  function Filters: string;
+  begin
+    Result := BoolToStr(Ini.ReadBool('AudioEffects', 'TwoPass', False));
+    for var Name in TArray<string>.Create('Compressor', 'Spatializer', 'Widener') do
+      if Ini.ReadBool('AudioEffects', Name, False) then
+      begin
+        Result := Result + Name;
+        for var I := 0 to 6 do Result := Result + ',' + Ini.ReadString('AudioEffects', Name + IntToStr(I), '');
+      end;
+  end;
+
   procedure SaveRows(List: TList; const Prefix: string);
   begin
     for var I := 0 to List.Count div 3 - 1 do
@@ -1023,10 +1180,7 @@ var Ini: TAppSettings; Before, After: string; RestartFilters: Boolean;
 begin
   Ini := TAppSettings.Create(ExtractFilePath(ParamStr(0)) + 'VLCModern.ini');
   try
-    Before := Ini.Snapshot;
-    RestartFilters := chkEnableCompressor.Checked or chkEnableSpatializer.Checked or chkEnableWidener.Checked or
-      Ini.ReadBool('AudioEffects', 'Compressor', False) or Ini.ReadBool('AudioEffects', 'Spatializer', False) or
-      Ini.ReadBool('AudioEffects', 'Widener', False) or (Ini.ReadBool('AudioEffects', 'TwoPass', False) <> chk2Pass.Checked);
+    Before := Filters;
     SaveRows(FCompressorControls, 'Compressor');
     SaveRows(FSpatializerControls, 'Spatializer');
     SaveRows(FWidenerControls, 'Widener');
@@ -1037,16 +1191,17 @@ begin
     Ini.WriteBool('AudioEffects', 'Equalizer', chkEnableEQ.Checked);
     Ini.WriteBool('AudioEffects', 'VideoAdjust', chkEnableAdjust.Checked);
     for var I := 0 to ComponentCount - 1 do
-      if (Components[I] is TPlayerSlider) and (Components[I].Name <> '') then
+      if (Components[I] is TPlayerSlider) and (Components[I].Name <> '') and
+         not (Quiet and ((Components[I] = tbAudioDelay) or (Components[I] = tbSubDelay))) then
         Ini.WriteInteger('EffectsValues', Components[I].Name, TPlayerSlider(Components[I]).Position);
-    After := Ini.Snapshot;
+    After := Filters;
   finally Ini.Free; end;
   if Assigned(FrmMain) then
-    if RestartFilters and (Before <> After) then FrmMain.ApplyAudioEffects
+    if Before <> After then FrmMain.ApplyAudioEffects
     else FrmMain.ReloadPlayerPreferences;
   ApplyEqualizer;
   ApplyVideoAdjustments;
-  if Assigned(FrmMain) then
+  if Assigned(FrmMain) and not Quiet then
     FrmMain.ShowOSD('Audio and video effects applied');
 end;
 

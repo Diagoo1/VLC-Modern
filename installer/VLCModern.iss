@@ -57,6 +57,7 @@ DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 #else
 PrivilegesRequired=admin
+UsedUserAreasWarning=no
 #endif
 ; Win32 build: runs on 32- and 64-bit Windows 7 SP1 and later.
 MinVersion=6.1sp1
@@ -101,10 +102,9 @@ Name: "{autodesktop}\{#RegisteredName}"; Filename: "{app}\VLCModern.exe"; Workin
 [Registry]
 Root: {#RegRoot}; Subkey: "Software\Classes\{#MediaProgId}"; ValueType: string; ValueData: "VLC Modern media"; Flags: uninsdeletekey
 Root: {#RegRoot}; Subkey: "Software\Classes\{#MediaProgId}\DefaultIcon"; ValueType: string; ValueData: """{app}\VLCModern.exe"",0"
-Root: {#RegRoot}; Subkey: "Software\Classes\{#MediaProgId}\shell\open"; ValueType: string; ValueData: "Play with VLC Modern"
+Root: {#RegRoot}; Subkey: "Software\Classes\{#MediaProgId}\shell\open"; ValueType: none; ValueName: ""; Flags: deletevalue
 Root: {#RegRoot}; Subkey: "Software\Classes\{#MediaProgId}\shell\open\command"; ValueType: string; ValueData: """{app}\VLCModern.exe"" ""%1"""
-Root: {#RegRoot}; Subkey: "Software\Classes\{#MediaProgId}\shell\enqueue"; ValueType: string; ValueData: "Add to VLC Modern playlist"
-Root: {#RegRoot}; Subkey: "Software\Classes\{#MediaProgId}\shell\enqueue\command"; ValueType: string; ValueData: """{app}\VLCModern.exe"" /add ""%1"""
+Root: {#RegRoot}; Subkey: "Software\Classes\{#MediaProgId}\shell\enqueue"; ValueType: none; Flags: deletekey
 Root: {#RegRoot}; Subkey: "{#Capabilities}"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#RegisteredName}"; Flags: uninsdeletekey
 Root: {#RegRoot}; Subkey: "{#Capabilities}"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Video and audio player with network streams and IPTV"
 Root: {#RegRoot}; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "{#RegisteredName}"; ValueData: "{#Capabilities}"; Flags: uninsdeletevalue
@@ -159,6 +159,60 @@ Root: {#RegRoot}; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string;
 Root: {#RegRoot}; Subkey: "Software\Classes\.m3u8\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
 Root: {#RegRoot}; Subkey: "{#Capabilities}\FileAssociations"; ValueType: string; ValueName: ".pls"; ValueData: "{#MediaProgId}"
 Root: {#RegRoot}; Subkey: "Software\Classes\.pls\OpenWithProgids"; ValueType: string; ValueName: "{#MediaProgId}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
+
+; The player writes its right-click entries for each user itself (Settings, Associations); here they only leave with it.
+Root: HKCU; Subkey: "Software\Classes\Directory\shell\VLCModern.Play"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\Directory\shell\VLCModern.Add"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.mp4\shell\VLCModern.Play"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.mp4\shell\VLCModern.Add"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.mkv\shell\VLCModern.Play"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.mkv\shell\VLCModern.Add"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.avi\shell\VLCModern.Play"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.avi\shell\VLCModern.Add"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.mov\shell\VLCModern.Play"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.mov\shell\VLCModern.Add"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.wmv\shell\VLCModern.Play"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.wmv\shell\VLCModern.Add"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.flv\shell\VLCModern.Play"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.flv\shell\VLCModern.Add"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.webm\shell\VLCModern.Play"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.webm\shell\VLCModern.Add"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.ts\shell\VLCModern.Play"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.ts\shell\VLCModern.Add"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.m2ts\shell\VLCModern.Play"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.m2ts\shell\VLCModern.Add"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.vob\shell\VLCModern.Play"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.vob\shell\VLCModern.Add"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.3gp\shell\VLCModern.Play"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.3gp\shell\VLCModern.Add"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.mpg\shell\VLCModern.Play"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.mpg\shell\VLCModern.Add"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.mpeg\shell\VLCModern.Play"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.mpeg\shell\VLCModern.Add"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.ogv\shell\VLCModern.Play"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.ogv\shell\VLCModern.Add"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.mp3\shell\VLCModern.Play"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.mp3\shell\VLCModern.Add"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.flac\shell\VLCModern.Play"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.flac\shell\VLCModern.Add"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.wav\shell\VLCModern.Play"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.wav\shell\VLCModern.Add"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.aac\shell\VLCModern.Play"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.aac\shell\VLCModern.Add"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.m4a\shell\VLCModern.Play"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.m4a\shell\VLCModern.Add"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.ogg\shell\VLCModern.Play"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.ogg\shell\VLCModern.Add"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.wma\shell\VLCModern.Play"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.wma\shell\VLCModern.Add"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.opus\shell\VLCModern.Play"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.opus\shell\VLCModern.Add"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.m3u\shell\VLCModern.Play"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.m3u\shell\VLCModern.Add"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.m3u8\shell\VLCModern.Play"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.m3u8\shell\VLCModern.Add"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.pls\shell\VLCModern.Play"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.pls\shell\VLCModern.Add"; ValueType: none; Flags: dontcreatekey uninsdeletekey
 
 [Run]
 ; Windows checks a new program and its files at first use, for seconds: do it now, not at the first opening.

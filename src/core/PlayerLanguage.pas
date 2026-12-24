@@ -17,10 +17,12 @@ const
 procedure InitializePlayerLanguage;
 function PlayerLanguageChoice: string;
 function PlayerIsArabic: Boolean;
+function ReadingOrder(const Text: string): Cardinal; // DT_RTLREADING only where there is Arabic to read
 function PlayerIsEnglish: Boolean;
 function PlayerUIFont: string;
 function PlayerFontFamily: TGPFontFamily;
 function Translate(const Source: string): string;
+function SourceOf(const Text: string): string; // the English a translated text came from
 function LocalizeMessageText(const Source: string): string;
 function LocalizeWindowsError(Code: Cardinal): string;
 function LocalizeExceptionText(E: Exception): string;
@@ -39,7 +41,7 @@ uses
 
 var
   Catalog: TJSONObject;
-  CatalogMap: TDictionary<string, string>;
+  CatalogMap, SourceMap: TDictionary<string, string>;
   Arabic, ArabicFontLoaded, LocalizeInterface: Boolean;
   ArabicRegular, ArabicBold: THandle;
   ArabicFontCollection: TGPPrivateFontCollection;
@@ -136,6 +138,14 @@ begin
   end;
 end;
 
+function ReadingOrder(const Text: string): Cardinal;
+begin
+  // "D:\" and "1500 ms" would be turned round otherwise.
+  Result := 0;
+  for var Letter in Text do
+    if (Ord(Letter) >= $0590) and (Ord(Letter) <= $08FF) then Exit($00020000);
+end;
+
 function PlayerIsArabic: Boolean;
 begin
   Result := Arabic;
@@ -170,6 +180,19 @@ begin
   Result := Source;
   if CatalogMap = nil then Exit;
   if CatalogMap.TryGetValue(Source.Trim, Mapped) then Result := Mapped;
+end;
+
+function SourceOf(const Text: string): string;
+begin
+  Result := Text;
+  if not LocalizeInterface or (CatalogMap = nil) then Exit;
+  if SourceMap = nil then
+  begin
+    SourceMap := TDictionary<string, string>.Create(CatalogMap.Count);
+    for var Pair in CatalogMap do SourceMap.AddOrSetValue(Pair.Value, Pair.Key);
+  end;
+  var Found: string;
+  if SourceMap.TryGetValue(Text, Found) then Result := Found;
 end;
 
 function LocalizeMessageText(const Source: string): string;
@@ -327,6 +350,7 @@ end;
 initialization
 
 finalization
+  SourceMap.Free;
   CatalogMap.Free;
   Catalog.Free;
   ArabicFontCollection.Free;

@@ -297,7 +297,7 @@ begin
   try
     G := TGPGraphics.Create(GPBmp);
     try
-      G.SetSmoothingMode(SmoothingModeAntiAlias);
+      G.SetSmoothingMode(SmoothingModeAntiAlias); G.SetSmoothingMode(SmoothingModeAntiAlias8x8);
       G.SetPixelOffsetMode(PixelOffsetModeHighQuality);
 
       Scale := FSize / 116.0;
@@ -558,7 +558,7 @@ begin
   try
     G := TGPGraphics.Create(GPBmp);
     try
-      G.SetSmoothingMode(SmoothingModeAntiAlias);
+      G.SetSmoothingMode(SmoothingModeAntiAlias); G.SetSmoothingMode(SmoothingModeAntiAlias8x8);
       G.SetTextRenderingHint(TextRenderingHintClearTypeGridFit);
       G.SetPixelOffsetMode(PixelOffsetModeHighQuality);
 

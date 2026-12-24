@@ -1,4 +1,4 @@
-unit NetworkLibraryDiscovery;
+﻿unit NetworkLibraryDiscovery;
 
 interface
 

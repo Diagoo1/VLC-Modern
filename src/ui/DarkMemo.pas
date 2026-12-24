@@ -106,7 +106,7 @@ begin
   G:=TGPGraphics.Create(Canvas.Handle);
   Pen:=TGPPen.Create(MakeGDIColor(DP_COLOR_SCROLL),MulDiv(5,CurrentPPI,96));
   try
-    G.SetSmoothingMode(SmoothingModeAntiAlias);
+    G.SetSmoothingMode(SmoothingModeAntiAlias); G.SetSmoothingMode(SmoothingModeAntiAlias8x8);
     Pen.SetLineCap(LineCapRound,LineCapRound,DashCapRound);
     G.DrawLine(Pen,Width/2,Y+3.0,Width/2,Y+Thumb-3.0);
   finally Pen.Free; G.Free; end;

@@ -35,7 +35,7 @@ type
     Names: TArray<string>;
     PPI: Integer;
     Hover: Single; // 0..1, eases in while the pointer is on the bar
-    RightToLeft: Boolean;
+    RightToLeft, Dimmed: Boolean; // dimmed: nothing to seek in
     Track, Text: TColor; // unplayed track and text colour of the bar underneath
     FontName: string;
   end;
@@ -137,22 +137,25 @@ begin
   Left := S(10); Track := W - 2 * S(10);
   if Track <= 0 then Exit;
   Mid := H / 2;
+  var Accent: TColor := DP_COLOR_ACCENT;
+  var Knob: TColor := clWhite;
+  if Info.Dimmed then begin Accent := DP_COLOR_SCROLL; Knob := DP_COLOR_MUTED; end;
   var Position := EnsureRange(Info.Position, 0.0, 1.0);
   var Current := DockClock(Round(Position * Info.TotalMs));
   var Total := DockClock(Info.TotalMs);
   if Info.TotalMs <= 0 then begin Current := ''; Total := ''; end;
   G := TGPGraphics.Create(Canvas.Handle);
-  Played := TGPSolidBrush.Create(Argb(DP_COLOR_ACCENT));
+  Played := TGPSolidBrush.Create(Argb(Accent));
   Rest := TGPSolidBrush.Create(Argb(Info.Track));
-  White := TGPSolidBrush.Create(Argb(clWhite));
+  White := TGPSolidBrush.Create(Argb(Knob));
   try
-    G.SetSmoothingMode(SmoothingModeAntiAlias);
+    G.SetSmoothingMode(SmoothingModeAntiAlias); G.SetSmoothingMode(SmoothingModeAntiAlias8x8);
     case Style of
       // Thin line that thickens and grows its knob under the pointer.
       dsCinematic, dsIslands, dsSingleLine, dsEndTimes, dsGroups, dsBigPlay:
         begin
           // The cinema bar is monochrome: it uses the text colour, not the accent.
-          if Style = dsCinematic then Played.SetColor(Argb(Info.Text));
+          if (Style = dsCinematic) and not Info.Dimmed then Played.SetColor(Argb(Info.Text));
           var T: Single := S(4); if Style = dsCinematic then T := S(3);
           T := T + (S(6) - T) * Info.Hover;
           Slice(0, 1, Mid - T / 2, T, T / 2);
@@ -180,7 +183,7 @@ begin
             Slice(E[I], E[I + 1] - Gap, Y, Tall, S(4));
             if (Length(E) > 2) and (Position >= E[I]) and ((Position < E[I + 1]) or (I = High(E) - 1)) then
             begin
-              var Ring := TGPPen.Create(Argb(DP_COLOR_ACCENT), S(1));
+              var Ring := TGPPen.Create(Argb(Accent), S(1));
               try G.DrawRectangle(Ring, Left + Track * E[I] - S(2), Y - S(3), Track * (E[I + 1] - Gap - E[I]) + S(4), Tall + S(6));
               finally Ring.Free; end;
               var Align: Cardinal := DT_LEFT; if Info.RightToLeft then Align := DT_RIGHT;
@@ -193,8 +196,8 @@ begin
           var Count := EnsureRange(Round(Track / S(12)), 12, 42);
           var Current1 := Min(Count - 1, Trunc(Position * Count));
           var Dim := TGPSolidBrush.Create(Argb(Info.Text, 56));
-          var Lit := TGPSolidBrush.Create(Argb(DP_COLOR_ACCENT));
-          var Glow := TGPSolidBrush.Create(Argb(DP_COLOR_ACCENT, 60));
+          var Lit := TGPSolidBrush.Create(Argb(Accent));
+          var Glow := TGPSolidBrush.Create(Argb(Accent, 60));
           try
             for var I := 0 to Count - 1 do
             begin

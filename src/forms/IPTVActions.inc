@@ -88,7 +88,20 @@ end;
 procedure TFrmIPTV.LibraryToolsKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
 begin
   if (Key=Ord('T')) and (ssCtrl in Shift) and (ssShift in Shift) then
-  begin Key := 0; ShowLibraryActions(nil); end;
+  begin Key := 0; ShowLibraryActions(nil); end
+  else if (Key=VK_ESCAPE) and not pnlWelcomeHub.Visible then
+  begin
+    // One step back at a time: the search, an open series, the window.
+    Key := 0;
+    if edtSearch.Text<>'' then edtSearch.Clear
+    else if Assigned(FStudioSurface.FSeriesPane) and FStudioSurface.FSeriesPane.Visible then
+    begin
+      var Tool := FStudioSurface.FBackTool;
+      FStudioSurface.CloseSeriesPane;
+      if Tool>=0 then OpenPage(Tool); // back to the page the series came from
+    end
+    else btnCloseClick(nil);
+  end;
 end;
 
 class procedure TFrmIPTV.AddLibraryActionItems(Root: TMenuItem; OnClick: TNotifyEvent; GroupLive: Boolean);
@@ -183,8 +196,9 @@ end;
 procedure TFrmIPTV.ShowLibraryActions(Sender: TObject);
 begin
   if FClosingForm then Exit;
-  ClosePlayerMenus;
   var Menu := TPopupMenu(FindComponent('IPTVLibraryActions'));
+  if (Menu<>nil) and PlayerMenuJustClosed(Menu.Items) then Exit; // the second press only closes
+  ClosePlayerMenus;
   if Menu=nil then
   begin
     Menu := TPopupMenu.Create(Self); Menu.Name := 'IPTVLibraryActions';
@@ -205,6 +219,8 @@ end;
 
 procedure TFrmIPTV.ShowCachedCollection(Mode:TLibraryMode);
 begin
+  if (Mode=lmHistory) and OpenPage(0) then Exit;
+  if (Mode=lmRecentlyAdded) and OpenPage(2) then Exit;
   var Search:='';
   if (Mode=lmSearch) and not PlayerInput(IPTVText('Search library','البحث في المكتبة'),
     IPTVText('Title or group','اسم أو تصنيف'),Search) then Exit;
@@ -387,9 +403,73 @@ begin
   else Result:='Unknown'; end;
 end;
 
+procedure TFrmIPTV.OfflineAction(const Row:TQueueStatus;const Entry:TLibraryEntry;Action:Integer);
+begin
+  if not Assigned(FOfflineQueue) then Exit;
+  var Queue:=FOfflineQueue; var Alive: TFunc<Boolean> := FLogoWindowAlive;
+  var Job:=Row; var Title:=Entry; // for the work in the background
+  if Action=0 then Queue.Pause(Job.ID)
+  else if Action=2 then Queue.Cancel(Job.ID)
+  else if Action=4 then
+  begin
+    var Reason:=IPTVText('Direct MP4, MKV and TS are supported. Finite unencrypted HLS supports TS or fMP4 segments, byte ranges and isolated HTTPS CDN requests. Choose the matching output container.',
+      'يدعم التنزيل MP4 وMKV وTS، وقوائم HLS المنتهية وغير المشفرة بمقاطع TS أو fMP4 مع نطاقات البايت وخوادم CDN الآمنة. اختر الحاوية المطابقة.');
+    if Job.DetailCode='hls-approved-media-tools-required' then
+      Reason:=Reason+sLineBreak+IPTVText('This HLS download requires approved FFmpeg and ffprobe components.',
+        'يتطلب تنزيل HLS هذا مكوّني FFmpeg وffprobe معتمدين.');
+    if Job.NeedsAuthorization then Reason:=Reason+sLineBreak+IPTVText('Choose Resume to authorize this source for the saved job.',
+      'اختر الاستئناف للسماح للمصدر بمتابعة المهمة المحفوظة.');
+    if (Job.DetailCode='hls-manifest-changed') or (Job.DetailCode='hls-partial-integrity-failed') then
+      Reason:=Reason+sLineBreak+IPTVText('The saved partial no longer matches the source. It was kept for inspection.',
+        'الجزء المحفوظ لا يطابق المصدر الحالي. تم الاحتفاظ به للفحص.');
+    PlayerMessage(Reason);
+  end
+  else if Action in [1,3] then
+  begin
+    if (Title.ItemKey='') or not PermitPolicyCategory(Title.SourceKey,Title.CategoryKey) then
+    begin PlayerMessage(IPTVText('Reconnect and synchronize the original source, then check parental access.',
+      'أعد اتصال ومزامنة المصدر الأصلي وتحقق من صلاحية الوصول الأبوي.')); Exit; end;
+    if Action=3 then
+    begin
+      if (Job.State<>oqComplete) or not FileExists(Job.Destination) then
+      begin PlayerMessage(IPTVText('The completed file is not available.','الملف المكتمل غير موجود.')); Exit; end;
+      var Options:=TStringList.Create;
+      try if Assigned(FrmMain) then FrmMain.WatchPlaylistStream(Job.Destination,Title.Title,Options,
+        Title.ItemKey,Title.SourceKey,Title.CategoryKey,True);
+      finally Options.Free; end;
+    end
+    else
+    begin
+      var ResumeWork:=ScheduleIPTVTask('offline-rebind:'+Job.ID,tpForeground,
+        procedure(const ResumeCancel:IIPTVCancelToken)
+        begin
+          var Current:TLibraryEntry; var Locator:TLibraryLocator; var Valid:=False;
+          try Valid:=ReadVerifiedLibraryLocator(Title,Current,Locator,
+            function:Boolean begin Result:=ResumeCancel.Cancelled; end); except end;
+          TThread.Queue(nil,TThreadProcedure(procedure
+          begin
+            if not Alive() or ResumeCancel.Cancelled then Exit;
+            if not Valid or not PermitPolicyCategory(Current.SourceKey,Current.CategoryKey) then
+            begin PlayerMessage(IPTVText('The saved title or playback link changed. Synchronize the source again.',
+              'تغيّر العنوان أو رابط التشغيل المحفوظ. أعد مزامنة المصدر.')); Exit; end;
+            var Options:=Copy(Locator.Options);
+            if StartsText('stalker-cmd://',Locator.URL) then Options:=Options+[':http-user-agent='+StalkerStreamUserAgent];
+            var Bound:=Queue.BindResolver(Current.SourceKey,Current.ItemKey,LibraryDownloadResolver(Current),
+              True,DownloadPolicyGuard(Current.SourceKey,Current.CategoryKey),Options,Current.CanonicalKey);
+            if (Bound>0) and Queue.Resume(Job.ID) then StartOfflineWorker;
+          end));
+        end);
+      if ResumeWork=nil then PlayerMessage(IPTVText('Background queue is busy. Try again shortly.','طابور المهام مشغول. حاول بعد قليل.'));
+    end;
+  end;
+  if Queue.PersistenceError<>'' then PlayerMessage(IPTVText('Download state could not be saved. Check the data directory.',
+    'تعذر حفظ حالة التنزيل. تحقق من مجلد البيانات.'));
+end;
+
 procedure TFrmIPTV.ShowOfflineManager;
 begin
   if not Assigned(FOfflineQueue) then Exit;
+  if OpenPage(1) then Exit;
   var Queue:=FOfflineQueue; var Rows:=Queue.Snapshot; var Alive: TFunc<Boolean> := FLogoWindowAlive;
   var Profile:=FCoreProfile; if Profile='' then Profile:='default';
   var Work:=ScheduleIPTVTask('offline-manager:'+TGUID.NewGuid.ToString,tpForeground,
@@ -431,70 +511,27 @@ begin
           else if Rows[I].LastResult=odUnsupported then
             Labels[I]:=Labels[I]+' — '+IPTVText('Unsupported stream layout','صيغة البث غير مدعومة للتنزيل');
         end;
-        if Length(Labels)=0 then begin PlayerMessage(IPTVText('There are no saved downloads.','لا توجد تنزيلات محفوظة.')); Exit; end;
-        var Selected:=PlayerChooseSubtitle(Labels,IPTVText('Downloads','التنزيلات'));
+        var Cards:TArray<TProfileBoard.TCard>; SetLength(Cards,Length(Rows));
+        for var I:=0 to High(Rows) do
+        begin
+          Cards[I]:=Default(TProfileBoard.TCard);
+          Cards[I].Name:=Labels[I]; Cards[I].Glyph:=ugDownload; Cards[I].Plain:=True;
+          if Entries[I].ItemKey<>'' then
+          begin
+            Cards[I].Name:=Entries[I].Title;
+            Cards[I].Kind:=Labels[I].Replace(Entries[I].Title+' — ','').Replace(' — '+Entries[I].Title,'');
+            Cards[I].Logo:=EntryPicture(Entries[I]);
+          end;
+        end;
+        var Dots:=False;
+        var Selected:=ChooseTitle(Self,Translate('Downloads'),'',Translate('Films and episodes you download appear here.'),Cards,Dots);
         if (Selected<0) or (Selected>=Length(Rows)) then Exit;
         var Row:=Rows[Selected]; var Entry:=Entries[Selected];
         var Action:=PlayerChooseSubtitle([
           IPTVText('Pause','إيقاف مؤقت'),IPTVText('Resume / retry','استئناف / إعادة المحاولة'),
           IPTVText('Cancel download','إلغاء التنزيل'),IPTVText('Play completed file','تشغيل الملف المكتمل'),
           IPTVText('Download details','تفاصيل التنزيل')],Labels[Selected]);
-        if Action=0 then Queue.Pause(Row.ID)
-        else if Action=2 then Queue.Cancel(Row.ID)
-        else if Action=4 then
-        begin
-          var Reason:=IPTVText('Direct MP4, MKV and TS are supported. Finite unencrypted HLS supports TS or fMP4 segments, byte ranges and isolated HTTPS CDN requests. Choose the matching output container.',
-            'يدعم التنزيل MP4 وMKV وTS، وقوائم HLS المنتهية وغير المشفرة بمقاطع TS أو fMP4 مع نطاقات البايت وخوادم CDN الآمنة. اختر الحاوية المطابقة.');
-          if Row.DetailCode='hls-approved-media-tools-required' then
-            Reason:=Reason+sLineBreak+IPTVText('This HLS download requires approved FFmpeg and ffprobe components.',
-              'يتطلب تنزيل HLS هذا مكوّني FFmpeg وffprobe معتمدين.');
-          if Row.NeedsAuthorization then Reason:=Reason+sLineBreak+IPTVText('Choose Resume to authorize this source for the saved job.',
-            'اختر الاستئناف للسماح للمصدر بمتابعة المهمة المحفوظة.');
-          if (Row.DetailCode='hls-manifest-changed') or (Row.DetailCode='hls-partial-integrity-failed') then
-            Reason:=Reason+sLineBreak+IPTVText('The saved partial no longer matches the source. It was kept for inspection.',
-              'الجزء المحفوظ لا يطابق المصدر الحالي. تم الاحتفاظ به للفحص.');
-          PlayerMessage(Reason);
-        end
-        else if Action in [1,3] then
-        begin
-          if (Entry.ItemKey='') or not PermitPolicyCategory(Entry.SourceKey,Entry.CategoryKey) then
-          begin PlayerMessage(IPTVText('Reconnect and synchronize the original source, then check parental access.',
-            'أعد اتصال ومزامنة المصدر الأصلي وتحقق من صلاحية الوصول الأبوي.')); Exit; end;
-          if Action=3 then
-          begin
-            if (Row.State<>oqComplete) or not FileExists(Row.Destination) then
-            begin PlayerMessage(IPTVText('The completed file is not available.','الملف المكتمل غير موجود.')); Exit; end;
-            var Options:=TStringList.Create;
-            try if Assigned(FrmMain) then FrmMain.WatchPlaylistStream(Row.Destination,Entry.Title,Options,
-              Entry.ItemKey,Entry.SourceKey,Entry.CategoryKey,True);
-            finally Options.Free; end;
-          end
-          else
-          begin
-            var ResumeWork:=ScheduleIPTVTask('offline-rebind:'+Row.ID,tpForeground,
-              procedure(const ResumeCancel:IIPTVCancelToken)
-              begin
-                var Current:TLibraryEntry; var Locator:TLibraryLocator; var Valid:=False;
-                try Valid:=ReadVerifiedLibraryLocator(Entry,Current,Locator,
-                  function:Boolean begin Result:=ResumeCancel.Cancelled; end); except end;
-                TThread.Queue(nil,TThreadProcedure(procedure
-                begin
-                  if not Alive() or ResumeCancel.Cancelled then Exit;
-                  if not Valid or not PermitPolicyCategory(Current.SourceKey,Current.CategoryKey) then
-                  begin PlayerMessage(IPTVText('The saved title or playback link changed. Synchronize the source again.',
-                    'تغيّر العنوان أو رابط التشغيل المحفوظ. أعد مزامنة المصدر.')); Exit; end;
-                  var Options:=Copy(Locator.Options);
-                  if StartsText('stalker-cmd://',Locator.URL) then Options:=Options+[':http-user-agent='+StalkerStreamUserAgent];
-                  var Bound:=Queue.BindResolver(Current.SourceKey,Current.ItemKey,LibraryDownloadResolver(Current),
-                    True,DownloadPolicyGuard(Current.SourceKey,Current.CategoryKey),Options,Current.CanonicalKey);
-                  if (Bound>0) and Queue.Resume(Row.ID) then StartOfflineWorker;
-                end));
-              end);
-            if ResumeWork=nil then PlayerMessage(IPTVText('Background queue is busy. Try again shortly.','طابور المهام مشغول. حاول بعد قليل.'));
-          end;
-        end;
-        if Queue.PersistenceError<>'' then PlayerMessage(IPTVText('Download state could not be saved. Check the data directory.',
-          'تعذر حفظ حالة التنزيل. تحقق من مجلد البيانات.'));
+        OfflineAction(Row,Entry,Action);
       end));
     end);
   if Work=nil then PlayerMessage(IPTVText('Background queue is busy. Try again shortly.','طابور المهام مشغول. حاول بعد قليل.'));

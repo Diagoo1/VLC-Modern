@@ -2,10 +2,10 @@
 
 interface
 
-uses PlayerChrome, SettingsStore, UiTween, A19SlotMotion, System.Diagnostics,
+uses PremiumParts, PlayerChrome, SettingsStore, UiTween, A19SlotMotion, System.Diagnostics,
   Winapi.Windows, Winapi.Messages, Winapi.ActiveX, Winapi.GDIPAPI, Winapi.GDIPOBJ, Winapi.ShellAPI, System.SysUtils, System.Classes, System.IniFiles,
   System.StrUtils, System.Generics.Collections, System.Generics.Defaults, System.Types, Vcl.Graphics, Vcl.Controls, Vcl.Forms, Vcl.Dialogs,
-  Vcl.StdCtrls, Vcl.ExtCtrls, Vcl.Grids, Vcl.Clipbrd, Vcl.Menus, CurvedControls, ComboMenus, PlaylistSource, ProgrammeGuide, IPTVCatalogSupport, IPTVChannelPolicy, IPTVLiveSupport, IPTVLibraryServices, IPTVMetadata, IPTVSourceArchive, IPTVOfflineMedia, IPTVOfflineQueue, IPTVTaskScheduler, IPTVLibraryDB, IPTVSubscriptionMonitor;
+  Vcl.StdCtrls, Vcl.ExtCtrls, Vcl.Grids, Vcl.Clipbrd, Vcl.Menus, CurvedControls, ComboMenus, PlaylistSource, ProgrammeGuide, IPTVCatalogSupport, IPTVSecrets, IPTVChannelPolicy, IPTVLiveSupport, IPTVLibraryServices, IPTVMetadata, IPTVSourceArchive, IPTVOfflineMedia, IPTVOfflineQueue, IPTVTaskScheduler, IPTVLibraryDB, IPTVSubscriptionMonitor;
 
 type
   TStalkerPageState = (spsIdle, spsLoading, spsPartial, spsReady, spsFailed, spsCancelled);
@@ -92,6 +92,7 @@ type
     FQualityRank: Integer;
   public
     HistoryKey, FavoriteKey: string;
+    ReadyKey: string; // the favorite key, already made by the worker that read the list
     LogoUrl: string;
     ArtworkPrimary: string;
     ArtworkCandidates: TArray<string>;
@@ -172,6 +173,11 @@ type
     LastUse: UInt64;
     destructor Destroy; override;
   end;
+  TArtLook = record
+    Solid, WideOn, TallOn: Boolean; // no holes; its sides, its top and bottom may go on
+    Tone: TColor;
+    Light: Integer;
+  end;
   TRowFlowLayout = record
     W, H, ColGap, RowGap, Cols: Integer;
     Columns: Double;
@@ -181,6 +187,12 @@ type
   private
     FHost: TFrmIPTV;
     FBuffer: TBitmap;
+    FFrost: TGPBitmap; // the picture of the last title, out of focus
+    // The grid while the side opens or closes: [0] with the side open, [1]
+    // with it closed. Pictures of the cards by item*2+state.
+    FMorph: TObjectDictionary<Integer,TBitmap>;
+    FMorphStart, FMorphOffset: array[0..1] of Integer;
+    FFrostKey: string;
     FPosterCache: TObjectDictionary<string,TGPBitmap>;
     FPosterLight: Boolean;
     FCardRasterEnabled: Boolean;
@@ -198,6 +210,10 @@ type
     FPen: TGPPen;
     FClock: TTimer;
     FNav: TUiTween;
+    FTabPill: TUiTween;
+    FTabKey: string;
+    FTabWide: array[0..1] of Integer;
+    FHoverTab: Integer;
     FAccordion: TUiTween;
     FAccordionGoal: Integer;
     FReflow: TUiTween;
@@ -217,6 +233,9 @@ type
     FRowOffset, FRowOffsetItem: Integer;
     FLayoutReady: Boolean;
     FHoverNav, FHoverCard, FHoverCategory: Integer;
+    FRetryRect: TRect;
+    FHoverTool: Integer;
+    FPageTool, FBackTool: Integer; // the page of the rail that is open, the one a series came from
     FHoverToggle, FHoverView, FHoverProfile, FHoverHeart, FPressedToggle, FHoverContinue: Boolean;
     FHoverFilter, FHoverArrow, FPressedArrow: Integer;
     FFilterArrow: array[0..1] of TUiTween;
@@ -227,22 +246,63 @@ type
     FSeriesPane: TWinControl;
     FSortMenu, FQualityMenu: TMenuItem;
     FStopping: Boolean;
+    FPill: TUiTween; // the chosen section on the rail, in rows * 100
+    FPillGoal, FNavGoal: Integer;
+    FToggleSpot: TPoint; FToggleTick: UInt64;
+    FHomeHero, FHomeBanner, FHomeTabs, FHomeGrid, FHomeShelf: TRect;
+    FHomeStale: Boolean;
+    FNavSlides: Boolean; // the groups glide only when the viewer opens or closes them
+    FBufferWhole: Boolean; // the last picture is still in the buffer
+    FShelf: TArray<Integer>; // positions in FHost.FChannels
+    FShelfSeen: Integer;
+    FHomeCounts: array[1..3] of Int64;
+    FShelfChannel: TIPTVChannel; // drawn now instead of a library card
+    FHoverShelf, FHoverBanner: Integer;
+    FHitPlay, FHoverPlay: Boolean;
+    FLooks: TDictionary<string,TArtLook>;
+    FActionsWidth, FHeadWidth: Integer;
     procedure ClearCardRasters;
     procedure FlushCardRasterStats;
     function ReserveCardRaster(Bytes: Int64): Boolean;
     function TryBlitCardRaster(G: TGPGraphics; Entry: TA23CardRaster;
       const R: TRect): Boolean;
     procedure DrawArtworkShimmer(G: TGPGraphics; const Art: TRect);
+    // What is still being read stands in its final shape, under one calm wave.
+    procedure Bone(G: TGPGraphics; const R: TRect; Radius: Integer; Owner: TWinControl = nil);
+    procedure BoneCard(G: TGPGraphics; const R: TRect; Poster, Tile: Boolean; Owner: TWinControl = nil);
+    procedure DrawBoneGrid(G: TGPGraphics; const View: TRect);
+    function HomeComing: Boolean;
+    function GridComing: Boolean;
     procedure DrawPageLoadStatus(G: TGPGraphics; const View: TRect);
     procedure DrawCardCore(G: TGPGraphics; Target: TCanvas; Index: Integer;
       const R: TRect; out LogoDrawn: Boolean);
     procedure TextAtCanvas(Target: TCanvas; const Value: string; const R: TRect;
       PtSize: Integer; Ink: TColor; Bold: Boolean = False; Center: Boolean = False);
     procedure CloseSeriesPane;
+    procedure OpenComingSeries(const Title, PosterURL, Synopsis, Rating: string);
     function S(N: Integer): Integer;
+    function Side(const Host: TRect; Near, Top, W, H: Integer): TRect;
+    function HasGroups: Boolean;
+    procedure SlideTab(Goal: Integer);
+    procedure SettleNav;
+    function RailRect: TRect;
+    function HeaderTop: Integer;
+    function OnDisc(const Card: TRect; const P: TPoint): Boolean;
+    function DetailsShown: Boolean;
+    procedure FlowHome;
+    procedure CollectHome;
+    function Finding: Boolean;
+    function HomeCards: TRect;
+    function BannerCard(Index: Integer): TRect;
+    function ShelfCard(Index: Integer): TRect;
+    function ShelfAt(const P: TPoint): Integer;
+    procedure DrawNameArt(G: TGPGraphics; Target: TCanvas; const Name: string; const Art: TRect; Radius: Integer);
+    procedure CMDragSpot(var Msg: TMessage); message CM_DRAGSPOT;
     function SideRect: TRect;
     function MainRect: TRect;
     function NavRect(I: Integer): TRect;
+    function ToolRect(I: Integer): TRect;
+    function ToolAt(const Spot: TPoint): Integer;
     function NavTravel: Double;
     function NavClock: UInt64;
     function CategoryHeight: Integer;
@@ -253,6 +313,7 @@ type
     function HomeContinueRect: TRect;
     function HomeHeroArtRect: TRect;
     function HomeTabRect(Favorites: Boolean): TRect;
+    function HomeTabCaption(Favorites: Boolean): string;
     function DetailsRect: TRect;
     function ViewToggleRect: TRect;
     function ProfileRect: TRect;
@@ -266,6 +327,14 @@ type
     procedure FilterMenuClosed(Sender: TObject);
     procedure DrawFilter(G: TGPGraphics; Index: Integer);
     function CardActionRect(const Card: TRect; Heart: Boolean): TRect;
+    function CardScale(W: Integer): Double;
+    function CS(Value, W: Integer): Integer;
+    function CardPt(Value, W: Integer): Integer;
+    function TilesShown: Boolean;
+    function TilePicture(const Card: TRect; Poster: Boolean): TRect;
+    procedure DrawTileWords(G: TGPGraphics; Target: TCanvas; Channel: TIPTVChannel; const Card, Art: TRect);
+    function LookOf(const Name: string; Picture: TGPBitmap): TArtLook;
+    function DrawPicture(G: TGPGraphics; const Url: string; Logo: TGPImage; const Art: TRect; Radius: Integer; Poster: Boolean): Boolean;
     function MaxFirstItem: Integer;
     function CardRect(Index, Cols: Integer): TRect;
     function RowFlowEnabled: Boolean;
@@ -287,6 +356,9 @@ type
     function RowFlowFragment(const View: TRect; W,H,Gap,Row,Item: Integer;
       Strip: Double; out Card, Fragment: TRect): Boolean;
     procedure DrawRowFlow(G: TGPGraphics; const View: TRect);
+    function MorphLayout(State: Integer): TRowFlowLayout;
+    procedure PrepareMorph(State: Integer);
+    function DrawMorph(G: TGPGraphics; const View: TRect): Boolean;
     function AnimatedCardRect(Index: Integer): TRect;
     function A19Identity(Index: Integer): string;
     function A19UpdateVisualRects: Boolean;
@@ -299,15 +371,22 @@ type
     function CardAt(X, Y: Integer; out Index: Integer; out Heart: Boolean): Boolean;
     procedure EnsureBuffer;
     procedure EvictPosterRaster(const KeepUrl: string);
-    procedure DrawLogoBackdrop(G: TGPGraphics; const Url: string; Logo: TGPImage; const Art: TRect);
+    procedure DrawEdgeBackdrop(G: TGPGraphics; const Url: string; Picture: TGPBitmap;
+      const Inner: TGPRect; const Art: TRect; Beside: Boolean);
+    procedure ShapePath(const R: TRect; Rad: Integer; Inset: Single);
     procedure RoundRect(G: TGPGraphics; const R: TRect; Rad: Integer;
       FillColor: TColor; EdgeColor: TColor = clNone; FillAlpha: Byte = 255);
     procedure TextAt(const Value: string; const R: TRect; PtSize: Integer;
       Ink: TColor; Bold: Boolean = False; Center: Boolean = False);
-    procedure DrawSidebar(G: TGPGraphics);
+    procedure DrawSidebar(G: TGPGraphics; RailOnly: Boolean = False);
+    procedure RenderRail;
+    function ShelfComing: Boolean;
+    function HomeAmount: Integer;
     procedure DrawCatalog(G: TGPGraphics);
     procedure DrawCard(G: TGPGraphics; Index: Integer; const R: TRect);
     procedure DrawHome(G: TGPGraphics);
+    procedure DrawGlass(G: TGPGraphics; const R: TRect; Radius: Integer; Lit: Boolean);
+    procedure DrawContinue(G: TGPGraphics; const Hero: TRect);
     procedure DrawDetails(G: TGPGraphics);
     procedure Render;
     procedure ClockTick(Sender: TObject);
@@ -316,6 +395,8 @@ type
     procedure FilterMenuClick(Sender: TObject);
     procedure OpenFilterMenu(Kind: Integer; const Bounds: TRect);
     procedure PositionInputs;
+    procedure PlaceTools;
+    procedure PlaceGroupEdit;
     procedure CommitColumns;
     procedure SyncAccordion;
     procedure WmEraseBkgnd(var M: TWMEraseBkgnd); message WM_ERASEBKGND;
@@ -343,6 +424,11 @@ type
     function A26FlowColumns: Double;
     function A26CheckHitMap: Integer;
     function ToggleRect: TRect;
+    function OnToggle(X, Y: Integer): Boolean;
+    function WordWidth(const Value: string): Integer;
+    function RoomyTools: Boolean;
+    function FilterName(Index: Integer): string;
+    function FilterValue(Index: Integer): string;
     procedure SectionChanged;
     procedure CatalogChanged(ResetScroll: Boolean = False);
     procedure RefreshInputBounds;
@@ -447,6 +533,10 @@ type
   private
     FChannels: TObjectList<TIPTVChannel>;
     FFilteredChannels: TIPTVChannelView;
+    FStepLinks: TArray<string>;
+    FStepIndex: Integer;
+    FStepTimer: TTimer;
+    FStepping: Boolean;
     FIndexedPages:TObjectDictionary<Integer,TIndexedChannelPage>;
     FIndexedCursors:TDictionary<Integer,TLibraryCursor>;
     FIndexedPending:TDictionary<Integer,Boolean>;
@@ -477,6 +567,7 @@ type
     procedure ResetIndexedView;
     procedure SoftResetIndexedView;
     function StartIndexedView:Boolean;
+    function KeptFeature:TIPTVChannel;
     function IndexedChannelAt(Index:Integer):TIPTVChannel;
     procedure RequestIndexedPage(Page:Integer);
     procedure RequestIndexedCount;
@@ -493,6 +584,13 @@ type
     procedure FindIndexedRelated(const Entry:TLibraryEntry;NextEpisode:Boolean);
     procedure ToggleCatalogChannelGrouping;
     procedure RememberIndexedEntry(const Entry:TLibraryEntry);
+    procedure RememberPlayed(const Entry:TLibraryEntry;const Link:string;const Options:TArray<string>);
+    procedure KeepHomeEntry(const Entry:TLibraryEntry);
+    function SeedHome:Boolean;
+    procedure SetCardsInRow(Value: Integer);
+    procedure CardsInRowClick(Sender: TObject);
+    function WithUnsaved(const Rows:TArray<TLibraryEntry>):TArray<TLibraryEntry>;
+    function EntryOfChannel(Ch:TIPTVChannel):TLibraryEntry;
   private
     FCategories: TStringList;
     FLastM3USource: string;
@@ -521,6 +619,15 @@ type
     FPendingLibraryDeadline: UInt64;
     FPendingLibraryAttempted, FIndexedResolvePending: Boolean;
     FLibraryOpenSerial:Cardinal;
+    FPageSerial:Integer;
+    FLatestScope:string; // whose newest titles were asked for, and when
+    FLatestAt:UInt64;
+    FLatestPage:Integer;
+    FPictureAsked:TDictionary<string,UInt64>; // titles without a picture, and when it was asked for
+    FPictureBusy:Boolean;
+    FPictureNext:UInt64;
+    FSuggested:TArray<TLibraryEntry>; // for a page that is still empty
+    FSuggestedScope:string;
     FRequestedGuideID: string;
     FRequestedGuideArchive: Boolean;
     FArchiveTask: IIPTVCancelToken;
@@ -558,8 +665,7 @@ type
     FMovieLoadFailed, FSeriesLoadFailed: Boolean;
     FStalkerTitleIDs: TDictionary<string, TIPTVChannel>;
     FStalkerCatIDs: TDictionary<string, string>;
-    FCountProbeTimer, FCountRefreshTimer: TTimer;
-    FCountProbeGen: Integer;
+    FCountRefreshTimer: TTimer;
     FLoadedStalkerCats: TDictionary<string, Boolean>;
     FStalkerNextPage, FStalkerPageRows, FStalkerPageTotals, FStalkerEmptyPages: TDictionary<string, Integer>;
     FStalkerPageStates: TDictionary<string, TStalkerPageState>;
@@ -585,6 +691,8 @@ type
     FArtworkRendered: TDictionary<TIPTVChannel, UInt64>;
     FArtworkTimer: TTimer;
     FArtworkPulseTimer: TTimer;
+    FPulseAfter: UInt64;
+    FBoneOwner: TWinControl; // what has skeletons on it now
     FArtworkVisible: TDictionary<string, Boolean>;
     FArtworkUse: TDictionary<string, UInt64>;
     FArtworkEpoch: Cardinal;
@@ -672,14 +780,37 @@ type
     FHomeEmpty: TLabel;
     FHeroPlay, FRecentTab, FFavoriteTab: TPlayerTextButton;
     FFeaturedChannel: TIPTVChannel;
+    FKeptFeature: TIPTVChannel;
+    FKeptScope: string;
+    FHomeKept: TArray<TLibraryEntry>; // what Home showed last, newest first
+    FHomeKeptScope: string;
+    FCardsInRow: Integer; // 0: as many as fit
+    FHomeUnsaved: TArray<TLibraryEntry>; // played, not written yet
+    FHomeWhole: Boolean; // the first page is all of it
+    FSavedRows: TDictionary<string,Integer>; // what the library already has
+    FSavedScope: string;
+    FSaveRows: TList<TLibraryEntry>; // gathered a little at a time, written as one
+    FSaveItems: TList<TIPTVCatalogItem>;
+    FSavePos: Integer;
+    FSaveAgain: Boolean;
+    FSaveTimer: TTimer;
     FHeroArt: TPaintBox;
     FSection: Integer;
     FLastAppliedSection: Integer;
     FLastAppliedCatIndex: Integer;
     FClosingForm: Boolean;
     FConnectingSince: UInt64;
-    FConnectionStatus: TLabel;
+    FConnectionNote: string; // how the connection is going, under the name of the source
     FHubHiddenForCache: Boolean;
+    FOpening: Boolean; // connected, but Home is not whole yet: the connect window still stands
+    FOpeningTimer: TTimer;
+    FKeptFor: string; // the source the next three belong to
+    FHomeShape: Integer; // how Home looked last: recent titles * 2, + 1 when the newest is a channel
+    FHomeAnswered: string; // the source whose history is known
+    FHomeAskedAt: UInt64;
+    FLiveKept: Integer; // the live channels counted the last time this source was open
+    FArtworkMiss: TDictionary<string,Boolean>; // not on this computer: needs the network
+    procedure TellConnection(const Words: string);
     procedure ChangeLibrarySection(Sender: TObject);
     procedure ChangeHomeShelf(Sender: TObject);
     procedure PlayFeatured(Sender: TObject);
@@ -752,6 +883,8 @@ type
     procedure EnsureChannelLogoAsync(const AUrl: string);
     procedure SelectArtworkAlternative(Channel: TIPTVChannel);
     procedure ResumeArtwork(Sender: TObject);
+    procedure PrimeArtwork(const Wanted: TArray<string>);
+    procedure PrimeSurface;
     procedure ScheduleArtwork;
     function ArtworkMayRequest(const URL: string): Boolean;
     function ArtworkIsLoading(const URL: string): Boolean;
@@ -764,8 +897,7 @@ type
     procedure MeasureView(const Key: string; Total, NextPage: Integer);
     procedure MaybeFillStalkerViewport;
     procedure RestoreStalkerCounts(const Portal, MAC: string);
-    procedure ScheduleStalkerCountProbe;
-    procedure StartStalkerCountProbe(Sender: TObject);
+    procedure ReloadStalkerPage;
     procedure CountRefreshTick(Sender: TObject);
     function StalkerCountCaption(const Kind, Group, Caption: string; Loaded: Integer): string;
     procedure RefreshStalkerCountLabels;
@@ -788,6 +920,12 @@ type
     procedure UpdateStalkerCategoryCounts(FirstIndex: Integer);
     procedure PlayStalkerTitle(Ch: TIPTVChannel);
     procedure BeginStalker(const Portal, MAC: string);
+    procedure BeginOpening;
+    procedure RevealLibrary;
+    procedure FinishOpening(Sender: TObject);
+    procedure ReadKept;
+    procedure KeepHomeShape(Amount: Integer; Live: Boolean);
+    procedure KeepLiveTotal;
     procedure DownloadTick(Sender: TObject);
     procedure GuideTick(Sender: TObject);
     procedure RefreshProgrammeGuide(Sender: TObject);
@@ -801,7 +939,10 @@ type
     function ChannelCategoryKey(Channel: TIPTVChannel): string;
     function ChannelPermitted(Channel: TIPTVChannel): Boolean;
     procedure ApplyPolicyChange;
-    procedure PersistLibraryIndex;
+    procedure PersistLibraryIndex(Whole: Boolean = True);
+    procedure SaveTick(Sender: TObject);
+    procedure DropGathered;
+    function EntryPicture(const Entry: TLibraryEntry): TGPImage;
     procedure BrowseLibraryPage(Mode:TLibraryMode;const Search:string;Offset:Integer);
     procedure CoreLibraryAction(Code:Integer);
     procedure QueueIndexedDownload(const Entry:TLibraryEntry);
@@ -826,7 +967,7 @@ type
     procedure SyncCurrentLibrary(Quiet:Boolean=False);
     procedure ChangeLibraryUser;
     procedure OpenLibraryEntryLegacy(const Entry:TLibraryEntry);
-    procedure IndexSeriesEpisodes(const Content,Title,TitleKey,Category,Scope,Portal,MAC,Stamp,ProviderSeriesKey:string;IsXtream:Boolean);
+    procedure IndexSeriesEpisodes(const Content,Title,TitleKey,Category,Scope,Portal,MAC,Stamp,ProviderSeriesKey:string;IsXtream:Boolean;const Poster:string);
     procedure RequestSelectedMetadata(Channel:TIPTVChannel);
     procedure ProbeChannels(const Channels: TArray<TIPTVChannel>);
     procedure LibraryActionClick(Sender: TObject);
@@ -841,6 +982,16 @@ type
     procedure StartOfflineWorker;
     procedure OfflineRetryTick(Sender: TObject);
     procedure ShowOfflineManager;
+    procedure OfflineAction(const Row: TQueueStatus; const Entry: TLibraryEntry; Action: Integer);
+    procedure LibraryEntryAction(const Entry: TLibraryEntry; Choice: Integer);
+    procedure FindQueued(const Rows: TArray<TQueueStatus>; const Done: TProc<TArray<TLibraryEntry>>);
+    function OpenProfileID(out Kind: Integer): string;
+    function OpenPage(Tool: Integer): Boolean;
+    procedure RefreshPage;
+    procedure AskLatest;
+    procedure AskLatestPages(First, Last: Integer);
+    procedure KeepTitles(const Scope, Portal, MAC: string; const Found: TArray<TLibraryEntry>; const Items: TArray<TIPTVCatalogItem>);
+    procedure AskPicture(const Entry: TLibraryEntry);
     procedure TransferSourceCollection(const Path:string;Importing,ApplyPositions:Boolean);
     procedure ChooseArchiveProgramme(RequestIfMissing: Boolean = True);
     procedure BrowseStalkerArchive;
@@ -891,6 +1042,12 @@ type
     procedure OpenConnectionSource(Kind: Integer);
     function OpenSavedProfiles(Automatic: Boolean; const SourceType: string = ''): Boolean;
     function KeepOpenDuringPlayback: Boolean;
+    // The channel before or after the one being watched, in the list it was
+    // chosen from. The name shows at once, it plays when the presses pause.
+    function StepChannel(Delta: Integer): Boolean;
+    procedure PlayStep(Sender: TObject);
+    procedure NoteLiveChannel(Ch: TIPTVChannel);
+    function LiveByLink(const Link: string): TIPTVChannel;
     // Commands use the existing menus and dialogs; the catalog renderer is unchanged.
     procedure ShowLibraryActions(Sender: TObject);
     class procedure AddLibraryActionItems(Root: TMenuItem; OnClick: TNotifyEvent; GroupLive: Boolean);
@@ -920,7 +1077,23 @@ type
     function PlayArchiveForSelection(StartUTC,EndUTC: Int64;
       ServerOffsetMinutes: Integer; LegacyXtream: Boolean = False): Boolean;
   private
-    FHubShell: TModernCardPanel;
+    FHubRail: TChoiceRail;
+    FMoreButton: TPlayerTextButton;
+    FHubHeading: THeading;
+    FTyped: array[0..4, 0..1] of string; // address and name of each source, kept apart
+    FHubCards: array[0..2] of TPageCard; // address, account, remember
+    FSampleTiles: array[0..3] of TGlyphTile;
+    FHubSized: Boolean; // the window is as small as the connect page
+    FLibraryBounds: TRect;
+    FLibraryMaximized: Boolean;
+    FLibraryMinimum: TPoint;
+    procedure PlaceSearchField;
+    procedure ShowMore(Sender: TObject);
+    procedure MoreClick(Sender: TObject);
+    procedure FitWindow;
+    procedure PlaySample(Sender: TObject);
+    procedure ChooseSource(Sender: TObject);
+    function SourceRadio(Index: Integer): TRadioButton;
   protected
     procedure AlignControls(AControl: TControl; var Rect: TRect); override;
   end;
@@ -930,9 +1103,47 @@ var
 
 implementation
 
-uses System.JSON, System.SyncObjs, Winapi.Dwmapi, PlayerPaths, PlayerMenu, PlayerDialogs, PremiumIcons, System.Net.URLClient, PlayerLanguage, MainForm, System.Net.HttpClient, System.NetEncoding, System.DateUtils, System.IOUtils, System.RegularExpressions, System.Math, System.Hash, IPTVArtworkCodec, IPTVLibraryRuntime, IPTVProviders, IPTVPlaybackCore, IPTVMediaJobs, IPTVLibraryBackup, IPTVUserStateQueue, IPTVEPGStore, IPTVSQLite, IPTVXtream, IPTVProviderSettings, IPTVSourceCollection, IPTVCatalogController, IPTVSubsystem, IPTVResourceBudget, HTTPReceiveAdapter, MediaWorkCoordinator, IPTVChannelVariants, IPTVGuideSources;
+uses SheetWindow, System.JSON, System.Character, System.SyncObjs, Winapi.Dwmapi, PlayerPaths, PlayerMenu, PlayerDialogs, PremiumIcons, IconSets, SettingsCards, System.Net.URLClient, PlayerLanguage, MainForm, System.Net.HttpClient, System.NetEncoding, System.DateUtils, System.IOUtils, System.RegularExpressions, System.Math, System.Hash, IPTVArtworkCodec, IPTVLibraryRuntime, IPTVProviders, IPTVPlaybackCore, IPTVMediaJobs, IPTVLibraryBackup, IPTVUserStateQueue, IPTVEPGStore, IPTVSQLite, IPTVXtream, IPTVProviderSettings, IPTVSourceCollection, IPTVCatalogController, IPTVSubsystem, IPTVResourceBudget, HTTPReceiveAdapter, MediaWorkCoordinator, IPTVChannelVariants, IPTVGuideSources;
 
 {$R *.dfm}
+
+const
+  NavSmall = 78;   // the rail alone
+  GroupPitch = 34;
+  NavWide = 308;   // the rail and the groups of a section
+  SectionKinds: array[1..3] of string = ('Live TV', 'Movies / VOD', 'Series');
+  RailNames: array[0..4] of string = ('Home', 'Live TV', 'Movies', 'Series', 'Favorites');
+  SectionGlyphs: array[0..4] of TUiGlyph = (ugHome, ugTV, ugFilm, ugMovies, ugHeart);
+  // The tools under the sections, each one a press away instead of in a menu.
+  RailTools: array[0..2] of record Name: string; Glyph: TUiGlyph; Code: Integer; end = (
+    (Name: 'History'; Glyph: ugHistory; Code: 34),
+    (Name: 'Downloads'; Glyph: ugDownload; Code: 11),
+    (Name: 'Latest'; Glyph: ugLatest; Code: 4));
+  AccountPage = 3; // after the tools: the account at the foot of the rail
+  SourceGlyphs: array[0..4] of TUiGlyph = (ugServer, ugRouter, ugGlobe, ugFolder, ugPlay);
+
+type
+  TSample = record Name, Note, Address: string; Glyph: TUiGlyph; end;
+
+const
+  SourceNames: array[0..4] of string = ('Xtream Codes', 'Stalker / MAC', 'M3U playlist URL', 'Local playlist', 'Playback samples');
+  SourceNotes: array[0..4] of string = ('Server and account', 'Portal and MAC address', 'A link to your channels',
+    'A file on your computer', 'Try it without an account');
+  SourceHelp: array[0..4] of string = ('Enter the details your provider sent you.',
+    'Enter the portal address and the MAC address of your account.', 'Paste the link of your playlist.',
+    'Choose an .m3u or .m3u8 file on your computer.', 'Free streams for checking playback. Press one to play it.');
+  AddressNotes: array[0..4] of string = ('From the message of your provider.', 'From the message of your provider.',
+    'It usually ends with .m3u or .m3u8.', 'Kept where it is, only read.', '');
+  AccountNames: array[0..4] of string = ('Account', 'MAC address', 'Name', 'Or drop it here', '');
+  AccountNotes: array[0..4] of string = ('The name and the password you were given.', 'The one registered with your provider.',
+    'Optional: how it is called in your profiles.', 'Drag the file onto this window and it opens.', '');
+  AccountGlyphs: array[0..4] of TUiGlyph = (ugPerson, ugChip, ugEdit, ugOpen, ugPlay);
+  Samples: array[0..3] of TSample = (
+    (Name: 'Big Buck Bunny'; Note: 'Film, several qualities'; Address: 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8'; Glyph: ugFilm),
+    (Name: 'Tears of Steel'; Note: 'Film, several languages'; Address: 'https://demo.unified-streaming.com/k8s/features/stable/video/tears-of-steel/tears-of-steel.ism/.m3u8'; Glyph: ugMovies),
+    (Name: 'Apple BipBop'; Note: 'Picture and sound test'; Address: 'https://devstreaming-cdn.apple.com/videos/streaming/examples/img_bipbop_adv_example_ts/master.m3u8'; Glyph: ugCaptions),
+    (Name: 'Akamai Live'; Note: 'Live stream'; Address: 'https://cph-p2p-msl.akamaized.net/hls/live/2000341/test/master.m3u8'; Glyph: ugLive));
+
 
 {$IFDEF QA_HOOK}var QAWheelLog: string;{$ENDIF}
 
@@ -980,6 +1191,7 @@ begin
   FBuffer := TBitmap.Create;
   FBuffer.PixelFormat := pf32bit;
   FPosterCache := TObjectDictionary<string,TGPBitmap>.Create([doOwnsValues]);
+  FLooks := TDictionary<string,TArtLook>.Create;
   FPosterLight := PlayerLightTheme;
   FCardRasterEnabled := False;
   if FCardRasterEnabled then
@@ -991,7 +1203,15 @@ begin
   FClipPath := TGPGraphicsPath.Create;
   FBrush := TGPSolidBrush.Create(MakeGDIColor(DP_COLOR_BG));
   FPen := TGPPen.Create(MakeGDIColor(DP_COLOR_BORDER), 1);
-  FNav.Reset(252);
+  FNav.Reset(NavSmall);
+  FTabPill.Reset(0);
+  FHoverTab := -1;
+  FPill.Reset(0);
+  FNavGoal := NavSmall;
+  FShelfSeen := -1;
+  FHomeStale := True;
+  FHoverShelf := -1;
+  FHoverBanner := -1;
   FAccordion.Reset(0);
   FAccordionGoal := 0;
   FReflow.Reset(1);
@@ -1030,10 +1250,15 @@ begin
   FCategoryEdit.Visible := False;
   FSortMenu := TMenuItem.Create(Self);
   FQualityMenu := TMenuItem.Create(Self);
+  FHoverTool := -1;
+  FPageTool := -1;
+  FBackTool := -1;
 end;
 
 destructor TIPTVStudioSurface.Destroy;
 begin
+  FreeAndNil(FFrost);
+  FreeAndNil(FMorph);
   Stop;
   if PlayerMenuShows(FSortMenu) or PlayerMenuShows(FQualityMenu) then
     ClosePlayerMenus;
@@ -1045,6 +1270,7 @@ begin
   FCardRasterSeen.Free;
   FCardRasters.Free;
   FPosterCache.Free;
+  FLooks.Free;
   FBuffer.Free;
   inherited Destroy;
 end;
@@ -1063,31 +1289,83 @@ begin
 end;
 
 function TIPTVStudioSurface.SideRect: TRect;
-var
-  W: Integer;
 begin
-  W := S(Round(FNav.Value));
-  if PlayerIsArabic then
-    Result := Rect(ClientWidth-S(7)-W, S(4), ClientWidth-S(7), ClientHeight-S(4))
-  else
-    Result := Rect(S(7), S(4), S(7)+W, ClientHeight-S(4));
+  Result := Side(ClientRect,S(8),S(4),S(Round(FNav.Value)),ClientHeight-S(12));
+end;
+
+// A box measured from the leading edge of Host, mirrored for Arabic.
+function TIPTVStudioSurface.Side(const Host: TRect; Near, Top, W, H: Integer): TRect;
+begin
+  Result := Bounds(Host.Left+Near,Host.Top+Top,W,H);
+  if PlayerIsArabic then Result := Bounds(Host.Right-Near-W,Host.Top+Top,W,H);
+end;
+
+function TIPTVStudioSurface.HasGroups: Boolean;
+begin
+  Result := (FHost.FSection in [1,2,3]) and (FPageTool<0);
+end;
+
+procedure TIPTVStudioSurface.SlideTab(Goal: Integer);
+begin
+  FTabPill.MoveTo(Goal,GetTickCount64,200);
+  FClock.Enabled := True;
+end;
+
+// The groups stand beside the rail only where a section has any.
+procedure TIPTVStudioSurface.SettleNav;
+begin
+  var Target := IfThen(HasGroups and not FHost.FNavigationCollapsed,NavWide,NavSmall);
+  if FPillGoal<>FHost.FSection*100 then
+  begin
+    FPillGoal := FHost.FSection*100;
+    FPill.Reset(FPillGoal); // taken at once, as in the settings: nothing trails behind
+    Invalidate;
+  end;
+  if FNavGoal=Target then Exit;
+  FNavGoal := Target;
+  // Another section stands there at once: nothing travels,
+  // so the change is as quick with a hundred thousand titles as with ten.
+  if not Visible or not FNavSlides then
+  begin
+    FNav.Reset(Target);
+    if Visible then begin FColumnCommitDue := 0; FClock.Enabled := True; end;
+    Exit;
+  end;
+  // Pressed again on the way, it turns where it is and keeps its flow.
+  if FNav.Active then FNav.TurnTo(Target,NavClock)
+  else FNav.MoveTo(Target,NavClock,285);
+  FClock.Interval := 10;
+  FClock.Enabled := True;
+end;
+
+function TIPTVStudioSurface.RailRect: TRect;
+begin
+  var Whole := SideRect;
+  Result := Side(Whole,0,0,Min(Whole.Width,S(NavSmall)),Whole.Height);
+end;
+
+function TIPTVStudioSurface.HeaderTop: Integer;
+begin
+  Result := MainRect.Top+S(4);
+end;
+
+function TIPTVStudioSurface.DetailsShown: Boolean;
+begin
+  // On Home a card plays at once: nothing to choose, nothing to show below.
+  Result := (FHost.FFilteredChannels.Count>0) and (FHost.FSection<>0);
 end;
 
 function TIPTVStudioSurface.MainRect: TRect;
-var
-  Nav: TRect;
 begin
-  Nav := SideRect;
-  if PlayerIsArabic then
-    Result := Rect(S(7), Nav.Top, Nav.Left-S(9), Nav.Bottom)
-  else
-    Result := Rect(Nav.Right+S(9), Nav.Top, ClientWidth-S(7), Nav.Bottom);
+  var Nav := SideRect;
+  Result := Rect(Nav.Right+S(16),Nav.Top,ClientWidth-S(16),Nav.Bottom);
+  if PlayerIsArabic then Result := Rect(S(16),Nav.Top,Nav.Left-S(16),Nav.Bottom);
   if Result.Right < Result.Left then Result.Right := Result.Left;
 end;
 
 function TIPTVStudioSurface.NavTravel: Double;
 begin
-  Result := EnsureRange((FNav.Value-66)/186.0,0.0,1.0);
+  Result := EnsureRange((FNav.Value-NavSmall)/(NavWide-NavSmall),0.0,1.0);
 end;
 
 function TIPTVStudioSurface.NavClock: UInt64;
@@ -1097,100 +1375,289 @@ end;
 
 function TIPTVStudioSurface.CategoryHeight: Integer;
 begin
-  // The rail reveal and the category displacement share the same scalar.
-  Result := S(Round(FAccordion.Value*NavTravel));
+  Result := 0;
+  if HasGroups or (FNav.Value>NavSmall+1) then Result := CategoryRect.Height;
+end;
+
+function TIPTVStudioSurface.WordWidth(const Value: string): Integer;
+begin
+  FBuffer.Canvas.Font.Name := PlayerUIFont;
+  FBuffer.Canvas.Font.Size := 9;
+  FBuffer.Canvas.Font.Style := [];
+  Result := FBuffer.Canvas.TextWidth(Value)+S(2);
+end;
+
+// Wide enough for a word beside each tool.
+function TIPTVStudioSurface.RoomyTools: Boolean;
+begin
+  Result := MainRect.Width>=S(560);
+end;
+
+function TIPTVStudioSurface.FilterName(Index: Integer): string;
+begin
+  if Index=0 then Result := Translate('Sort')
+  else if FHost.FRatingMode then Result := Translate('Rating')
+  else Result := Translate('Quality');
+end;
+
+function TIPTVStudioSurface.FilterValue(Index: Integer): string;
+begin
+  var Target := FHost.FSort;
+  if Index=1 then Target := FHost.FQuality;
+  Result := '';
+  if (Target=nil) or (Target.ItemIndex<0) or (Target.ItemIndex>=Target.Items.Count) then Exit;
+  Result := Target.Items[Target.ItemIndex];
+  if (Index=1) and (Target.ItemIndex=0) then Result := Translate('All');
 end;
 
 function TIPTVStudioSurface.ToggleRect: TRect;
-var Nav: TRect; Center: Integer;
 begin
-  Nav := SideRect;
-  Center := S(33)+Round((S(225)-S(33))*NavTravel);
-  if PlayerIsArabic then Center := Nav.Width-Center;
-  Inc(Center,Nav.Left);
-  Result := Rect(Center-S(16),Nav.Top+S(12),Center+S(16),Nav.Top+S(46));
+  if not HasGroups then Exit(TRect.Empty);
+  var M := MainRect;
+  Result := Side(M,0,HeaderTop-M.Top+S(52),S(36),S(34));
+  if RoomyTools then Result := Side(M,0,HeaderTop-M.Top+S(52),S(46)+WordWidth(Translate('Categories')),S(34));
+end;
+
+// The button travels with the side. Pressed again without moving the pointer,
+// it is still the one that is meant, wherever it is by now.
+function TIPTVStudioSurface.OnToggle(X, Y: Integer): Boolean;
+begin
+  Result := PtInRect(ToggleRect,Point(X,Y)) or HasGroups and
+    (Abs(X-FToggleSpot.X)<=S(5)) and (Abs(Y-FToggleSpot.Y)<=S(5)) and (FNav.Active or (GetTickCount64-FToggleTick<500));
 end;
 
 function TIPTVStudioSurface.NavRect(I: Integer): TRect;
-var
-  Nav: TRect;
-  Y: Integer;
 begin
-  Nav := SideRect;
-  Y := Nav.Top + S(86 + I*46);
-  if (I > FHost.FSection) and (FHost.FSection in [1,2,3]) then
-    Inc(Y, CategoryHeight);
-  Result := Rect(Nav.Left+S(8), Y, Nav.Right-S(8), Y+S(40));
+  var Rail := RailRect;
+  Result := Rect(Rail.Left+S(8),Rail.Top+S(8+I*64),Rail.Right-S(8),Rail.Top+S(8+I*64+60));
 end;
 
-function TIPTVStudioSurface.CategoryRect: TRect;
-var
-  R: TRect;
+// Empty where the rail is too short for it.
+function TIPTVStudioSurface.ToolRect(I: Integer): TRect;
 begin
-  R := NavRect(FHost.FSection);
-  Result := Rect(R.Left+S(5), R.Bottom+S(4), R.Right-S(5),
-    R.Bottom+S(4)+CategoryHeight);
+  Result := NavRect(5+I);
+  Result.Offset(0,S(13));
+  if Result.Bottom>ProfileRect.Top-S(6) then Result := TRect.Empty;
+end;
+
+function TIPTVStudioSurface.ToolAt(const Spot: TPoint): Integer;
+begin
+  for Result := 0 to High(RailTools) do if PtInRect(ToolRect(Result),Spot) then Exit;
+  Result := -1;
+end;
+
+// The groups keep their full width; the side only uncovers them.
+function TIPTVStudioSurface.CategoryRect: TRect;
+begin
+  Result := Side(SideRect,S(NavSmall),0,S(NavWide-NavSmall),SideRect.Height);
 end;
 
 function TIPTVStudioSurface.DetailsRect: TRect;
-var
-  R: TRect;
 begin
-  R := MainRect;
-  Result := Rect(R.Left+S(2), Max(R.Top+S(130), R.Bottom-S(90)),
-    R.Right-S(2), R.Bottom-S(2));
+  Result := MainRect;
+  Result.Top := Result.Bottom;
+  if DetailsShown then Result.Top := Max(HeaderTop+S(130),Result.Bottom-S(76));
 end;
 
 function TIPTVStudioSurface.GridRect: TRect;
-var
-  R, D: TRect;
 begin
-  R := MainRect;
-  D := DetailsRect;
-  if FHost.FSection=0 then
-    Result := Rect(R.Left+S(14), HomeTabRect(False).Bottom+S(13), R.Right-S(17), D.Top-S(7))
-  else
-    Result := Rect(R.Left+S(14), R.Top+S(103), R.Right-S(17), D.Top-S(5));
+  if FHost.FSection=0 then Exit(HomeCards);
+  var M := MainRect;
+  Result := Rect(M.Left,HeaderTop+S(102),M.Right-S(12),DetailsRect.Top-S(12));
+  if PlayerIsArabic then Result := Rect(M.Left+S(12),Result.Top,M.Right,Result.Bottom);
+end;
+
+function TIPTVStudioSurface.HomeCards: TRect;
+begin
+  FlowHome;
+  Result := FHomeGrid;
+end;
+
+// Home from top to bottom: what to go on with, the three libraries, the
+// recent titles, then something to start with. Only what has content.
+procedure TIPTVStudioSurface.FlowHome;
+begin
+  var M := MainRect;
+  var Y := HeaderTop+S(56);
+  var Bottom := DetailsRect.Top-S(12);
+  FHomeHero := TRect.Empty;
+  FHomeBanner := TRect.Empty;
+  FHomeTabs := TRect.Empty;
+  if Finding then
+  begin
+    FHomeGrid := Rect(M.Left,Y,M.Right,Bottom);
+    FHomeShelf := TRect.Empty;
+    Exit;
+  end;
+  if Assigned(FHost.FFeaturedChannel) or HomeComing then
+  begin
+    FHomeHero := Rect(M.Left,Y,M.Right,Y+S(128));
+    Inc(Y,S(140));
+  end;
+  FHomeBanner := Rect(M.Left,Y,M.Right,Y+S(76));
+  Inc(Y,S(92));
+  FHomeGrid := Rect(M.Left,Y,M.Right,Y);
+  FHomeShelf := TRect.Empty;
+  if (HomeAmount>0) or FHost.FHomeFavoritesOnly then
+  begin
+    FHomeTabs := Rect(M.Left,Y,M.Right,Y+S(34));
+    Inc(Y,S(46));
+    // One row leaves room for the suggestions; otherwise all of it.
+    var Rows := Bottom;
+    if (Bottom-Y>=S(112+14+34+134)) and ((FShelf<>nil) or ShelfComing) then
+    begin
+      Rows := Y+S(112);
+      var Cols := EnsureRange(Round((M.Width+S(14))/(S(286)+S(14))),1,12);
+      if (HomeAmount>Cols) and (Bottom-Y>=S(2*112+2*14+34+134)) then Inc(Rows,S(112+14));
+    end;
+    FHomeGrid := Rect(M.Left,Y,M.Right,Max(Y,Rows));
+    Y := FHomeGrid.Bottom+S(14);
+  end;
+  if ((FShelf<>nil) or ShelfComing) and (Bottom-Y>=S(34+134)) then FHomeShelf := Rect(M.Left,Y,M.Right,Bottom);
+end;
+
+// The channels are still being read: their place is kept, so nothing moves later.
+function TIPTVStudioSurface.ShelfComing: Boolean;
+begin
+  Result := (FShelf=nil) and (FHost.FChannels.Count=0) and (FHost.FCachePreparing or (FHost.FRequest<>nil));
+end;
+
+// The history of this source is being asked for and there was one last time.
+function TIPTVStudioSurface.HomeComing: Boolean;
+begin
+  Result := (FHost.FSection=0) and (FHost.FHomeShape>1) and (FHost.FHomeAnswered<>FHost.FKeptFor) and
+    (FHost.FKeptFor=FHost.CurrentSourceKey) and (FHost.FFeaturedChannel=nil) and not FHost.FHomeFavoritesOnly and
+    not Finding and (GetTickCount64-FHost.FHomeAskedAt<10000);
+end;
+
+function TIPTVStudioSurface.HomeAmount: Integer;
+begin
+  Result := FHost.FFilteredChannels.Count;
+  if HomeComing then Result := FHost.FHomeShape div 2;
+end;
+
+// The titles of this section are on their way.
+function TIPTVStudioSurface.GridComing: Boolean;
+begin
+  if (FHost.FFilteredChannels.Count>0) or ((FHost.FSection=0) and not Finding) then Exit(False);
+  Result := (FHost.FRequest<>nil) or FHost.FCachePreparing or FHost.FIndexedCounting;
+  var State := spsIdle;
+  var Key := FHost.ActiveStalkerPageKey;
+  if (FHost.FSection in [2,3]) and (FHost.FStalkerPortal<>'') and (Key<>'') and
+     FHost.FStalkerPageStates.TryGetValue(Key,State) and (State<>spsReady) then Result := State<>spsFailed;
+end;
+
+function TIPTVStudioSurface.Finding: Boolean;
+begin
+  Result := (FHost.FSection=0) and (Trim(FHost.edtSearch.Text)<>'');
+end;
+
+procedure TIPTVStudioSurface.CollectHome;
+begin
+  if not FHomeStale and (FShelfSeen=FHost.FChannels.Count) then Exit;
+  FHomeStale := False;
+  FShelfSeen := FHost.FChannels.Count;
+  FShelf := nil;
+  // Live channels with a picture first; a very long list is only looked into.
+  var Plain: TArray<Integer> := nil;
+  for var I := 0 to Min(FShelfSeen,4000)-1 do
+  begin
+    var Channel := FHost.FChannels[I];
+    if not SameText(ClassifyMediaKind(Channel),'Live TV') or not FHost.ChannelPermitted(Channel) then Continue;
+    if Channel.LogoUrl<>'' then FShelf := FShelf+[I]
+    else if Length(Plain)<24 then Plain := Plain+[I];
+    if Length(FShelf)>=24 then Break;
+  end;
+  if Length(FShelf)<24 then FShelf := FShelf+Plain;
+  for var Kind := 1 to 3 do FHomeCounts[Kind] := 0;
+  for var Pair in FHost.FSectionGroups do
+    for var Kind := 1 to 3 do
+      if StartsText(SectionKinds[Kind]+#9,Pair.Key) then Inc(FHomeCounts[Kind],Pair.Value);
+  if (FHomeCounts[1]=0) and ShelfComing then FHomeCounts[1] := FHost.FLiveKept;
+  // A portal hands its films and series out page by page: the pages opened so
+  // far are not the library. Its own total, or no number at all.
+  if FHost.FIndexedAvailable or (FHost.FStalkerPortal='') then Exit;
+  FHomeCounts[2] := FHost.FPortalMovieTotal;
+  FHomeCounts[3] := FHost.FPortalSeriesTotal;
+end;
+
+function TIPTVStudioSurface.BannerCard(Index: Integer): TRect;
+begin
+  if FHomeBanner.IsEmpty then Exit(TRect.Empty);
+  var Gap := S(12);
+  var W := (FHomeBanner.Width-2*Gap) div 3;
+  Result := Side(FHomeBanner,Index*(W+Gap),0,W,FHomeBanner.Height);
+end;
+
+function TIPTVStudioSurface.ShelfCard(Index: Integer): TRect;
+begin
+  Result := TRect.Empty;
+  if FHomeShelf.IsEmpty then Exit;
+  // The cards take the whole width: no loose strip after the last one.
+  var Gap := S(14);
+  var Cols := Max(1,Round((FHomeShelf.Width+Gap)/(S(192)+Gap)));
+  var W := (FHomeShelf.Width-(Cols-1)*Gap) div Cols;
+  var Row := Index div Cols;
+  var Room := FHomeShelf.Height-S(34);
+  var Rows := Max(1,(Room+Gap) div (S(150)+Gap));
+  if Row>=Rows then Exit;
+  var H := Min(MulDiv(W-S(12),9,16)+S(42),(Room-(Rows-1)*Gap) div Rows); // the shape of a channel picture
+  var Top := S(34)+Row*(H+Gap);
+  Result := Side(FHomeShelf,(Index mod Cols)*(W+Gap),Top,W,H);
+end;
+
+function TIPTVStudioSurface.ShelfAt(const P: TPoint): Integer;
+begin
+  if (FHost.FSection=0) and not FHomeShelf.IsEmpty then
+    for Result := 0 to High(FShelf) do
+      if PtInRect(ShelfCard(Result),P) then Exit;
+  Result := -1;
 end;
 
 function TIPTVStudioSurface.HomeHeroRect: TRect;
-var M: TRect;
 begin
-  M := MainRect;
-  Result := Rect(M.Left+S(14),M.Top+S(51),M.Right-S(14),M.Top+S(171));
+  FlowHome;
+  Result := FHomeHero;
 end;
 
+// The whole card goes on with it.
 function TIPTVStudioSurface.HomeContinueRect: TRect;
 begin
-  var Hero := HomeHeroRect;
-  var W := Min(S(184),Max(S(80),Hero.Width div 2-S(20)));
-  var X := Hero.Left+S(20);
-  if PlayerIsArabic then X := Hero.Right-S(20)-W;
-  Result := Rect(X,Hero.Bottom-S(42),X+W,Hero.Bottom-S(10));
+  Result := HomeHeroRect;
 end;
 
 function TIPTVStudioSurface.HomeHeroArtRect: TRect;
 begin
   var Hero := HomeHeroRect;
-  var W := Min(S(240),Max(S(90),Hero.Width div 3));
-  var X := Hero.Right-S(16)-W;
-  if PlayerIsArabic then X := Hero.Left+S(16);
-  Result := Rect(X,Hero.Top+S(6),X+W,Hero.Bottom-S(6));
+  var High_ := Hero.Height-S(28);
+  var Wide := High_*16 div 9;
+  var Poster := Odd(FHost.FHomeShape+1);
+  if Assigned(FHost.FFeaturedChannel) then Poster := not SameText(ClassifyMediaKind(FHost.FFeaturedChannel),'Live TV');
+  if Poster then Wide := High_*2 div 3;
+  Result := Side(Hero,S(14),S(14),Wide,High_);
+end;
+
+function TIPTVStudioSurface.HomeTabCaption(Favorites: Boolean): string;
+begin
+  if Favorites then Result := Translate('Favorites') else Result := Translate('Recently viewed');
 end;
 
 function TIPTVStudioSurface.HomeTabRect(Favorites: Boolean): TRect;
-var Hero: TRect; X,W: Integer;
 begin
-  Hero := HomeHeroRect;
-  X := S(2);
-  W := S(142);
-  if Favorites then
+  FlowHome;
+  if FHomeTabs.IsEmpty then Exit(TRect.Empty);
+  // As wide as the words in this language.
+  var Key := HomeTabCaption(False)+HomeTabCaption(True)+IntToStr(CurrentPPI);
+  if Key<>FTabKey then
   begin
-    Inc(X,S(150));
-    W := S(118);
+    FTabKey := Key;
+    FBuffer.Canvas.Font.Name := PlayerUIFont;
+    FBuffer.Canvas.Font.Size := 9;
+    FBuffer.Canvas.Font.Style := [fsBold];
+    for var Mode := 0 to 1 do FTabWide[Mode] := FBuffer.Canvas.TextWidth(HomeTabCaption(Mode=1))+S(54);
   end;
-  if PlayerIsArabic then X := Hero.Right-X-W else Inc(X,Hero.Left);
-  Result := Rect(X,Hero.Bottom+S(12),X+W,Hero.Bottom+S(46));
+  if Favorites then Result := Side(FHomeTabs,FTabWide[0]+S(8),0,FTabWide[1],S(34))
+  else Result := Side(FHomeTabs,0,0,FTabWide[0],S(34));
 end;
 
 function TIPTVStudioSurface.RowFlowEnabled: Boolean;
@@ -1202,23 +1669,26 @@ end;
 function TIPTVStudioSurface.LiveColumns: Integer;
 begin
   var Gap := S(14);
-  var OpenWidth := GridRect.Width+SideRect.Width-S(252);
+  var OpenWidth := GridRect.Width+SideRect.Width-S(NavWide);
   // Same card size as Home (192 px): the nearest column count to that width.
   Result := Max(1,Round((OpenWidth+Gap)/(S(192)+Gap)));
 end;
 
 function TIPTVStudioSurface.RowFlowHeightFor(W: Integer): Integer;
 begin
-  // Live cards keep the Home card proportions (192 x 150); posters are 2:3
-  // plus their caption band.
-  if FHost.FSection in [2,3] then Result := S(38)+MulDiv(W,3,2)
-  else Result := Max(1,MulDiv(W,150,192));
+  // The picture keeps one shape at every card width (channel 16:9, poster
+  // 2:3); only the caption band below it is fixed.
+  if FHost.FSection in [2,3] then Result := S(2)+CS(36,W)+MulDiv(W,3,2)
+  else Result := Max(1,MulDiv(W-S(12),9,16)+S(6)+CS(36,W));
 end;
 
 function TIPTVStudioSurface.RowFlowWidthFor(H: Integer): Integer;
 begin
-  if FHost.FSection in [2,3] then Result := MulDiv(Max(1,H-S(38)),2,3)
-  else Result := MulDiv(H,192,150);
+  Result := S(192);
+  // The caption grows with the width it leaves: settled in a few rounds.
+  for var Round_ := 1 to IfThen(FHost.FCardsInRow>0,6,1) do
+    if FHost.FSection in [2,3] then Result := MulDiv(Max(1,H-S(2)-CS(36,Result)),2,3)
+    else Result := MulDiv(Max(1,H-S(6)-CS(36,Result)),16,9)+S(12);
 end;
 
 function TIPTVStudioSurface.RowFlowLayoutFor(Avail: Integer): TRowFlowLayout;
@@ -1233,6 +1703,29 @@ begin
   // A small reserve under the last row keeps rounding, the hover lift and
   // the poster caption fully inside the grid (no cut at the bottom).
   VH := Max(1,GridRect.Height-S(12));
+  if FHost.FCardsInRow>0 then
+  begin
+    // The viewer's own number: the cards share the width, and are only held
+    // back so that whole rows stand in the view and nothing hangs below it.
+    Result.Cols := Max(1,Min(FHost.FCardsInRow,(Avail+Gap) div (S(96)+Gap))); // never too small to read
+    Result.W := Max(S(56),(Avail-(Result.Cols-1)*Gap) div Result.Cols);
+    Result.H := RowFlowHeightFor(Result.W);
+    var Fits := (VH+Gap)/(Result.H+Gap);
+    Rows := Max(1,Floor(Fits));
+    if Frac(Fits)>IfThen(Rows=1,30,45)/100 then Rows := Max(1,Ceil(Fits));
+    var Most := (VH-(Rows-1)*Gap) div Rows;
+    if Result.H>Most then
+    begin
+      Result.W := Min(Result.W,Max(S(56),RowFlowWidthFor(Most)));
+      Result.H := Min(Most,RowFlowHeightFor(Result.W));
+    end;
+    Result.ColGap := Gap;
+    if Result.Cols>1 then
+      Result.ColGap := Max(Gap,Min(S(64),(Avail-Result.Cols*Result.W) div (Result.Cols-1)));
+    // What is left over goes between the rows, not into half a row below.
+    Result.RowGap := Max(Gap,(VH+S(12)-Rows*Result.H) div Rows);
+    Exit;
+  end;
   // Nearest whole number of Home-size rows (at least two); cards may grow a
   // little (12%) or shrink so those rows fill the height exactly.
   Rows := Max(2,Round((VH+Gap)/Max(1,RowFlowHeightFor(Target)+Gap)));
@@ -1244,13 +1737,31 @@ begin
   Result.Cols := Max(1,Round((Avail+Gap)/(Result.W+Gap)));
   if Result.Cols*Result.W+(Result.Cols-1)*Gap > Avail then
     Result.W := Max(S(80),(Avail-(Result.Cols-1)*Gap) div Result.Cols);
-  Result.H := RowFlowHeightFor(Result.W);
+  // Rather one more card a little smaller than wide holes between them.
+  var High_ := RowFlowHeightFor(Result.W);
+  if FHost.FSection in [2,3] then
+    // Posters keep their height and become a little wider instead.
+    Result.W := EnsureRange((Avail-(Result.Cols-1)*Gap) div Result.Cols,Result.W,MulDiv(Result.W,115,100))
+  else if (Result.Cols > 1) and ((Avail-Result.Cols*Result.W) div (Result.Cols-1) > S(24)) then
+  begin
+    var Slim := (Avail-Result.Cols*Gap) div (Result.Cols+1);
+    if Slim*100 >= Result.W*80 then
+    begin
+      Inc(Result.Cols);
+      Result.W := Slim;
+    end;
+    High_ := RowFlowHeightFor(Result.W);
+  end;
+  Result.H := High_;
   Result.ColGap := Gap;
   if Result.Cols > 1 then
     Result.ColGap := EnsureRange((Avail-Result.Cols*Result.W) div (Result.Cols-1),Gap,S(40));
+  // Rows share the height: the cards grow into it before any gap does.
+  var Most := MulDiv(Result.H,IfThen(FHost.FSection in [2,3],104,100),100);
+  Result.H := EnsureRange((VH-(Rows-1)*Gap) div Rows,Result.H,Most);
   Result.RowGap := Gap;
   if Rows > 1 then
-    Result.RowGap := EnsureRange((VH-Rows*Result.H) div (Rows-1),Gap,S(64));
+    Result.RowGap := EnsureRange((VH-Rows*Result.H) div (Rows-1),Gap,S(48));
 end;
 
 function TIPTVStudioSurface.RowFlowLayout: TRowFlowLayout;
@@ -1259,11 +1770,11 @@ begin
   // Each rail endpoint has its own exact layout; the card size, gaps and
   // column count glide between them with the rail animation.
   BaseWidth := GridRect.Width+SideRect.Width;
-  A := RowFlowLayoutFor(BaseWidth-S(252));
-  B := RowFlowLayoutFor(BaseWidth-S(66));
-  P := EnsureRange((252.0-FNav.Value)/186.0,0.0,1.0);
+  A := RowFlowLayoutFor(BaseWidth-S(NavWide));
+  B := RowFlowLayoutFor(BaseWidth-S(NavSmall));
+  P := EnsureRange((NavWide-FNav.Value)/(NavWide-NavSmall),0.0,1.0);
   Result.W := Max(1,Round(A.W+(B.W-A.W)*P));
-  Result.H := RowFlowHeightFor(Result.W);
+  Result.H := Max(1,Round(A.H+(B.H-A.H)*P));
   Result.ColGap := Round(A.ColGap+(B.ColGap-A.ColGap)*P);
   Result.RowGap := Round(A.RowGap+(B.RowGap-A.RowGap)*P);
   Result.Cols := A.Cols;
@@ -1385,11 +1896,143 @@ begin
       end;
 end;
 
+function TIPTVStudioSurface.MorphLayout(State: Integer): TRowFlowLayout;
+begin
+  Result := RowFlowLayoutFor(GridRect.Width+SideRect.Width-S(IfThen(State=0,NavWide,NavSmall)));
+end;
+
+// State: the arrangement FFirstItem belongs to now. The other one starts with
+// the row that holds the same first card, so the place in the list is kept.
+procedure TIPTVStudioSurface.PrepareMorph(State: Integer);
+begin
+  if FMorph=nil then FMorph := TObjectDictionary<Integer,TBitmap>.Create([doOwnsValues])
+  else FMorph.Clear;
+  var Total := FHost.FFilteredChannels.Count;
+  if not RowFlowEnabled or (Total=0) or (GridRect.Height<S(60)) then Exit;
+  EnsureBuffer;
+  FMorphStart[State] := FFirstItem;
+  FMorphOffset[State] := RowOffset;
+  var Other := 1-State;
+  var L := MorphLayout(Other);
+  var Pitch := Max(1,L.H+L.RowGap);
+  var Rows := (Total+L.Cols-1) div L.Cols;
+  var Place := Min((FFirstItem div L.Cols)*Pitch+Min(RowOffset,Pitch-1),
+    Max(0,Rows*Pitch-L.RowGap-GridRect.Height));
+  FMorphStart[Other] := (Place div Pitch)*L.Cols;
+  FMorphOffset[Other] := Place mod Pitch;
+  // Every card once in each size; the frames only move and mix these.
+  FHoverCard := -1;
+  var G := TGPGraphics.Create(FBuffer.Canvas.Handle);
+  try
+    G.SetSmoothingMode(SmoothingModeAntiAlias8x8);
+    for var Kind := 0 to 1 do
+    begin
+      L := MorphLayout(Kind);
+      var Shown := (GridRect.Height+FMorphOffset[Kind]+L.H+L.RowGap-1) div Max(1,L.H+L.RowGap);
+      for var Item := FMorphStart[Kind] to Min(Total,FMorphStart[Kind]+Shown*L.Cols)-1 do
+      begin
+        var Spot := Bounds(GridRect.Left,GridRect.Top,L.W,L.H);
+        FBuffer.Canvas.Brush.Style := bsSolid;
+        FBuffer.Canvas.Brush.Color := DP_COLOR_SURFACE;
+        FBuffer.Canvas.FillRect(Spot);
+        DrawCard(G,Item,Spot);
+        G.Flush(FlushIntentionSync);
+        var Picture := TBitmap.Create;
+        Picture.PixelFormat := pf32bit;
+        Picture.SetSize(L.W,L.H);
+        BitBlt(Picture.Canvas.Handle,0,0,L.W,L.H,FBuffer.Canvas.Handle,Spot.Left,Spot.Top,SRCCOPY);
+        FMorph.AddOrSetValue(Item*2+Kind,Picture);
+      end;
+    end;
+  finally G.Free; end;
+end;
+
+// The grid moves as one: a place stays a place, all of them glide with the
+// edge of the side, and a further column comes in from the far edge. Where
+// another card belongs into a place, it is mixed in there.
+function TIPTVStudioSurface.DrawMorph(G: TGPGraphics; const View: TRect): Boolean;
+var L: array[0..1] of TRowFlowLayout; Edge: array[0..1] of Integer; Pic: array[0..1] of TBitmap;
+begin
+  Result := False;
+  var P := EnsureRange((NavWide-FNav.Value)/(NavWide-NavSmall),0.0,1.0);
+  if not FNav.Active or (P<=0) or (P>=1) then
+  begin
+    if (FMorph<>nil) and not FNav.Active then FMorph.Clear;
+    Exit;
+  end;
+  if (FMorph=nil) or (FMorph.Count=0) then
+  begin
+    PrepareMorph(Ord(FNavGoal=NavSmall));
+    FBuffer.Canvas.Brush.Color := DP_COLOR_SURFACE;
+    FBuffer.Canvas.FillRect(View);
+  end;
+  if FMorph.Count=0 then Exit;
+  for var Kind := 0 to 1 do
+  begin
+    L[Kind] := MorphLayout(Kind);
+    var Avail := GridRect.Width+SideRect.Width-S(IfThen(Kind=0,NavWide,NavSmall));
+    Edge[Kind] := Max(0,(Avail-(L[Kind].Cols*L[Kind].W+(L[Kind].Cols-1)*L[Kind].ColGap)) div 2);
+  end;
+  var W := Round(L[0].W+(L[1].W-L[0].W)*P);
+  var H := Round(L[0].H+(L[1].H-L[0].H)*P);
+  var T := EnsureRange((P-0.1)/0.8,0.0,1.0);
+  var Mix: TBlendFunction;
+  Mix.BlendOp := AC_SRC_OVER;
+  Mix.BlendFlags := 0;
+  Mix.AlphaFormat := 0;
+  G.Flush(FlushIntentionSync);
+  var Row := 0;
+  while Row<64 do
+  begin
+    var Y0: Double := Row*(L[0].H+L[0].RowGap)-FMorphOffset[0];
+    var Y1: Double := Row*(L[1].H+L[1].RowGap)-FMorphOffset[1];
+    var Y := View.Top+Round(Y0+(Y1-Y0)*P);
+    if Y>=View.Bottom then Break;
+    for var Col := 0 to Max(L[0].Cols,L[1].Cols)-1 do
+    begin
+      var X0: Double := Edge[0]+Col*(L[0].W+L[0].ColGap);
+      var X1: Double := Edge[1]+Col*(L[1].W+L[1].ColGap);
+      var X := Round(X0+(X1-X0)*P);
+      if PlayerIsArabic then X := View.Right-X-W else Inc(X,View.Left);
+      for var Kind := 0 to 1 do
+      begin
+        Pic[Kind] := nil;
+        if Col<L[Kind].Cols then
+          FMorph.TryGetValue((FMorphStart[Kind]+Row*L[Kind].Cols+Col)*2+Kind,Pic[Kind]);
+      end;
+      var Base := Pic[0];
+      if (Base<>nil) and (Pic[1]<>nil) and (Row=0) and (FMorphStart[0]=FMorphStart[1]) then
+      begin
+        // The same card before and after: one card that only glides.
+        DrawCard(G,FMorphStart[0]+Col,Rect(X,Y,X+W,Y+H));
+        G.Flush(FlushIntentionSync);
+        Continue;
+      end;
+      // Drawing a card can give the buffer another handle: never keep one.
+      if Base<>nil then
+      begin
+        // Alone in its place it goes away by itself.
+        Mix.SourceConstantAlpha := 255;
+        if Pic[1]=nil then Mix.SourceConstantAlpha := Round(255*(1-T));
+        Winapi.Windows.AlphaBlend(FBuffer.Canvas.Handle,X,Y,W,H,Base.Canvas.Handle,0,0,Base.Width,Base.Height,Mix);
+      end;
+      if Pic[1]<>nil then
+      begin
+        Mix.SourceConstantAlpha := Round(255*T);
+        Winapi.Windows.AlphaBlend(FBuffer.Canvas.Handle,X,Y,W,H,Pic[1].Canvas.Handle,0,0,Pic[1].Width,Pic[1].Height,Mix);
+      end;
+    end;
+    Inc(Row);
+  end;
+  Result := True;
+end;
+
 procedure TIPTVStudioSurface.DrawRowFlow(G: TGPGraphics; const View: TRect);
 var W,H,Gap,Row,Item,First,Last,DCState: Integer;
     Strip: Double; Card,Fragment: TRect; State: GraphicsState;
 begin
   if (View.Width<=0) or (View.Height<=0) then Exit;
+  if DrawMorph(G,View) then Exit;
   RowFlowMetrics(View,W,H,Gap,Strip);
   for Row := 0 to (View.Height-1+RowOffset) div RowFlowRowPitch do
   begin
@@ -1428,8 +2071,8 @@ begin
   // old/new image layering or dimming overlay to cause a visible flash.
   if RowFlowEnabled then Exit(Max(1,Floor(RowFlowColumns(GridRect)+0.000001)));
   // Home always fits fixed 192 px cards to the current width.
-  if FHost.FSection=0 then
-    Exit(EnsureRange((GridRect.Width+S(14)) div (S(192)+S(14)),1,24));
+  if TilesShown then
+    Exit(EnsureRange(Round((GridRect.Width+S(14))/(S(286)+S(14))),1,12));
   Result := Max(1,FColumns);
 end;
 
@@ -1461,56 +2104,49 @@ begin
 end;
 
 function TIPTVStudioSurface.ViewToggleRect: TRect;
-var M: TRect;
 begin
-  M := MainRect;
-  if PlayerIsArabic then Result := Rect(M.Left+S(10),M.Top+S(9),M.Left+S(78),M.Top+S(43))
-  else Result := Rect(M.Right-S(78),M.Top+S(9),M.Right-S(10),M.Top+S(43));
+  var M := MainRect;
+  Result := Side(M,M.Width-S(76),HeaderTop-M.Top+S(52),S(76),S(34));
 end;
 
 function TIPTVStudioSurface.ProfileRect: TRect;
-var Nav: TRect;
 begin
-  Nav := SideRect;
-  Result := Rect(Nav.Left+S(8),Nav.Bottom-S(45),Nav.Right-S(8),Nav.Bottom-S(8));
+  var Rail := RailRect;
+  Result := Rect(Rail.Left+S(8),Rail.Bottom-S(66),Rail.Right-S(8),Rail.Bottom-S(8));
 end;
 
 function TIPTVStudioSurface.SectionArrowRect(Index: Integer): TRect;
-var R: TRect;
 begin
-  if not (Index in [1,2,3]) or (SideRect.Width<S(156)) then Exit(TRect.Empty);
-  R := NavRect(Index);
-  if PlayerIsArabic then Result := Rect(R.Left+S(4),R.Top+S(5),R.Left+S(33),R.Bottom-S(5))
-  else Result := Rect(R.Right-S(33),R.Top+S(5),R.Right-S(4),R.Bottom-S(5));
+  Result := TRect.Empty; // the groups have a place of their own
 end;
 
 function TIPTVStudioSurface.FilterRect(Index: Integer): TRect;
-var M: TRect; W,Offset: Integer;
 begin
-  M := MainRect;
-  W := S(202);
-  Offset := S(16);
-  if Index=1 then
+  var M := MainRect;
+  var Near := 0;
+  if HasGroups then Near := ToggleRect.Width+S(8);
+  var Wide := 0;
+  for var I := 0 to Index do
   begin
-    W := S(146);
-    Offset := S(228);
+    if I>0 then Inc(Near,Wide+S(8));
+    Wide := S(40)+WordWidth(FilterValue(I));
+    if RoomyTools then Inc(Wide,WordWidth(FilterName(I))+S(6));
   end;
-  if PlayerIsArabic then Result := Rect(M.Right-Offset-W,M.Top+S(49),M.Right-Offset,M.Top+S(84))
-  else Result := Rect(M.Left+Offset,M.Top+S(49),M.Left+Offset+W,M.Top+S(84));
+  Result := Side(M,Near,HeaderTop-M.Top+S(52),Wide,S(34));
 end;
 
 function TIPTVStudioSurface.CategoryRows: TRect;
 begin
-  Result := CategoryRect;
-  Inc(Result.Top,S(45));
-  Result.Bottom := Min(Result.Bottom,ProfileRect.Top-S(5));
-  if Result.Height<S(26) then Result := TRect.Empty;
+  var C := CategoryRect;
+  Result := Rect(C.Left+S(2),C.Top+S(56),C.Right-S(8),C.Bottom-S(8));
+  if PlayerIsArabic then Result := Rect(C.Left+S(8),Result.Top,C.Right-S(2),Result.Bottom);
+  if (Result.Height<S(26)) or (FNav.Value<=NavSmall+1) then Result := TRect.Empty;
 end;
 
 function TIPTVStudioSurface.CategoryLimit: Integer;
 begin
   Result := Max(0,FHost.FVisibleCategories.Items.Count-
-    Max(1,(CategoryRows.Height+S(2)) div S(28)));
+    Max(1,CategoryRows.Height div S(GroupPitch)));
 end;
 
 function TIPTVStudioSurface.ScrollTrackRect(Category: Boolean): TRect;
@@ -1526,7 +2162,7 @@ begin
   begin
     R := GridRect;
     // The thumb sits in the gutter, outside the content clipping rectangle.
-    X := R.Right+S(4);
+    X := R.Right+S(5);
     if PlayerIsArabic then X := R.Left-S(12);
   end;
   Result := Rect(X,R.Top+S(3),X+S(7),R.Bottom-S(5));
@@ -1574,12 +2210,85 @@ begin
   RoundRect(G,Thumb,S(5),Ink);
 end;
 
+// Everything on a card keeps its share of it when the viewer chooses how many
+// stand in a row; left to itself the card has its usual size.
+function TIPTVStudioSurface.CardScale(W: Integer): Double;
+begin
+  Result := 1;
+  if (FHost.FCardsInRow>0) and (FHost.FSection in [1,2,3]) then Result := EnsureRange(W/S(192),0.86,1.55);
+end;
+
+function TIPTVStudioSurface.CS(Value, W: Integer): Integer;
+begin
+  Result := Round(S(Value)*CardScale(W));
+end;
+
+function TIPTVStudioSurface.CardPt(Value, W: Integer): Integer;
+begin
+  Result := Max(8,Round(Value*CardScale(W)));
+end;
+
+// Home and the favourites hold films, series and channels side by side: each
+// keeps the shape of its own picture, with its words beside it.
+function TIPTVStudioSurface.TilesShown: Boolean;
+begin
+  Result := (FHost.FSection in [0,4]) and Assigned(FHost.FLibraryGrid) and
+    (FHost.FLibraryGrid.Visible or (FHost.FSection=0));
+end;
+
+function TIPTVStudioSurface.TilePicture(const Card: TRect; Poster: Boolean): TRect;
+begin
+  var High_ := Card.Height-S(16);
+  Result := Side(Card,S(8),S(8),IfThen(Poster,High_*2 div 3,Min(High_*13 div 10,Card.Width*42 div 100)),High_);
+end;
+
+procedure TIPTVStudioSurface.DrawTileWords(G: TGPGraphics; Target: TCanvas; Channel: TIPTVChannel; const Card, Art: TRect);
+begin
+  var From := Art.Width+S(8+13);
+  var Wide := Card.Width-From-S(12);
+  if Wide<S(30) then Exit;
+  var Meta := '';
+  var Done: Double := 0;
+  if Channel.Indexed and (Channel.LibraryEntry.DurationMS>0) then
+    Done := EnsureRange(Channel.LibraryEntry.PositionMS/Channel.LibraryEntry.DurationMS,0.0,1.0);
+  var Kind := ClassifyMediaKind(Channel);
+  if SameText(Kind,'Live TV') then Meta := Channel.Group
+  else
+  begin
+    Meta := Translate(IfThen(SameText(Kind,'Series') or SameText(Kind,'Episode'),'Series','Movie'));
+    if Channel.Rating>0 then Meta := Meta+'  ·  '+FormatFloat('0.0',Channel.Rating,TFormatSettings.Invariant);
+  end;
+  // Up to two lines of the name, with what it is right below.
+  Target.Font.Name := PlayerUIFont;
+  Target.Font.Size := 10;
+  Target.Font.Style := [fsBold];
+  Target.Font.Color := DP_COLOR_TEXT;
+  Target.Font.Quality := fqClearType;
+  SetBkMode(Target.Handle,TRANSPARENT);
+  var Flags: Cardinal := DT_WORDBREAK or DT_NOPREFIX or DT_END_ELLIPSIS or DT_EDITCONTROL;
+  if PlayerIsArabic then Flags := Flags or DT_RIGHT or DT_RTLREADING;
+  var Line := Target.TextHeight('Ag');
+  var Box := Rect(0,0,Wide,Line*2);
+  DrawTextW(Target.Handle,PWideChar(Channel.Name),Length(Channel.Name),Box,Flags or DT_CALCRECT);
+  var Tall := EnsureRange(Box.Height,Line,Line*2);
+  var Total := Tall+S(3)+S(18)+IfThen(Done>0,S(11),0);
+  var Top := (Card.Height-Total) div 2;
+  Box := Side(Card,From,Top,Wide,Tall);
+  DrawTextW(Target.Handle,PWideChar(Channel.Name),Length(Channel.Name),Box,Flags);
+  TextAtCanvas(Target,Meta,Side(Card,From,Top+Tall+S(3),Wide,S(18)),9,DP_COLOR_MUTED,False,False);
+  if Done<=0 then Exit;
+  RoundRect(G,Side(Card,From,Top+Total-S(4),Wide,S(4)),S(2),DP_COLOR_TEXT,clNone,40);
+  RoundRect(G,Side(Card,From,Top+Total-S(4),Max(S(4),Round(Wide*Done)),S(4)),S(2),DP_COLOR_ACCENT,clNone);
+end;
+
 function TIPTVStudioSurface.CardActionRect(const Card: TRect; Heart: Boolean): TRect;
 var Art: TRect;
 begin
+  if TilesShown and Heart then Exit(Side(Card,Card.Width-S(35),S(6),S(29),S(27)));
+  var K := Card.Width;
   Art := Rect(Card.Left+S(5),Card.Top+S(5),Card.Right-S(5),Card.Bottom-S(50));
-  if Heart then Result := Rect(Art.Right-S(34),Art.Top+S(6),Art.Right-S(5),Art.Top+S(33))
-  else Result := Rect(Art.Left+S(8),Art.Top+S(7),Art.Left+S(63),Art.Top+S(28));
+  if Heart then Result := Rect(Art.Right-S(5)-CS(29,K),Art.Top+S(6),Art.Right-S(5),Art.Top+S(6)+CS(27,K))
+  else Result := Rect(Art.Left+S(8),Art.Top+S(7),Art.Left+S(8)+CS(55,K),Art.Top+S(7)+CS(21,K));
 end;
 
 function TIPTVStudioSurface.CardRect(Index, Cols: Integer): TRect;
@@ -1597,13 +2306,13 @@ begin
   // A08 could stretch three posters to 300+ px on sidebar collapse, only to
   // shrink them at the next column commit. Bound transitional card size; any
   // temporary spare space is centered rather than deforming a poster.
-  if FA19Enabled then W := Min(W,S(206))
+  if TilesShown then W := Max(1,W)
+  else if FA19Enabled then W := Min(W,S(206))
   else W := Min(W,S(226));
-  if FHost.FSection=0 then W := Min(W,S(192));
   GroupWidth := Cols*W+(Cols-1)*Gap;
   StartX := View.Left+Max(0,(Available-GroupWidth) div 2);
   Leftover := 0;
-  if FHost.FSection=0 then
+  if TilesShown then
   begin
     // Home: fixed card size and spacing from the content edge, so the whole
     // row moves together when the sidebar opens or closes (owner report: a
@@ -1626,13 +2335,16 @@ begin
   if PlayerIsArabic then Col := Cols-1-Col;
   X := StartX+Col*(W+ColGap)+Min(Col,Leftover);
   Inc(W,Ord(Col<Leftover));
-  if FHost.FSection in [2,3] then
+  if TilesShown then H := Min(S(112),Max(1,View.Height))
+  else if FHost.FSection in [2,3] then
   begin
     // Match the artwork area to a 2:3 poster while reserving a caption.
     H := Min(S(38)+MulDiv(W,3,2),Max(S(100),View.Height-S(9)));
   end
-  else if FHost.FSection=0 then H := Min(S(150),Max(1,View.Height))
-  else H := S(150);
+  else
+  begin
+    H := MulDiv(W-S(12),9,16)+S(42);
+  end;
   Y := View.Top+Row*(H+Gap);
   Result := Rect(X,Y,X+W,Y+H);
 end;
@@ -1768,41 +2480,42 @@ begin
   W := Max(1, ClientWidth);
   H := Max(1, ClientHeight);
   if (FBuffer.Width >= W) and (FBuffer.Height >= H) then Exit;
+  FBufferWhole := False;
   FBuffer.SetSize(((W+127) div 128)*128, ((H+127) div 128)*128);
 end;
 
-procedure TIPTVStudioSurface.RoundRect(G: TGPGraphics;
-  const R: TRect; Rad: Integer; FillColor: TColor; EdgeColor: TColor; FillAlpha: Byte);
-var
-  X,Y,W,H,D: Single;
+// The shape lies on whole pixels: full sides, and corners smoothed once.
+// Inset keeps a layer underneath out of the edge of the one above it; two
+// layers with one edge would harden it to steps.
+procedure TIPTVStudioSurface.ShapePath(const R: TRect; Rad: Integer; Inset: Single);
 begin
-  if (R.Width <= 0) or (R.Height <= 0) then Exit;
-  X := R.Left+0.5; Y := R.Top+0.5;
-  W := Max(1, R.Width-1); H := Max(1,R.Height-1);
-  D := Min(Rad*2, Min(W,H));
+  var X: Single := R.Left-0.5+Inset; var Y: Single := R.Top-0.5+Inset;
+  var W: Single := Max(1,R.Width-2*Inset); var H: Single := Max(1,R.Height-2*Inset);
+  var D: Single := Min(2*(Rad-Inset),Min(W,H));
   FPath.Reset;
-  if D > 1 then
+  if D>1 then
   begin
     FPath.AddArc(X,Y,D,D,180,90);
     FPath.AddArc(X+W-D,Y,D,D,270,90);
     FPath.AddArc(X+W-D,Y+H-D,D,D,0,90);
     FPath.AddArc(X,Y+H-D,D,D,90,90);
+    FPath.CloseFigure;
   end
-  else
-  begin
-    FPath.AddLine(X,Y,X+W,Y);
-    FPath.AddLine(X+W,Y,X+W,Y+H);
-    FPath.AddLine(X+W,Y+H,X,Y+H);
-  end;
-  FPath.CloseFigure;
+  else FPath.AddRectangle(MakeRect(X,Y,W,H));
+end;
+
+procedure TIPTVStudioSurface.RoundRect(G: TGPGraphics;
+  const R: TRect; Rad: Integer; FillColor: TColor; EdgeColor: TColor; FillAlpha: Byte);
+begin
+  if (R.Width <= 0) or (R.Height <= 0) then Exit;
+  var Rim := EdgeColor <> clNone;
+  ShapePath(R,Rad,0.5*Ord(Rim));
   FBrush.SetColor(MakeGDIColor(FillColor,FillAlpha));
   G.FillPath(FBrush,FPath);
-  if EdgeColor <> clNone then
-  begin
-    FPen.SetColor(MakeGDIColor(EdgeColor));
-    FPen.SetWidth(1);
-    G.DrawPath(FPen,FPath);
-  end;
+  if not Rim then Exit;
+  FPen.SetColor(MakeGDIColor(EdgeColor));
+  FPen.SetWidth(1);
+  G.DrawPath(FPen,FPath);
 end;
 
 procedure TIPTVStudioSurface.TextAt(const Value: string; const R: TRect;
@@ -1850,239 +2563,173 @@ begin
   end;
 end;
 
-procedure TIPTVStudioSurface.DrawSidebar(G: TGPGraphics);
+procedure TIPTVStudioSurface.DrawSidebar(G: TGPGraphics; RailOnly: Boolean);
 var
-  Nav,R,Clip,Cat,ToggleR: TRect;
-  I, J, Y, SeenCount, First, NavX: Integer;
-  Alpha: Double;
-  Name, Value: string;
-  OldClip, InnerClip: Integer;
-  Ink, FadeBase: TColor;
+  Nav,Rail,R: TRect;
 begin
   Nav := SideRect;
-  RoundRect(G,Nav,S(13),DP_COLOR_BG,DP_COLOR_BORDER);
-  ToggleR := ToggleRect;
-  if FPressedToggle then RoundRect(G,ToggleR,S(8),DP_COLOR_HOVER)
-  else if FHoverToggle then RoundRect(G,ToggleR,S(8),DP_COLOR_ELEVATED);
-  var ToggleInk := MakeGDIColor(DP_COLOR_TEXT);
-  FHost.FNavigationToggle.DrawVectorIcon(G,ikMenu,
-    (ToggleR.Left+ToggleR.Right) div 2,(ToggleR.Top+ToggleR.Bottom) div 2,
-    S(20),ToggleInk,ToggleInk);
-  // Fade labels BEFORE the sidebar becomes too narrow to hold the text.
-  // The old threshold caused visibly truncated words during most of collapse.
-  Alpha := EnsureRange((FNav.Value-105)/84.0,0.0,1.0);
-  if (Alpha>0.02) and (Nav.Width>=S(156)) then
+  Rail := RailRect;
+  RoundRect(G,Nav,S(14),DP_COLOR_BG);
+  // A series opened from a page still belongs to that page.
+  var Lit := FPageTool;
+  if (Lit<0) and (FSeriesPane<>nil) and FSeriesPane.Visible then Lit := FBackTool;
+  // The chosen section, with the small bar at its side.
+  R := NavRect(0);
+  R.Offset(0,S(Round(FPill.Value*0.64)));
+  var Half := S(12)+Min(S(9),Round(Abs(FPill.Value-FPillGoal)/100*S(6)));
+  if Lit>=0 then begin if Lit=AccountPage then R := ProfileRect else R := ToolRect(Lit); Half := S(12); end;
+  if not R.IsEmpty then RoundRect(G,R,S(11),SelectedFill(Ord((Lit<0) and (FHoverNav=FHost.FSection))));
+  if not R.IsEmpty then RoundRect(G,Side(R,0,R.Height div 2-Half,S(3),2*Half),S(2),DP_COLOR_ACCENT);
+  for var I := 0 to 4 do
   begin
-    var Badge := Rect(Nav.Left+S(13),Nav.Top+S(11),Nav.Left+S(50),Nav.Top+S(48));
-    if PlayerIsArabic then
-      Badge := Rect(Nav.Right-S(50),Nav.Top+S(11),Nav.Right-S(13),Nav.Top+S(48));
-    RoundRect(G,Badge,S(9),StudioFade(DP_COLOR_BG,DP_COLOR_ELEVATED,Alpha));
-    var IconX := (Badge.Left+Badge.Right) div 2;
-    var IconY := (Badge.Top+Badge.Bottom) div 2;
-    FPen.SetColor(MakeGDIColor(StudioFade(DP_COLOR_BG,DP_COLOR_TEXT,Alpha)));
-    G.DrawRectangle(FPen,IconX-S(9),IconY-S(7),S(18),S(12));
-    G.DrawLine(FPen,IconX,IconY+S(5),IconX,IconY+S(8));
-    G.DrawLine(FPen,IconX-S(4),IconY+S(8),IconX+S(4),IconY+S(8));
-    var TextLeft := Badge.Right+S(9);
-    var TextRight := ToggleR.Left-S(5);
-    if PlayerIsArabic then
-    begin
-      TextLeft := ToggleR.Right+S(5);
-      TextRight := Badge.Left-S(9);
-    end;
-    if TextRight > TextLeft then
-    begin
-      TextAt('IPTV Studio',Rect(TextLeft,Nav.Top+S(10),TextRight,Nav.Top+S(33)),
-        11,StudioFade(DP_COLOR_BG,DP_COLOR_TEXT,Alpha),True);
-      TextAt(Translate('Media library'),Rect(TextLeft,Nav.Top+S(32),TextRight,Nav.Top+S(51)),
-        8,StudioFade(DP_COLOR_BG,DP_COLOR_MUTED,Alpha));
-    end;
+    R := NavRect(I);
+    var Chosen := (I=FHost.FSection) and (Lit<0);
+    if not Chosen and (I=FHoverNav) then RoundRect(G,R,S(11),MixColor(DP_COLOR_BG,DP_COLOR_TEXT,0.07));
+    var Ink := MixColor(DP_COLOR_MUTED,DP_COLOR_TEXT,0.3*Ord(I=FHoverNav));
+    DrawUiGlyph(G,SectionGlyphs[I],R.CenterPoint.X,R.Top+S(22),S(22),
+      MakeGDIColor(IfThen(Chosen,DP_COLOR_ACCENT,Ink)));
+    TextAt(Translate(RailNames[I]),Rect(R.Left-S(6),R.Top+S(36),R.Right+S(6),R.Top+S(54)),8,
+      IfThen(Chosen or (I=FHoverNav),DP_COLOR_TEXT,DP_COLOR_MUTED),False,True);
   end;
-  // Reserve a non-scrolling footer so categories cannot overdraw Profile.
-  Clip := Rect(Nav.Left+S(3),Nav.Top+S(68),Nav.Right-S(3),Nav.Bottom-S(57));
-  OldClip := SaveDC(FBuffer.Canvas.Handle);
-  var GraphicClip := G.Save;
-  try
-    G.SetClip(MakeRect(Clip.Left,Clip.Top,Clip.Width,Clip.Height),CombineModeIntersect);
-    IntersectClipRect(FBuffer.Canvas.Handle,Clip.Left,Clip.Top,Clip.Right,Clip.Bottom);
-    for I := 0 to 4 do
-    begin
-      R := NavRect(I);
-      var CompactMix := 1.0-EnsureRange((FNav.Value-66)/52.0,0.0,1.0);
-      var CompactInset := Round(S(5)*CompactMix);
-      InflateRect(R,-CompactInset,0);
-      if I = FHost.FSection then RoundRect(G,R,S(8),DP_COLOR_ELEVATED)
-      else if I=FHoverNav then RoundRect(G,R,S(8),DP_COLOR_HOVER);
-      if I=FHost.FSection then
-      begin
-        var MarkerX := R.Left + S(3)-Round(S(8)*CompactMix);
-        if PlayerIsArabic then MarkerX := R.Right - S(6)+Round(S(8)*CompactMix);
-        var MarkerY := (R.Top + R.Bottom) div 2;
-        RoundRect(G,Rect(MarkerX,MarkerY-S(9),MarkerX+S(3),MarkerY+S(9)), S(2),DP_COLOR_ACCENT);
-        Ink := DP_COLOR_ACCENT;
-        FadeBase := DP_COLOR_ELEVATED;
-      end
-      else if I=FHoverNav then
-      begin
-        Ink := DP_COLOR_ACCENT;
-        FadeBase := DP_COLOR_HOVER;
-      end
-      else
-      begin
-        Ink := DP_COLOR_TEXT;
-        FadeBase := DP_COLOR_BG;
-      end;
-      // Settings interpolates fixed glyph endpoints rather than moving the
-      // midpoint of an already moving rail.
-      NavX := Nav.Left+S(33)-Round(S(2)*NavTravel);
-      if PlayerIsArabic then NavX := Nav.Right-(NavX-Nav.Left);
-      var Icon := FHost.FLibrarySections[I];
-      var IconColor := MakeGDIColor(Ink);
-      Icon.DrawVectorIcon(G, Icon.IconKind, NavX, (R.Top+R.Bottom) div 2,
-        S(21), IconColor, IconColor);
-      if Alpha > 0.02 then
-      begin
-        Name := FHost.FLibrarySections[I].Caption;
-        var LabelBounds := Rect(R.Left+S(47),R.Top,R.Right-S(8),R.Bottom);
-        if PlayerIsArabic then
-          LabelBounds := Rect(R.Left+S(7),R.Top,R.Right-S(49),R.Bottom);
-        if RowFlowEnabled then
-          if PlayerIsArabic then LabelBounds.Right := Min(LabelBounds.Right,NavX-S(16))
-          else LabelBounds.Left := Max(LabelBounds.Left,NavX+S(16));
-        var Arrow := SectionArrowRect(I);
-        if not Arrow.IsEmpty then
-        begin
-          if PlayerIsArabic then LabelBounds.Left := Max(LabelBounds.Left,Arrow.Right+S(4))
-          else LabelBounds.Right := Min(LabelBounds.Right,Arrow.Left-S(4));
-          var Expanded := FHost.FChannelFlyout.Visible and (FHost.FChannelFlyout.Tag=I);
-          var ArrowInk := DP_COLOR_MUTED;
-          var ArrowFill := RGB(71,71,71);
-          if PlayerLightTheme then ArrowFill := RGB(199,205,211);
-          if (I=FHoverArrow) or Expanded or (I=FPressedArrow) then
-          begin
-            var Opacity: Byte := 152;
-            if Expanded then Opacity := 194;
-            if I=FPressedArrow then Opacity := 242;
-            RoundRect(G,Arrow,S(7),ArrowFill,clNone,Opacity);
-            ArrowInk := DP_COLOR_TEXT;
-          end;
-          var Glyph := pgChevronRight;
-          if PlayerIsArabic<>Expanded then Glyph := pgChevronLeft;
-          DrawPremiumGlyph(G,Glyph,(Arrow.Left+Arrow.Right)/2,
-            (Arrow.Top+Arrow.Bottom)/2,S(13),MakeGDIColor(ArrowInk));
-        end;
-        TextAt(Name,LabelBounds,10,StudioFade(FadeBase,Ink,Alpha),I=FHost.FSection);
-      end;
-    end;
-    if (FHost.FSection in [1,2,3]) and (CategoryHeight > 1) then
-    begin
-      Cat := CategoryRect;
-      if Cat.Height > 0 then
-      begin
-        InnerClip := SaveDC(FBuffer.Canvas.Handle);
-        try
-          IntersectClipRect(FBuffer.Canvas.Handle,Cat.Left,Cat.Top,Cat.Right,Cat.Bottom);
-          RoundRect(G,Rect(Cat.Left+S(1),Cat.Top+S(5),Cat.Right-S(1),
-            Cat.Top+S(39)),S(8),DP_COLOR_ELEVATED,DP_COLOR_BORDER);
-          if not FCategoryEdit.Visible then
-          begin
-            var SearchLabel := FCategoryEdit.Text;
-            if SearchLabel = '' then SearchLabel := Translate('Search');
-            TextAt(SearchLabel,Rect(Cat.Left+S(9),Cat.Top+S(7),
-              Cat.Right-S(8),Cat.Top+S(37)),9,DP_COLOR_MUTED);
-          end;
-          SeenCount := Max(0,FHost.FVisibleCategories.Items.Count);
-          var Rows := CategoryRows;
-          First := EnsureRange(FCategoryScroll,0,CategoryLimit);
-          for I := First to SeenCount-1 do
-          begin
-            Y := Cat.Top+S(45)+(I-First)*S(28);
-            if Rows.IsEmpty or (Y+S(26)>Rows.Bottom) then Break;
-            R := Rect(Rows.Left+S(2),Y,Rows.Right-S(2),Y+S(26));
-            if CategoryLimit>0 then
-              if PlayerIsArabic then Inc(R.Left,S(10)) else Dec(R.Right,S(10));
-            if I=FHost.FVisibleCategories.ItemIndex then
-              RoundRect(G,R,S(6),DP_COLOR_HOVER)
-            else if I=FHoverCategory then
-              RoundRect(G,R,S(6),DP_COLOR_ELEVATED);
-            Value := FHost.FVisibleCategories.Items[I];
-            var LabelR := Rect(R.Left+S(7),R.Top,R.Right-S(7),R.Bottom);
-            var Paren := LastDelimiter('(',Value);
-            if (Paren>1) and Value.EndsWith(')') then
-            begin
-              var CountLabel := Copy(Value,Paren+1,Length(Value)-Paren-1);
-              if IsCatalogCountSuffix(CountLabel) then
-              begin
-                Value := TrimRight(Copy(Value,1,Paren-1));
-                var BadgeW := S(Max(26,Length(CountLabel)*7+11));
-                var Badge := Rect(R.Right-S(6)-BadgeW,R.Top+S(3),R.Right-S(6),R.Bottom-S(3));
-                if PlayerIsArabic then
-                begin
-                  Badge := Rect(R.Left+S(6),Badge.Top,R.Left+S(6)+BadgeW,Badge.Bottom);
-                  LabelR.Left := Badge.Right+S(5);
-                end
-                else LabelR.Right := Badge.Left-S(5);
-                RoundRect(G,Badge,S(9),DP_COLOR_ELEVATED);
-                TextAt(CountLabel,Badge,8,DP_COLOR_MUTED,True,True);
-              end;
-            end;
-            TextAt(Value,LabelR,9,DP_COLOR_TEXT,I=FHost.FVisibleCategories.ItemIndex);
-          end;
-          DrawScroll(G,True);
-        finally
-          RestoreDC(FBuffer.Canvas.Handle,InnerClip);
-        end;
-      end;
-    end;
-  finally
-    G.Restore(GraphicClip);
-    RestoreDC(FBuffer.Canvas.Handle,OldClip);
+  if not ToolRect(0).IsEmpty then
+  begin
+    var Line := Rect(R.Left+S(12),R.Bottom+S(8),R.Right-S(12),R.Bottom+S(9));
+    RoundRect(G,Line,1,MixColor(DP_COLOR_BG,DP_COLOR_TEXT,0.12));
   end;
+  for var I := 0 to High(RailTools) do
+  begin
+    R := ToolRect(I);
+    if R.IsEmpty then Break;
+    var Picked := I=Lit;
+    if (I=FHoverTool) and not Picked then RoundRect(G,R,S(11),MixColor(DP_COLOR_BG,DP_COLOR_TEXT,0.07));
+    if Picked then DrawUiGlyph(G,RailTools[I].Glyph,R.CenterPoint.X,R.Top+S(22),S(22),MakeGDIColor(DP_COLOR_ACCENT))
+    else DrawUiGlyph(G,RailTools[I].Glyph,R.CenterPoint.X,R.Top+S(22),S(22),
+      MakeGDIColor(MixColor(DP_COLOR_MUTED,DP_COLOR_TEXT,0.3*Ord(I=FHoverTool))));
+    TextAt(Translate(RailTools[I].Name),Rect(R.Left-S(6),R.Top+S(36),R.Right+S(6),R.Top+S(54)),8,
+      IfThen(Picked or (I=FHoverTool),DP_COLOR_TEXT,DP_COLOR_MUTED),False,True);
+  end;
+  // The account at the foot of the rail.
   R := ProfileRect;
-  if FHoverProfile then RoundRect(G,R,S(8),DP_COLOR_HOVER);
-  NavX := Nav.Left+S(33)-Round(S(2)*NavTravel);
-  if PlayerIsArabic then NavX := Nav.Right-(NavX-Nav.Left);
-  var ProfileY := (R.Top + R.Bottom) div 2;
+  if FHoverProfile and (Lit<>AccountPage) then RoundRect(G,R,S(11),MixColor(DP_COLOR_BG,DP_COLOR_TEXT,0.07));
+  var Avatar := Bounds(R.CenterPoint.X-S(15),R.Top+S(5),S(30),S(30));
   if Assigned(FHost.FProfileImage) then
   begin
-    var AvatarSize := S(28);
-    var Avatar := Rect(NavX-AvatarSize div 2,ProfileY-AvatarSize div 2,
-      NavX-AvatarSize div 2+AvatarSize,ProfileY-AvatarSize div 2+AvatarSize);
     var ImageState := G.Save;
     try
       FClipPath.Reset;
       FClipPath.AddEllipse(Avatar.Left,Avatar.Top,Avatar.Width,Avatar.Height);
       G.SetClip(FClipPath,CombineModeIntersect);
-      var Scale := Max(AvatarSize/FHost.FProfileImage.GetWidth,AvatarSize/FHost.FProfileImage.GetHeight);
+      var Scale := Max(Avatar.Width/FHost.FProfileImage.GetWidth,Avatar.Height/FHost.FProfileImage.GetHeight);
       var W := FHost.FProfileImage.GetWidth*Scale;
       var H := FHost.FProfileImage.GetHeight*Scale;
-      G.DrawImage(FHost.FProfileImage,NavX-W/2,ProfileY-H/2,W,H);
+      G.DrawImage(FHost.FProfileImage,Avatar.CenterPoint.X-W/2,Avatar.CenterPoint.Y-H/2,W,H);
     finally
       G.Restore(ImageState);
     end;
   end
   else
-    DrawPremiumGlyph(G,pgUserRound,NavX,ProfileY,S(21),MakeGDIColor(DP_COLOR_MUTED));
-  if Alpha > 0.02 then
   begin
-    var TextBounds := Rect(Max(R.Left+S(46),NavX+S(20)),R.Top,R.Right-S(7),R.Bottom);
-    if PlayerIsArabic then TextBounds := Rect(R.Left+S(7),R.Top,Min(R.Right-S(46),NavX-S(20)),R.Bottom);
-    TextAt(FHost.FSwitchProfile.Caption,TextBounds,9,StudioFade(DP_COLOR_BG,DP_COLOR_TEXT,Alpha));
+    RoundRect(G,Avatar,S(15),DP_COLOR_ELEVATED);
+    DrawUiGlyph(G,ugPerson,Avatar.CenterPoint.X,Avatar.CenterPoint.Y,S(18),MakeGDIColor(DP_COLOR_ACCENT));
+  end;
+  TextAt(Translate('Account'),Rect(R.Left-S(6),R.Top+S(37),R.Right+S(6),R.Top+S(55)),8,
+    IfThen(FHoverProfile or (Lit=AccountPage),DP_COLOR_TEXT,DP_COLOR_MUTED),False,True);
+  if RailOnly or (Nav.Width<=Rail.Width+S(8)) then Exit; // nothing of the groups to see yet
+
+  // The groups of the section.
+  var Clip := FBuffer.Canvas.Handle;
+  var Saved := SaveDC(Clip);
+  var State := G.Save;
+  try
+    var Shown := Rect(Rail.Right,Nav.Top,Nav.Right-S(4),Nav.Bottom);
+    if PlayerIsArabic then Shown := Rect(Nav.Left+S(4),Nav.Top,Rail.Left,Nav.Bottom);
+    IntersectClipRect(Clip,Shown.Left,Shown.Top,Shown.Right,Shown.Bottom);
+    FRowTextClip := Shown;
+    G.SetClip(MakeRect(Shown.Left,Shown.Top,Shown.Width,Shown.Height),CombineModeIntersect);
+    var Cat := CategoryRect;
+    RoundRect(G,Side(Cat,0,S(16),1,Cat.Height-S(32)),0,DP_COLOR_BORDER);
+    var Box := Side(Cat,S(12),S(10),Cat.Width-S(22),S(36));
+    RoundRect(G,Box,S(8),DP_COLOR_ELEVATED,DP_COLOR_BORDER);
+    var Glass := Side(Box,S(8),0,S(20),Box.Height);
+    DrawUiGlyph(G,ugSearch,Glass.CenterPoint.X,Glass.CenterPoint.Y,S(16),MakeGDIColor(DP_COLOR_MUTED));
+    if not FCategoryEdit.Visible then
+    begin
+      var Words := FCategoryEdit.Text;
+      if Words='' then Words := Translate('Search categories');
+      TextAt(Words,Side(Box,S(34),0,Box.Width-S(42),Box.Height),9,DP_COLOR_MUTED);
+    end;
+    var Rows := CategoryRows;
+    var First := EnsureRange(FCategoryScroll,0,CategoryLimit);
+    for var I := First to FHost.FVisibleCategories.Items.Count-1 do
+    begin
+      var Y := (I-First)*S(GroupPitch);
+      if Rows.IsEmpty or (Y+S(GroupPitch-2)>Rows.Height) then Break;
+      R := Side(Rows,S(10),Y,Rows.Width-S(10)-S(10)*Ord(CategoryLimit>0),S(GroupPitch-2));
+      var Chosen := (I=FHost.FVisibleCategories.ItemIndex) or
+        ((I=0) and (FHost.FVisibleCategories.ItemIndex<0) and (FCategoryEdit.Text='')); // the first one is everything
+      if Chosen then RoundRect(G,R,S(8),SelectedFill(Ord(I=FHoverCategory)))
+      else if I=FHoverCategory then RoundRect(G,R,S(8),MixColor(DP_COLOR_BG,DP_COLOR_TEXT,0.07));
+      if Chosen then RoundRect(G,Side(R,0,R.Height div 2-S(8),S(3),S(16)),S(2),DP_COLOR_ACCENT);
+      var Value := FHost.FVisibleCategories.Items[I];
+      var Room := R.Width-S(20);
+      var Paren := LastDelimiter('(',Value);
+      if (Paren>1) and Value.EndsWith(')') then
+      begin
+        var Number := Copy(Value,Paren+1,Length(Value)-Paren-1);
+        if IsCatalogCountSuffix(Number) then
+        begin
+          Value := TrimRight(Copy(Value,1,Paren-1));
+          FBuffer.Canvas.Font.Name := PlayerUIFont;
+          FBuffer.Canvas.Font.Size := 8;
+          FBuffer.Canvas.Font.Style := [];
+          var Wide := FBuffer.Canvas.TextWidth(Number)+S(4);
+          TextAt(Number,Side(R,R.Width-S(8)-Wide,0,Wide,R.Height),8,DP_COLOR_MUTED,False,True);
+          Dec(Room,Wide+S(6));
+        end;
+      end;
+      TextAt(Value,Side(R,S(12),0,Room,R.Height),9,
+        IfThen(Chosen or (I=FHoverCategory),DP_COLOR_TEXT,MixColor(DP_COLOR_MUTED,DP_COLOR_TEXT,0.6)));
+    end;
+    DrawScroll(G,True);
+  finally
+    FRowTextClip := TRect.Empty;
+    G.Restore(State);
+    RestoreDC(Clip,Saved);
   end;
 end;
 
 procedure TIPTVStudioSurface.DrawDetails(G: TGPGraphics);
-var
-  R: TRect;
 begin
-  R := DetailsRect;
-  RoundRect(G,R,S(8),DP_COLOR_SURFACE);
-  TextAt(FHost.lblInfoName.Caption,Rect(R.Left+S(12),R.Top+S(7),
-    R.Right-S(12),R.Top+S(29)),10,DP_COLOR_TEXT,True);
-  TextAt(FHost.lblInfoEPG.Caption,Rect(R.Left+S(12),R.Top+S(28),
-    R.Right-S(12),R.Top+S(47)),8,DP_COLOR_MUTED);
-  TextAt(FHost.lblInfoUrl.Caption,Rect(R.Left+S(12),R.Top+S(49),
-    R.Right-S(12),R.Top+S(70)),8,DP_COLOR_MUTED);
+  // What is chosen now, with everything that can be done with it.
+  var R := DetailsRect;
+  if R.IsEmpty then Exit;
+  RoundRect(G,R,S(13),DP_COLOR_ELEVATED,DP_COLOR_BORDER);
+  var Tile := Side(R,S(12),S(11),S(78),R.Height-S(22));
+  RoundRect(G,Tile,S(9),DP_COLOR_BG);
+  var Logo: TGPImage := nil;
+  var Shown: TIPTVChannel := nil;
+  if InRange(FHost.lstChannels.ItemIndex,0,FHost.FFilteredChannels.Count-1) then
+    Shown := FHost.FFilteredChannels[FHost.lstChannels.ItemIndex];
+  if (Shown<>nil) and (Shown.LogoUrl<>'') and Assigned(FHost.FLogoCache) then
+    FHost.FLogoCache.TryGetValue(Shown.LogoUrl,Logo);
+  if Assigned(Logo) and (Logo.GetWidth>0) and (Logo.GetHeight>0) then
+    DrawPicture(G,Shown.LogoUrl,Logo,Tile,S(9),False)
+  else DrawUiGlyph(G,SectionGlyphs[EnsureRange(FHost.FSection,1,3)],Tile.CenterPoint.X,Tile.CenterPoint.Y,S(24),
+    MakeGDIColor(DP_COLOR_MUTED));
+  var Words := Side(R,S(104),0,Max(1,R.Width-S(104+14)-FActionsWidth),R.Height);
+  // Say nothing twice, and no name without its value.
+  var Facts := Trim(FHost.lblInfoEPG.Caption);
+  if Facts.EndsWith(':') and (Facts.LastIndexOf('|')>0) then
+    Facts := Trim(Facts.Substring(0,Facts.LastIndexOf('|')));
+  if (Shown<>nil) and (Shown.TvgId<>'') and Facts.EndsWith(Shown.TvgId) and (Facts.LastIndexOf('|')>0) then
+    Facts := Trim(Facts.Substring(0,Facts.LastIndexOf('|')));
+  var More := Trim(FHost.lblInfoUrl.Caption);
+  if (More<>'') and Facts.EndsWith(More) then More := '';
+  var Lines := 2 + Ord(More<>'');
+  var Top := R.CenterPoint.Y-S(IfThen(Lines=3,31,22));
+  TextAt(FHost.lblInfoName.Caption,Rect(Words.Left,Top,Words.Right,Top+S(24)),11,DP_COLOR_TEXT,True);
+  TextAt(Facts,Rect(Words.Left,Top+S(24),Words.Right,Top+S(43)),8,DP_COLOR_MUTED);
+  TextAt(More,Rect(Words.Left,Top+S(43),Words.Right,Top+S(62)),8,DP_COLOR_MUTED);
 end;
 
 procedure TIPTVStudioSurface.ClearCardRasters;
@@ -2162,8 +2809,9 @@ begin
   end;
 end;
 
+const ShimmerSweep = 1500; ShimmerRest = 700; // the wave of light over what is loading
+
 procedure TIPTVStudioSurface.DrawArtworkShimmer(G: TGPGraphics; const Art: TRect);
-const SweepMS = 1500; RestMS = 700;
 var State: GraphicsState; BandW, Center, Left: Integer; Ink: TColor;
     Brush: TGPLinearGradientBrush; P: Double; MS: UInt64;
 begin
@@ -2175,15 +2823,15 @@ begin
     // Intersect, never replace, the card fragment clip used by A26.
     G.SetClip(FPath,CombineModeIntersect);
     // Calm, steady skeleton tone (no pulsing).
-    var Fill := TGPSolidBrush.Create(MakeGDIColor(Ink,10));
+    var Fill := TGPSolidBrush.Create(MakeGDIColor(Ink,14));
     try G.FillRectangle(Fill,Art.Left,Art.Top,Art.Width,Art.Height); finally Fill.Free; end;
     // One soft highlight sweeps across the whole surface, so every loading
     // card shows the same continuous wave (eased, bell-shaped edges), then
     // rests briefly before the next pass.
-    MS := GetTickCount64 mod (SweepMS+RestMS);
-    if MS < SweepMS then
+    MS := GetTickCount64 mod (ShimmerSweep+ShimmerRest);
+    if MS < ShimmerSweep then
     begin
-      P := MS/SweepMS;
+      P := MS/ShimmerSweep;
       P := 0.5-0.5*Cos(Pi*P);
       BandW := Max(S(180),Width div 3);
       Center := Round(-BandW+(Width+2*BandW)*P);
@@ -2201,6 +2849,77 @@ begin
       end;
     end;
   finally G.Restore(State); end;
+end;
+
+procedure TIPTVStudioSurface.Bone(G: TGPGraphics; const R: TRect; Radius: Integer; Owner: TWinControl);
+begin
+  if (R.Width<2) or (R.Height<2) then Exit;
+  ShapePath(R,Radius,0);
+  DrawArtworkShimmer(G,R);
+  if Owner=nil then Owner := Self;
+  FHost.FBoneOwner := Owner;
+  FHost.FArtworkPulseTimer.Enabled := True;
+end;
+
+procedure TIPTVStudioSurface.BoneCard(G: TGPGraphics; const R: TRect; Poster, Tile: Boolean; Owner: TWinControl);
+begin
+  RoundRect(G,R,S(12),DP_COLOR_ELEVATED);
+  var K := R.Width;
+  if Tile then
+  begin
+    var Art := TilePicture(R,Poster);
+    Bone(G,Art,S(8),Owner);
+    var From := Art.Width+S(8+13);
+    var Wide := R.Width-From-S(12);
+    Bone(G,Side(R,From,R.Height div 2-S(17),Wide*78 div 100,S(11)),S(5),Owner);
+    Bone(G,Side(R,From,R.Height div 2+S(6),Wide*46 div 100,S(9)),S(4),Owner);
+    Exit;
+  end;
+  var Art := Rect(R.Left+S(6),R.Top+S(6),R.Right-S(6),R.Bottom-CS(36,K));
+  Bone(G,Art,S(8),Owner);
+  var Wide := (K-S(20))*66 div 100;
+  var Near := S(10);
+  if Poster then Near := (K-Wide) div 2; // where the name will stand
+  Bone(G,Side(R,Near,(Art.Bottom+R.Bottom) div 2-R.Top-S(5),Wide,S(10)),S(5),Owner);
+end;
+
+// The same places as the cards that will come.
+procedure TIPTVStudioSurface.DrawBoneGrid(G: TGPGraphics; const View: TRect);
+var W,H,Gap: Integer; Strip: Double; Card,Fragment: TRect;
+begin
+  var Poster := FHost.FSection in [2,3];
+  if not FHost.FLibraryGrid.Visible and (FHost.FSection<>0) then
+  begin
+    for var I := 0 to View.Height div S(43) do
+    begin
+      var R := Rect(View.Left,View.Top+I*S(43),View.Right,View.Top+I*S(43)+S(40));
+      if R.Bottom>View.Bottom then Break;
+      RoundRect(G,R,S(7),DP_COLOR_ELEVATED);
+      Bone(G,Side(R,S(44),S(6),S(36),S(28)),S(6));
+      Bone(G,Side(R,S(92),S(15),R.Width*(26+(I*7) mod 15) div 100,S(10)),S(5));
+    end;
+    Exit;
+  end;
+  if RowFlowEnabled then
+  begin
+    RowFlowMetrics(View,W,H,Gap,Strip);
+    for var Row := 0 to (View.Height-1) div Max(1,RowFlowRowPitch) do
+      for var Item := Max(0,Floor(Row*Strip/(W+Gap))-1) to Ceil(((Row+1)*Strip-Gap)/(W+Gap)) do
+        if RowFlowFragment(View,W,H,Gap,Row,Item,Strip,Card,Fragment) then
+        begin
+          var State := G.Save;
+          G.SetClip(MakeRect(Fragment.Left,Fragment.Top,Fragment.Width,Fragment.Height),CombineModeIntersect);
+          BoneCard(G,Card,Poster,False);
+          G.Restore(State);
+        end;
+    Exit;
+  end;
+  for var I := 0 to 63 do
+  begin
+    Card := CardRect(FFirstItem+I,VisibleColumns);
+    if (Card.Top>=View.Bottom) or (FHost.FSection=0) and (Card.Bottom>View.Bottom) then Break;
+    BoneCard(G,Card,Poster,TilesShown);
+  end;
 end;
 
 procedure TIPTVStudioSurface.DrawPageLoadStatus(G: TGPGraphics; const View: TRect);
@@ -2292,7 +3011,7 @@ begin
             Entry.Bitmap.Canvas.FillRect(Rect(0,0,R.Width,R.Height));
             RasterG := TGPGraphics.Create(Entry.Bitmap.Canvas.Handle);
             try
-              RasterG.SetSmoothingMode(SmoothingModeAntiAlias);
+              RasterG.SetSmoothingMode(SmoothingModeAntiAlias); RasterG.SetSmoothingMode(SmoothingModeAntiAlias8x8);
               DrawCardCore(RasterG,Entry.Bitmap.Canvas,Index,
                 Rect(0,0,R.Width,R.Height),LogoDrawn);
             finally
@@ -2367,6 +3086,36 @@ var
     for var Y := T to B do if not Matches(Px(X, Y)) then Exit(False);
     Result := True;
   end;
+  // A picture with its own rounded corners goes on into them: the card rounds
+  // it again, and two different roundings look like a frame around it.
+  procedure SquareCorners;
+  const Reach = 4; // a corner is at most this part of a side
+    procedure Fill(Y, FromX, Step: Integer);
+    begin
+      var Limit := (Rt-L+1) div Reach;
+      var N := 0;
+      while (N<Limit) and ((Px(FromX+N*Step,Y) shr 24)<250) do Inc(N);
+      if (N=0) or (N>=Limit) then Exit;
+      var Ink := Px(FromX+Min(N+2,Limit)*Step,Y);
+      for var I := 0 to N+1 do
+        PCardinal(NativeUInt(Data.Scan0)+NativeUInt(Y*Data.Stride+(FromX+I*Step)*4))^ := Ink or $FF000000;
+    end;
+  begin
+    if (Rt-L<24) or (B-T<16) then Exit;
+    if Result.LockBits(MakeRect(0,0,BW,BH),ImageLockModeRead or ImageLockModeWrite,PixelFormat32bppARGB,Data)<>Ok then Exit;
+    try
+      if ((Px(L,T) shr 24)>=250) and ((Px(Rt,B) shr 24)>=250) then Exit;
+      // Solid between the corners on all four sides, or it is a free drawing.
+      for var I := 0 to 8 do
+      begin
+        var X := L+(Rt-L)*(I+4) div 16;
+        var Y := T+(B-T)*(I+4) div 16;
+        if ((Px(X,T+1) shr 24)<230) or ((Px(X,B-1) shr 24)<230) or
+           ((Px(L+1,Y) shr 24)<230) or ((Px(Rt-1,Y) shr 24)<230) then Exit;
+      end;
+      for var Y := T to B do begin Fill(Y,L,1); Fill(Y,Rt,-1); end;
+    finally Result.UnlockBits(Data); end;
+  end;
 begin
   var Ratio := Min(1.0, 400 / Max(Logo.GetWidth, Logo.GetHeight));
   BW := Max(1, Round(Logo.GetWidth*Ratio)); BH := Max(1, Round(Logo.GetHeight*Ratio));
@@ -2391,6 +3140,7 @@ begin
     while (L < Rt) and ColClear(L) do Inc(L);
     while (Rt > L) and ColClear(Rt) do Dec(Rt);
   finally Result.UnlockBits(Data); end;
+  SquareCorners;
   // Nothing to trim, or (almost) nothing left: keep the whole logo.
   if ((L = 0) and (T = 0) and (Rt = BW-1) and (B = BH-1)) or (Rt-L < 12) or (B-T < 12) then Exit;
   var Trimmed := Result.Clone(L, T, Rt-L+1, B-T+1, PixelFormat32bppARGB);
@@ -2405,6 +3155,16 @@ begin
   // one of the card being drawn (its bitmaps are in use).
   if FPosterCache.Count < IPTVPosterEntryLimit then Exit;
   for var Candidate in FPosterCache.Keys do
+  begin
+    var Mark := Candidate.LastIndexOf('|');
+    if (Mark>0) and not Candidate.StartsWith(KeepUrl + '|') and
+       not FHost.FArtworkVisible.ContainsKey(Candidate.Substring(0,Mark)) then
+    begin
+      FPosterCache.Remove(Candidate);
+      Exit;
+    end;
+  end;
+  for var Candidate in FPosterCache.Keys do
     if not Candidate.StartsWith(KeepUrl + '|') then
     begin
       FPosterCache.Remove(Candidate);
@@ -2412,35 +3172,219 @@ begin
     end;
 end;
 
-procedure TIPTVStudioSurface.DrawLogoBackdrop(G: TGPGraphics; const Url: string;
-  Logo: TGPImage; const Art: TRect);
-var Backdrop: TGPBitmap;
+// Beside a solid picture of another shape its own edge colours go on, so the
+// card reads as one picture instead of a picture in a frame.
+procedure TIPTVStudioSurface.DrawEdgeBackdrop(G: TGPGraphics; const Url: string;
+  Picture: TGPBitmap; const Inner: TGPRect; const Art: TRect; Beside: Boolean);
+const Along = 12;
+var Edges: TGPBitmap; Name: string;
 begin
-  // Soft, theme-tinted blur of the logo itself; fills FPath (the artwork shape).
-  if not FPosterCache.TryGetValue(Url + '|backdrop', Backdrop) then
+  Name := Url + IfThen(Beside,'|edges-x','|edges-y');
+  if not FPosterCache.TryGetValue(Name, Edges) then
   begin
     EvictPosterRaster(Url);
-    Backdrop := TGPBitmap.Create(10, 6, PixelFormat32bppARGB);
-    var Raster := TGPGraphics.Create(Backdrop);
-    try
-      Raster.Clear(MakeGDIColor(DP_COLOR_ELEVATED));
-      var Ratio: Single := Max(10/Logo.GetWidth, 6/Logo.GetHeight);
-      var W: Single := Logo.GetWidth*Ratio;
-      var H: Single := Logo.GetHeight*Ratio;
-      Raster.SetInterpolationMode(InterpolationModeHighQualityBicubic);
-      Raster.DrawImage(Logo, (10-W)/2, (6-H)/2, W, H);
-      var Tint := TGPSolidBrush.Create(MakeGDIColor(DP_COLOR_BG, 105));
-      try Raster.FillRectangle(Tint, 0, 0, 10, 6); finally Tint.Free; end;
-    finally Raster.Free; end;
-    FPosterCache.Add(Url + '|backdrop', Backdrop);
+    if Beside then Edges := TGPBitmap.Create(4,Along,PixelFormat32bppARGB)
+    else Edges := TGPBitmap.Create(Along,4,PixelFormat32bppARGB);
+    for var Far := 0 to 1 do
+      for var I := 0 to Along-1 do
+      begin
+        var R, Gr, B, N: Integer;
+        R := 0; Gr := 0; B := 0; N := 0;
+        var Length_ := Inner.Width;
+        if Beside then Length_ := Inner.Height;
+        var P := I*Length_ div Along;
+        while P<(I+1)*Length_ div Along do
+        begin
+          for var Depth := 0 to 2 do
+          begin
+            var Dot: TGPColor := 0;
+            if Beside then Picture.GetPixel(Inner.X+Far*(Inner.Width-1)+(1-2*Far)*Depth,Inner.Y+P,Dot)
+            else Picture.GetPixel(Inner.X+P,Inner.Y+Far*(Inner.Height-1)+(1-2*Far)*Depth,Dot);
+            Inc(R,GetRed(Dot)); Inc(Gr,GetGreen(Dot)); Inc(B,GetBlue(Dot)); Inc(N);
+          end;
+          Inc(P);
+        end;
+        N := Max(1,N);
+        for var Twin := 0 to 1 do
+          if Beside then Edges.SetPixel(Far*2+Twin,I,MakeColor(255,R div N,Gr div N,B div N))
+          else Edges.SetPixel(I,Far*2+Twin,MakeColor(255,R div N,Gr div N,B div N));
+      end;
+    FPosterCache.Add(Name, Edges);
   end;
-  var Texture := TGPTextureBrush.Create(Backdrop, WrapModeTileFlipXY);
+  var W := Integer(Edges.GetWidth); var H := Integer(Edges.GetHeight);
+  var Texture := TGPTextureBrush.Create(Edges, WrapModeTileFlipXY);
   try
-    Texture.ScaleTransform(Art.Width/10, Art.Height/6);
+    Texture.ScaleTransform(Art.Width/W, Art.Height/H);
     Texture.TranslateTransform(Art.Left, Art.Top, MatrixOrderAppend);
     G.SetInterpolationMode(InterpolationModeHighQualityBilinear);
     G.FillPath(Texture, FPath);
   finally Texture.Free; end;
+end;
+
+// What a picture is like at its edges and in its colours, looked at once.
+function TIPTVStudioSurface.LookOf(const Name: string; Picture: TGPBitmap): TArtLook;
+const Steps = 14;
+type TSide = array[0..Steps-1] of TGPColor;
+var W, H: Integer;
+
+  function Apart(A, B: TGPColor): Integer;
+  begin
+    Result := Max(Abs(GetRed(A)-GetRed(B)),Max(Abs(GetGreen(A)-GetGreen(B)),Abs(GetBlue(A)-GetBlue(B))));
+  end;
+
+  // 0 left, 1 right, 2 top, 3 bottom; Depth in hundredths of the size.
+  function SideAt(Which, Depth: Integer): TSide;
+  begin
+    for var I := 0 to Steps-1 do
+    begin
+      var Along := (2*I+1);
+      var X := W*Along div (2*Steps);
+      var Y := H*Along div (2*Steps);
+      case Which of
+        0: X := 1+W*Depth div 100;
+        1: X := W-2-W*Depth div 100;
+        2: Y := 1+H*Depth div 100;
+      else Y := H-2-H*Depth div 100;
+      end;
+      Result[I] := 0;
+      Picture.GetPixel(EnsureRange(X,0,W-1),EnsureRange(Y,0,H-1),Result[I]);
+    end;
+  end;
+
+  // Quiet along the edge and just inside it: it can go on unnoticed.
+  function Quiet(Which: Integer): Boolean;
+  begin
+    var Edge := SideAt(Which,0);
+    var Within := SideAt(Which,7);
+    for var I := 0 to Steps-1 do
+      if (Apart(Edge[I],Within[I])>16) or ((I>0) and (Apart(Edge[I],Edge[I-1])>22)) then Exit(False);
+    Result := True;
+  end;
+
+begin
+  if FLooks.TryGetValue(Name,Result) then Exit;
+  Result := Default(TArtLook);
+  W := Picture.GetWidth; H := Picture.GetHeight;
+  Result.Solid := (W>=8) and (H>=8);
+  if Result.Solid then
+    for var Which := 0 to 3 do
+      for var Dot in SideAt(Which,0) do
+        if GetAlpha(Dot)<245 then Result.Solid := False;
+  Result.WideOn := Result.Solid and Quiet(0) and Quiet(1);
+  Result.TallOn := Result.Solid and Quiet(2) and Quiet(3);
+  var R: Int64 := 0; var Gr: Int64 := 0; var B: Int64 := 0; var N: Int64 := 0;
+  for var Y := 0 to 17 do
+    for var X := 0 to 17 do
+    begin
+      var Dot: TGPColor := 0;
+      Picture.GetPixel(W*(2*X+1) div 36,H*(2*Y+1) div 36,Dot);
+      if GetAlpha(Dot)<90 then Continue;
+      // Colour counts for more than grey: the tile takes the tone of the club.
+      var Strong := 8+Max(GetRed(Dot),Max(GetGreen(Dot),GetBlue(Dot)))-Min(GetRed(Dot),Min(GetGreen(Dot),GetBlue(Dot)));
+      Inc(R,GetRed(Dot)*Strong); Inc(Gr,GetGreen(Dot)*Strong); Inc(B,GetBlue(Dot)*Strong); Inc(N,Strong);
+    end;
+  N := Max(1,N);
+  Result.Tone := RGB(R div N,Gr div N,B div N);
+  Result.Light := Round((R*0.3+Gr*0.59+B*0.11)/N);
+  if FLooks.Count>4000 then FLooks.Clear;
+  FLooks.AddOrSetValue(Name,Result);
+end;
+
+// A picture on its tile, whatever its shape. It fills the tile when the
+// shapes agree; its own quiet edge goes on when it has one; otherwise it lies
+// whole, with rounded corners, on a tile in its own tone. Never cut, never a
+// blurred copy beside it.
+function TIPTVStudioSurface.DrawPicture(G: TGPGraphics; const Url: string; Logo: TGPImage;
+  const Art: TRect; Radius: Integer; Poster: Boolean): Boolean;
+var Tile: TGPBitmap;
+begin
+  Result := False;
+  if (Art.Width<2) or (Art.Height<2) then Exit;
+  var Name := Url+IfThen(Poster,'|poster','|live-cover');
+  // A poster comes from its worker already in this size: no second copy of it.
+  if Poster and (Logo is TGPBitmap) and (Logo.GetWidth<=480) and (Logo.GetHeight<=720) then Tile := TGPBitmap(Logo)
+  else if not FPosterCache.TryGetValue(Name,Tile) then
+  begin
+    EvictPosterRaster(Url);
+    if not Poster then Tile := TrimmedLogoBitmap(Logo)
+    else
+    begin
+      var Down: Single := Min(1.0,Min(440/Logo.GetWidth,660/Logo.GetHeight));
+      Tile := TGPBitmap.Create(Max(1,Round(Logo.GetWidth*Down)),Max(1,Round(Logo.GetHeight*Down)),PixelFormat32bppARGB);
+      var Raster := TGPGraphics.Create(Tile);
+      try
+        Raster.Clear(0);
+        Raster.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+        Raster.SetPixelOffsetMode(PixelOffsetModeHalf);
+        Raster.DrawImage(Logo,0,0,Integer(Tile.GetWidth),Integer(Tile.GetHeight));
+      finally Raster.Free; end;
+    end;
+    FPosterCache.Add(Name,Tile);
+  end;
+  var TW: Single := Tile.GetWidth; var TH: Single := Tile.GetHeight;
+  if (TW<1) or (TH<1) then Exit;
+  var Look := LookOf(Name,Tile);
+  var Contain: Single := Min(Art.Width/TW,Art.Height/TH);
+  var Cover: Single := Max(Art.Width/TW,Art.Height/TH);
+  var Beside := Art.Width*TH>Art.Height*TW; // free room left and right of it
+  var Place := Art;
+  var Round_ := Radius;
+  var Fit := Contain;
+  if (Look.Solid or Poster) and (Contain/Cover>=IfThen(Poster,78,91)/100) then Fit := Cover
+  else if Look.Solid and (Beside and Look.WideOn or not Beside and Look.TallOn) and (Contain<=2.6) then
+  begin
+    ShapePath(Art,Radius,0);
+    DrawEdgeBackdrop(G,Url,Tile,MakeRect(0,0,Integer(Tile.GetWidth),Integer(Tile.GetHeight)),Art,Beside);
+    Round_ := -1;
+  end
+  else
+  begin
+    var Colour := Max(GetRValue(Look.Tone),Max(GetGValue(Look.Tone),GetBValue(Look.Tone)))-
+      Min(GetRValue(Look.Tone),Min(GetGValue(Look.Tone),GetBValue(Look.Tone)));
+    var Plate := MixColor(DP_COLOR_ELEVATED,Look.Tone,IfThen(Colour<24,14,34)/100); // a white sign makes no grey tile
+    // A dark sign needs a light tile and the other way round.
+    if not Look.Solid then
+      if (Look.Light<72) and not PlayerLightTheme then Plate := MixColor(RGB(204,208,214),Look.Tone,0.12)
+      else if (Look.Light>196) and PlayerLightTheme then Plate := MixColor(RGB(74,80,90),Look.Tone,0.12);
+    ShapePath(Art,Radius,0);
+    var Shade := TGPLinearGradientBrush.Create(MakePoint(Art.Left,Art.Top-1),MakePoint(Art.Left,Art.Bottom+1),
+      MakeGDIColor(MixColor(Plate,clWhite,0.05)),MakeGDIColor(MixColor(Plate,clBlack,0.14)));
+    try G.FillPath(Shade,FPath); finally Shade.Free; end;
+    var RoomX: Single := Art.Width*IfThen(Look.Solid,90,76)/100;
+    var RoomY: Single := Art.Height*IfThen(Look.Solid,86,70)/100;
+    Fit := Min(2.4,Min(RoomX/TW,RoomY/TH));
+    Round_ := IfThen(Look.Solid,Max(S(4),Radius*3 div 4),0);
+  end;
+  var W: Single := TW*Fit; var H: Single := TH*Fit;
+  var X: Single := Art.Left+(Art.Width-W)/2; var Y: Single := Art.Top+(Art.Height-H)/2;
+  if Fit<>Cover then
+    Place := Rect(Round(X),Round(Y),Round(X+W),Round(Y+H));
+  IntersectRect(Place,Place,Art);
+  if Place.IsEmpty then Exit;
+  G.SetInterpolationMode(InterpolationModeHighQualityBilinear);
+  if Round_=0 then
+  begin
+    G.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+    Exit(G.DrawImage(Tile,MakeRect(X,Y,W,H))=Ok);
+  end;
+  var SavedClip := G.Save;
+  var Brush := TGPTextureBrush.Create(Tile,WrapModeTileFlipXY);
+  try
+    if Round_<0 then
+    begin
+      // The outline of the tile, only as far as the picture goes.
+      G.SetClip(MakeRect(Place.Left,Place.Top,Place.Width,Place.Height),CombineModeIntersect);
+      ShapePath(Art,Radius,0);
+    end
+    else ShapePath(Place,Round_,0);
+    Brush.ScaleTransform((Place.Width+IfThen(Fit=Cover,W-Place.Width,0))/TW,(Place.Height+IfThen(Fit=Cover,H-Place.Height,0))/TH);
+    if Fit=Cover then Brush.TranslateTransform(X,Y,MatrixOrderAppend)
+    else Brush.TranslateTransform(Place.Left,Place.Top,MatrixOrderAppend);
+    Result := G.FillPath(Brush,FPath)=Ok;
+  finally
+    Brush.Free;
+    G.Restore(SavedClip);
+  end;
 end;
 
 procedure TIPTVStudioSurface.DrawCardCore(G: TGPGraphics; Target: TCanvas;
@@ -2450,148 +3394,36 @@ var
   Art, LabelR, BadgeR, HeartR: TRect;
   Logo: TGPImage;
   HasLogo: Boolean;
-  Ratio, W, H, X, Y: Single;
-  Cached: TGPBitmap;
-  Raster: TGPGraphics;
-  Key: string;
   StarText: string;
   IsPoster: Boolean;
-  RasterW, RasterH: Integer;
-  SavedClip: GraphicsState;
 begin
   LogoDrawn := False;
-  if (Index < 0) or (Index >= FHost.FFilteredChannels.Count) then Exit;
-  Channel := FHost.FFilteredChannels[Index];
-  IsPoster := not SameText(ClassifyMediaKind(Channel),'Live TV');
-  if Index=FHost.lstChannels.ItemIndex then
-    RoundRect(G,R,S(13),DP_COLOR_HOVER)
-  else if FHoverCard=Index then
-    RoundRect(G,R,S(13),DP_COLOR_HOVER,DP_COLOR_BORDER)
-  else
-    RoundRect(G,R,S(13),DP_COLOR_ELEVATED,DP_COLOR_BORDER);
-  Art := Rect(R.Left+S(5),R.Top+S(5),R.Right-S(5),R.Bottom-S(27));
-  var ArtRadius := S(13);
-  if not IsPoster then Art := Rect(R.Left,R.Top,R.Right,R.Bottom-S(36));
-  if IsPoster then
+  if (FShelfChannel=nil) and ((Index < 0) or (Index >= FHost.FFilteredChannels.Count)) then Exit;
+  Channel := FShelfChannel;
+  if Channel=nil then Channel := FHost.FFilteredChannels[Index];
+  if (Channel=FHost.FIndexedPlaceholder) and (Channel.Name=Translate('Loading...')) then
   begin
-    Art := Rect(R.Left,R.Top,R.Right,R.Bottom-S(38));
-    ArtRadius := S(13);
+    BoneCard(G,R,not SameText(ClassifyMediaKind(Channel),'Live TV'),TilesShown);
+    Exit;
   end;
+  var Hot := (FHoverCard=Index) and (FShelfChannel=nil) or (FHoverShelf=Index) and (FShelfChannel<>nil);
+  var Chosen := (FShelfChannel=nil) and (FHost.FSection<>0) and (Index=FHost.lstChannels.ItemIndex);
+  IsPoster := not SameText(ClassifyMediaKind(Channel),'Live TV');
+  // One calm step for the pointer, one for the choice; never an outline.
+  if Chosen then RoundRect(G,R,S(12),SelectedFill(Ord(Hot)))
+  else if Hot then RoundRect(G,R,S(12),MixColor(DP_COLOR_ELEVATED,DP_COLOR_TEXT,0.06))
+  else RoundRect(G,R,S(12),DP_COLOR_ELEVATED);
+  var Tiled := TilesShown and (FShelfChannel=nil);
+  var K := R.Width; // all of the card grows with it
+  if Tiled then Art := TilePicture(R,IsPoster)
+  else Art := Rect(R.Left+S(6),R.Top+S(6),R.Right-S(6),R.Bottom-CS(36,K));
+  var ArtRadius := S(8);
   if Art.Height <= 0 then Exit;
   Logo := nil;
   if Assigned(FHost.FLogoCache) and (Channel.LogoUrl<>'') then
     FHost.FLogoCache.TryGetValue(Channel.LogoUrl,Logo);
   HasLogo := Assigned(Logo) and (Logo.GetWidth > 0) and (Logo.GetHeight > 0);
-  if not HasLogo then
-    RoundRect(G,Art,ArtRadius,DP_COLOR_BG);
-  var CoverRaster: TGPBitmap := nil;
-  if HasLogo and not IsPoster then
-  begin
-    // Live logos: drop uniform white/black/transparent margins once (cached),
-    // so the artwork fills the card instead of showing the logo's own frame.
-    if not FPosterCache.TryGetValue(Channel.LogoUrl + '|live-cover',CoverRaster) then
-    begin
-      EvictPosterRaster(Channel.LogoUrl);
-      CoverRaster := TrimmedLogoBitmap(Logo);
-      FPosterCache.Add(Channel.LogoUrl + '|live-cover',CoverRaster);
-    end;
-    Logo := CoverRaster;
-  end;
-  if HasLogo then
-  begin
-    RasterW := 320;
-    RasterH := 480;
-    Key := Channel.LogoUrl + '|poster-fit';
-    if not IsPoster then
-    begin
-      RasterH := 216;
-      Key := Channel.LogoUrl + '|live-fit';
-    end;
-    if not FPosterCache.TryGetValue(Key,Cached) then
-    begin
-      EvictPosterRaster(Channel.LogoUrl);
-      Cached := TGPBitmap.Create(RasterW,RasterH,PixelFormat32bppARGB);
-      Raster := TGPGraphics.Create(Cached);
-      try
-        Raster.Clear(0);
-        Ratio := Min(RasterW/Logo.GetWidth,RasterH/Logo.GetHeight);
-        W := Logo.GetWidth*Ratio;
-        H := Logo.GetHeight*Ratio;
-        X := (RasterW-W)/2;
-        Y := (RasterH-H)/2;
-        Raster.SetInterpolationMode(InterpolationModeHighQualityBicubic);
-        Raster.DrawImage(Logo,X,Y,W,H);
-      finally
-        Raster.Free;
-      end;
-      FPosterCache.Add(Key,Cached);
-    end;
-    var ArtBackground := DP_COLOR_BG;
-    if not IsPoster then ArtBackground := DP_COLOR_ELEVATED;
-    RoundRect(G,Art,ArtRadius,ArtBackground);
-    SavedClip := G.Save;
-    try
-      // Live channel logos fill the whole artwork area by default (cover).
-      // The blurred backdrop is only a fallback for logos that are too small
-      // (would be upscaled past 2.5x) or whose shape would be visibly cropped:
-      // a logo is never cut (owner report: square UCL/sport logos lost their
-      // top and bottom); only near-matching shapes (<=8% loss) fill the card.
-      var CoverFit := Max(Art.Width/Logo.GetWidth,Art.Height/Logo.GetHeight);
-      var ContainFit := Min(Art.Width/Logo.GetWidth,Art.Height/Logo.GetHeight);
-      if not IsPoster and (CoverFit <= 2.5) and (ContainFit/CoverFit >= 0.92) then
-      begin
-        // Transparent logo areas show the blurred logo, never a flat colour.
-        DrawLogoBackdrop(G,Channel.LogoUrl,Logo,Art);
-        Ratio := Max(Art.Width/CoverRaster.GetWidth,Art.Height/CoverRaster.GetHeight);
-        W := CoverRaster.GetWidth*Ratio;
-        H := CoverRaster.GetHeight*Ratio;
-        X := Art.Left+(Art.Width-W)/2;
-        Y := Art.Top+(Art.Height-H)/2;
-        G.SetInterpolationMode(InterpolationModeHighQualityBilinear);
-        var CoverTexture := TGPTextureBrush.Create(CoverRaster,WrapModeTileFlipXY);
-        try
-          CoverTexture.ScaleTransform(Ratio,Ratio);
-          CoverTexture.TranslateTransform(X,Y,MatrixOrderAppend);
-          LogoDrawn := G.FillPath(CoverTexture,FPath)=Ok;
-        finally
-          CoverTexture.Free;
-        end;
-      end
-      else
-      begin
-      var Fit := ContainFit;
-      var GapTolerance := S(4);
-      if not IsPoster then GapTolerance := 1;
-      if (Logo.GetWidth*Fit < Art.Width-GapTolerance) or
-         (Logo.GetHeight*Fit < Art.Height-GapTolerance) or
-         (not IsPoster and (Fit > 1.5)) then
-      begin
-        // Blend unused artwork space into a soft, theme-tinted backdrop.
-        DrawLogoBackdrop(G,Channel.LogoUrl,Logo,Art);
-      end;
-      var RasterScale := Min(RasterW/Logo.GetWidth,RasterH/Logo.GetHeight);
-      Ratio := Fit/RasterScale;
-      W := Cached.GetWidth*Ratio;
-      H := Cached.GetHeight*Ratio;
-      X := Art.Left+(Art.Width-W)/2;
-      Y := Art.Top+(Art.Height-H)/2;
-      G.SetInterpolationMode(InterpolationModeHighQualityBilinear);
-      // Fill the antialiased artwork path instead of clipping a bitmap to a
-      // jagged GDI+ region. Restrict the texture to its single fitted tile.
-      G.SetClip(MakeRect(X,Y,W,H),CombineModeIntersect);
-      var ArtTexture := TGPTextureBrush.Create(Cached,WrapModeTileFlipXY);
-      try
-        ArtTexture.ScaleTransform(Ratio,Ratio);
-        ArtTexture.TranslateTransform(X,Y,MatrixOrderAppend);
-        LogoDrawn := G.FillPath(ArtTexture,FPath)=Ok;
-      finally
-        ArtTexture.Free;
-      end;
-      end;
-    finally
-      G.Restore(SavedClip);
-    end;
-  end
+  if HasLogo then LogoDrawn := DrawPicture(G,Channel.LogoUrl,Logo,Art,ArtRadius,IsPoster)
   else if Channel.LogoUrl <> '' then
   begin
     if FHost.ArtworkIsLoading(Channel.LogoUrl) then
@@ -2601,46 +3433,49 @@ begin
       DrawArtworkShimmer(G,Art);
     end
     else
-      TextAtCanvas(Target,Translate(ClassifyMediaKind(Channel)),Art,8,DP_COLOR_MUTED,False,True);
+      DrawNameArt(G,Target,Channel.Name,Art,ArtRadius);
   end
-  else TextAtCanvas(Target, Translate(ClassifyMediaKind(Channel)),Art,8,DP_COLOR_MUTED,False,True);
-  LabelR := Rect(R.Left+S(10),Art.Bottom+S(6),R.Right-S(10),R.Bottom-S(7));
-  if not IsPoster then
-    LabelR := Rect(LabelR.Left,Art.Bottom+S(2),LabelR.Right,R.Bottom-S(8));
-  TextAtCanvas(Target, Channel.Name,LabelR,IfThen(IsPoster,9,10),DP_COLOR_TEXT,Index=FHost.lstChannels.ItemIndex,
-    IsPoster);
-  if IsPoster and (Channel.Rating > 0) then
+  else DrawNameArt(G,Target,Channel.Name,Art,ArtRadius);
+  if Hot then
+  begin
+    // Played by one press on the disc in the middle.
+    var DiscSize := CS(IfThen(Tiled,36,42),K);
+    var Disc := Bounds(Art.CenterPoint.X-DiscSize div 2,Art.CenterPoint.Y-DiscSize div 2,DiscSize,DiscSize);
+    // The same quiet glass as the quality chip, a little firmer under the pointer.
+    RoundRect(G,Disc,DiscSize div 2,clBlack,clNone,IfThen(FHoverPlay,175,130));
+    DrawUiGlyph(G,ugPlaySolid,Disc.CenterPoint.X+S(1),Disc.CenterPoint.Y,DiscSize*18 div 42,MakeColor(IfThen(FHoverPlay,255,225),255,255,255));
+  end;
+  if Tiled then DrawTileWords(G,Target,Channel,R,Art)
+  else
+  begin
+    LabelR := Rect(R.Left+S(10),Art.Bottom+S(2),R.Right-S(10),R.Bottom-S(3));
+    TextAtCanvas(Target, Channel.Name,LabelR,CardPt(9,K),DP_COLOR_TEXT,Chosen,IsPoster);
+  end;
+  if not Tiled and IsPoster and (Channel.Rating > 0) then
   begin
     BadgeR := CardActionRect(R,False);
     var Gold := RGB(248,201,93);
-    RoundRect(G,BadgeR,S(10),RGB(28,25,19),clNone,205);
+    RoundRect(G,BadgeR,CS(10,K),RGB(28,25,19),clNone,205);
     StarText := FormatFloat('0.0',Channel.Rating, TFormatSettings.Invariant);
-    DrawPremiumGlyph(G, pgStar, BadgeR.Left+S(13),
-      (BadgeR.Top+BadgeR.Bottom)/2, S(12),
+    DrawPremiumGlyph(G, pgStar, BadgeR.Left+CS(13,K),
+      (BadgeR.Top+BadgeR.Bottom)/2, CS(12,K),
       MakeGDIColor(Gold), True);
-    TextAtCanvas(Target, StarText,Rect(BadgeR.Left+S(22),BadgeR.Top,
-      BadgeR.Right-S(3),BadgeR.Bottom),8,Gold,True,True);
+    TextAtCanvas(Target, StarText,Rect(BadgeR.Left+CS(22,K),BadgeR.Top,
+      BadgeR.Right-S(3),BadgeR.Bottom),CardPt(8,K),Gold,True,True);
   end;
-  if not IsPoster and (Channel.QualityRank>=2) then
+  if not Tiled and not IsPoster and (Channel.QualityRank>=2) then
   begin
-
+    // Quiet glass on the picture; the name keeps its whole line.
     BadgeR := CardActionRect(R,False);
-    BadgeR.Right := BadgeR.Left+S(43);
-    RoundRect(G,BadgeR,S(10),DP_COLOR_BG,clNone,158);
-    TextAtCanvas(Target,Channel.QualityLabel,BadgeR,8,DP_COLOR_TEXT,True,True);
+    BadgeR.Right := BadgeR.Left+CS(43,K);
+    RoundRect(G,BadgeR,CS(6,K),clBlack,clNone,130);
+    TextAtCanvas(Target,Channel.QualityLabel,BadgeR,CardPt(8,K),clWhite,True,True);
   end;
-  if (Index = FHost.lstChannels.ItemIndex) or (Index = FHoverCard) then
-  begin
-    var Center := R.CenterPoint.X;
-    var Opacity := 150;
-    if Index = FHost.lstChannels.ItemIndex then Opacity := 255;
-    RoundRect(G, Rect(Center-S(9), R.Bottom-S(5), Center+S(9), R.Bottom-S(3)),
-      S(2), DP_COLOR_MUTED, clNone, Opacity);
-  end;
+  // The heart waits for the pointer unless it is already given.
+  if (FShelfChannel<>nil) or not (Hot or Channel.IsFavorite) then Exit;
   HeartR := CardActionRect(R,True);
-  var HeartHot := (FHoverCard=Index) and FHoverHeart;
-  var HeartSize := S(17);
-  if HeartHot then HeartSize := S(19);
+  var HeartHot := Hot and FHoverHeart;
+  var HeartSize := CS(IfThen(HeartHot,19,17),K);
   // The heart sits on the artwork. Light theme draws its dark glyph on a soft
   // white disc so it stays readable on dark posters; dark keeps its look.
   if PlayerLightTheme then
@@ -2655,127 +3490,290 @@ begin
       (HeartR.Top+HeartR.Bottom)/2,HeartSize,MakeGDIColor(RGB(231,49,73)),True)
   else
     DrawPremiumGlyph(G,pgHeart,(HeartR.Left+HeartR.Right)/2,
-      (HeartR.Top+HeartR.Bottom)/2,HeartSize,MakeGDIColor(DP_COLOR_TEXT));
+      (HeartR.Top+HeartR.Bottom)/2,HeartSize,MakeGDIColor(IfThen(PlayerLightTheme,DP_COLOR_TEXT,clWhite)));
+end;
+
+// Instead of a missing picture: the first letters on a quiet colour that
+// belongs to the name.
+procedure TIPTVStudioSurface.DrawNameArt(G: TGPGraphics; Target: TCanvas; const Name: string; const Art: TRect; Radius: Integer);
+
+  function Tone(Hue: Single; Light: Single): TColor;
+    function Part(Shift: Single): Byte;
+    begin
+      var X := Frac(Hue+Shift)*6;
+      var V := EnsureRange(Abs(X-3)-1,0.0,1.0);
+      Result := Round(255*EnsureRange(Light*(0.68+0.32*V*1.6),0,1));
+    end;
+  begin
+    Result := RGB(Part(0),Part(2/3),Part(1/3));
+  end;
+
+begin
+  var Sum: Cardinal := 7;
+  for var Letter in Name do Sum := (Sum*31+Ord(Letter)) and $FFFFFF;
+  var Hue: Single := (Sum mod 360)/360;
+  var High_ := IfThen(PlayerLightTheme,86,34)/100;
+  ShapePath(Art,Radius,0);
+  var Shade := TGPLinearGradientBrush.Create(MakePoint(Art.Left,Art.Top-1),MakePoint(Art.Left,Art.Bottom+1),
+    MakeGDIColor(Tone(Hue,High_)),MakeGDIColor(Tone(Hue,High_*IfThen(PlayerLightTheme,88,58)/100)));
+  try G.FillPath(Shade,FPath); finally Shade.Free; end;
+  var Letters := '';
+  var Fresh := True;
+  for var Letter: Char in Name do
+  begin
+    if Letter.IsLetter and Fresh then Letters := Letters+Letter.ToUpper;
+    Fresh := not Letter.IsLetterOrDigit;
+    if Length(Letters)=2 then Break;
+  end;
+  if Letters='' then Letters := Copy(Trim(Name),1,2);
+  TextAtCanvas(Target,Letters,Art,IfThen(Art.Height>S(130),26,20),IfThen(PlayerLightTheme,RGB(70,78,88),RGB(214,220,228)),True,True);
+end;
+
+// A pane of glass: a little lighter towards its top, without a rim or a
+// shadow on dark (owner). Leaves its shape in FPath.
+procedure TIPTVStudioSurface.DrawGlass(G: TGPGraphics; const R: TRect; Radius: Integer; Lit: Boolean);
+begin
+  if PlayerLightTheme then
+  begin
+    ShapePath(R,Radius,0.5);
+    FBrush.SetColor(MakeGDIColor(IfThen(Lit,DP_COLOR_HOVER,DP_COLOR_ELEVATED)));
+    G.FillPath(FBrush,FPath);
+    FPen.SetColor(CardLine);
+    FPen.SetWidth(1);
+    G.DrawPath(FPen,FPath);
+    Exit;
+  end;
+  RoundRect(G,R,Radius,IfThen(Lit,DP_COLOR_HOVER,DP_COLOR_ELEVATED),clNone);
+  var Shine := TGPLinearGradientBrush.Create(MakePoint(R.Left,R.Top-1),MakePoint(R.Left,R.Bottom+1),
+    MakeGDIColor(clWhite,13),MakeGDIColor(clWhite,0));
+  try G.FillPath(Shine,FPath); finally Shine.Free; end;
+end;
+
+// What was watched last, on frosted glass over its own picture.
+procedure TIPTVStudioSurface.DrawContinue(G: TGPGraphics; const Hero: TRect);
+begin
+  var Channel := FHost.FFeaturedChannel;
+  var Logo: TGPImage := nil;
+  if (Channel.LogoUrl<>'') and Assigned(FHost.FLogoCache) then FHost.FLogoCache.TryGetValue(Channel.LogoUrl,Logo);
+  if (Logo<>nil) and ((Logo.GetWidth=0) or (Logo.GetHeight=0)) then Logo := nil;
+  if (Logo=nil) and (Channel.LogoUrl<>'') then FHost.EnsureChannelLogoAsync(Channel.LogoUrl);
+  if Logo=nil then DrawGlass(G,Hero,S(16),False);
+  if Logo<>nil then
+  begin
+    var Key := Format('%s|%dx%d|%d%d',[Channel.LogoUrl,Hero.Width,Hero.Height,Ord(FHoverContinue),Ord(PlayerLightTheme)]);
+    if Key<>FFrostKey then
+    begin
+      // Down to a few points and up again in two steps: out of focus, for
+      // next to nothing.
+      FreeAndNil(FFrost);
+      FFrostKey := Key;
+      var Tiny := TGPBitmap.Create(14,5,PixelFormat32bppPARGB);
+      var Middle := TGPBitmap.Create(112,40,PixelFormat32bppPARGB);
+      try
+        var Part: Single := Min(Logo.GetHeight,Logo.GetWidth*Hero.Height/Hero.Width);
+        var Shrink := TGPGraphics.Create(Tiny);
+        try
+          Shrink.Clear(MakeGDIColor(DP_COLOR_ELEVATED));
+          Shrink.SetInterpolationMode(InterpolationModeHighQualityBilinear);
+          Shrink.DrawImage(Logo,MakeRect(Single(0),0,14,5),0,(Logo.GetHeight-Part)/2,Logo.GetWidth,Part,UnitPixel);
+        finally Shrink.Free; end;
+        // Larger than its place each time: the soft rim of a stretch stays out.
+        var Grow := TGPGraphics.Create(Middle);
+        try
+          Grow.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+          Grow.SetPixelOffsetMode(PixelOffsetModeHalf);
+          Grow.DrawImage(Tiny,MakeRect(Single(-20),-16,152,72));
+        finally Grow.Free; end;
+        FFrost := TGPBitmap.Create(Hero.Width,Hero.Height,PixelFormat32bppPARGB);
+        Grow := TGPGraphics.Create(FFrost);
+        // Calm under the words, clearer towards the far end.
+        var A := 244; var B := IfThen(FHoverContinue,160,188);
+        if PlayerIsArabic then begin A := B; B := 244; end;
+        var Veil := TGPLinearGradientBrush.Create(MakePoint(-1,0),MakePoint(Hero.Width+1,0),
+          MakeGDIColor(DP_COLOR_ELEVATED,A),MakeGDIColor(DP_COLOR_ELEVATED,B));
+        try
+          Grow.Clear(MakeGDIColor(DP_COLOR_ELEVATED));
+          Grow.SetInterpolationMode(InterpolationModeHighQualityBilinear);
+          Grow.SetPixelOffsetMode(PixelOffsetModeHalf);
+          Grow.DrawImage(Middle,MakeRect(Single(-Hero.Width/28),-Hero.Height/10,Hero.Width*30/28,Hero.Height*12/10));
+          Grow.FillRectangle(Veil,0,0,Hero.Width,Hero.Height);
+        finally Veil.Free; Grow.Free; end;
+      finally Middle.Free; Tiny.Free; end;
+    end;
+    // Filled once: no trace of the picture around the corners.
+    ShapePath(Hero,S(16),0);
+    var Picture := TGPTextureBrush.Create(FFrost,WrapModeTileFlipXY);
+    try
+      Picture.TranslateTransform(Hero.Left,Hero.Top);
+      G.FillPath(Picture,FPath);
+    finally Picture.Free; end;
+  end;
+
+  var Art := HomeHeroArtRect;
+  if (Logo=nil) and FHost.ArtworkIsLoading(Channel.LogoUrl) then Bone(G,Art,S(9))
+  else if Logo=nil then DrawNameArt(G,FBuffer.Canvas,Channel.Name,Art,S(9))
+  else
+    DrawPicture(G,Channel.LogoUrl,Logo,Art,S(9),not SameText(ClassifyMediaKind(Channel),'Live TV'));
+
+  // The round button at the far end.
+  var Disc := Side(Hero,Hero.Width-S(24+52),(Hero.Height-S(52)) div 2,S(52),S(52));
+  if FHoverContinue then
+  begin
+    var Halo := Disc;
+    InflateRect(Halo,S(6),S(6));
+    RoundRect(G,Halo,S(32),DP_COLOR_ACCENT,clNone,52);
+  end;
+  RoundRect(G,Disc,S(26),DP_COLOR_ACCENT,clNone);
+  DrawUiGlyph(G,ugPlaySolid,Disc.CenterPoint.X+S(1),Disc.CenterPoint.Y,S(24),MakeGDIColor(DP_COLOR_BG));
+
+  var From := S(14)+Art.Width+S(20);
+  var Wide := Hero.Width-From-S(24+52+20);
+  var Meta := FHost.FHeroMeta.Caption;
+  if Meta='' then Meta := Channel.Synopsis;
+  if Meta='' then Meta := Channel.Group;
+  var Done: Double := 0;
+  if Channel.Indexed and (Channel.LibraryEntry.DurationMS>0) then
+    Done := EnsureRange(Channel.LibraryEntry.PositionMS/Channel.LibraryEntry.DurationMS,0.0,1.0);
+  var Y := (Hero.Height-S(74+IfThen(Done>0,16,0))) div 2;
+  TextAt(Translate('Continue watching'),Side(Hero,From,Y,Wide,S(20)),9,DP_COLOR_ACCENT);
+  TextAt(Channel.Name,Side(Hero,From,Y+S(20),Wide,S(32)),15,DP_COLOR_TEXT,True);
+  TextAt(Meta,Side(Hero,From,Y+S(52),Wide,S(20)),9,DP_COLOR_MUTED);
+  if Done>0 then
+  begin
+    var Line := Min(Wide,S(320));
+    RoundRect(G,Side(Hero,From,Y+S(82),Line,S(4)),S(2),DP_COLOR_TEXT,clNone,44);
+    RoundRect(G,Side(Hero,From,Y+S(82),Max(S(4),Round(Line*Done)),S(4)),S(2),DP_COLOR_ACCENT,clNone);
+  end;
 end;
 
 procedure TIPTVStudioSurface.DrawHome(G: TGPGraphics);
-var Hero,R,Title: TRect; Selected: Boolean;
+var Hero,R: TRect; Selected: Boolean;
 begin
+  CollectHome;
   Hero := HomeHeroRect;
-  RoundRect(G,Hero,S(13),DP_COLOR_ELEVATED,DP_COLOR_BORDER);
-  Title := Rect(Hero.Left+S(16),Hero.Top+S(10),Hero.Right-S(16),Hero.Top+S(47));
-  if Assigned(FHost.FFeaturedChannel) then
+  var Banner := FHomeBanner;
+  for var I := 0 to 2 do
   begin
-    var Channel := FHost.FFeaturedChannel;
-    // Artwork of the last watched item (channel logo or poster) on a soft
-    // accent glow at the far side; title, details and the action on the near side.
-    var Art := HomeHeroArtRect;
-    var State := G.Save;
-    try
-      FClipPath.Reset;
-      FClipPath.AddRectangle(MakeRect(Hero.Left+1,Hero.Top+1,Hero.Width-2,Hero.Height-2));
-      G.SetClip(FClipPath,CombineModeIntersect);
-      var GlowX: Single := Art.CenterPoint.X;
-      var GlowY: Single := Art.CenterPoint.Y;
-      var GlowR: Single := Art.Height*1.05;
-      var GlowPath := TGPGraphicsPath.Create;
-      try
-        GlowPath.AddEllipse(GlowX-GlowR,GlowY-GlowR,GlowR*2,GlowR*2);
-        var Glow := TGPPathGradientBrush.Create(GlowPath);
-        try
-          var Edge: array[0..0] of TGPColor;
-          Edge[0] := MakeGDIColor(DP_COLOR_ACCENT,0);
-          var Count := 1;
-          Glow.SetCenterColor(MakeGDIColor(DP_COLOR_ACCENT,86));
-          Glow.SetSurroundColors(@Edge[0],Count);
-          G.FillPath(Glow,GlowPath);
-        finally Glow.Free; end;
-      finally GlowPath.Free; end;
-      var Logo: TGPImage := nil;
-      if (Channel.LogoUrl<>'') and Assigned(FHost.FLogoCache) then
-        FHost.FLogoCache.TryGetValue(Channel.LogoUrl,Logo);
-      if Assigned(Logo) and (Logo.GetWidth>0) and (Logo.GetHeight>0) then
-      begin
-        // Same margin-free raster as the live cards, shown as a floating tile
-        // (rounded, soft shadow, hairline edge) over the glow.
-        var Tile: TGPBitmap;
-        if not FPosterCache.TryGetValue(Channel.LogoUrl + '|live-cover',Tile) then
-        begin
-          EvictPosterRaster(Channel.LogoUrl);
-          Tile := TrimmedLogoBitmap(Logo);
-          FPosterCache.Add(Channel.LogoUrl + '|live-cover',Tile);
-        end;
-        var Box := Art;
-        InflateRect(Box,-S(10),-S(8));
-        var Scale: Single := Min(Box.Width/Tile.GetWidth,Box.Height/Tile.GetHeight);
-        var W := Round(Tile.GetWidth*Scale);
-        var H := Round(Tile.GetHeight*Scale);
-        var TileR := Rect(Box.CenterPoint.X-W div 2,Box.CenterPoint.Y-H div 2,
-          Box.CenterPoint.X-W div 2+W,Box.CenterPoint.Y-H div 2+H);
-        var Radius := Min(S(12),Min(W,H) div 4);
-        for var Layer := 3 downto 1 do
-        begin
-          var Shadow := TileR;
-          InflateRect(Shadow,S(Layer*2),S(Layer*2));
-          OffsetRect(Shadow,0,S(3));
-          RoundRect(G,Shadow,Radius+S(Layer*2),clBlack,clNone,22);
-        end;
-        RoundRect(G,TileR,Radius,DP_COLOR_ELEVATED,clNone,0);
-        var Brush := TGPTextureBrush.Create(Tile,WrapModeClamp);
-        try
-          Brush.ScaleTransform(W/Tile.GetWidth,H/Tile.GetHeight);
-          Brush.TranslateTransform(TileR.Left,TileR.Top,MatrixOrderAppend);
-          G.SetInterpolationMode(InterpolationModeHighQualityBicubic);
-          G.FillPath(Brush,FPath);
-        finally Brush.Free; end;
-        RoundRect(G,TileR,Radius,DP_COLOR_ELEVATED,DP_COLOR_BORDER,0);
-      end
-      else
-      begin
-        if Channel.LogoUrl<>'' then FHost.EnsureChannelLogoAsync(Channel.LogoUrl);
-        DrawPremiumGlyph(G,pgTV,GlowX,GlowY,S(34),MakeGDIColor(DP_COLOR_MUTED));
-      end;
-    finally
-      G.Restore(State);
-    end;
-    if PlayerIsArabic then Title := Rect(Art.Right+S(12),Hero.Top+S(10),Hero.Right-S(20),Hero.Top+S(40))
-    else Title := Rect(Hero.Left+S(20),Hero.Top+S(10),Art.Left-S(12),Hero.Top+S(40));
-    TextAt(Channel.Name,Title,14,DP_COLOR_TEXT,True);
-    var Meta := FHost.FHeroMeta.Caption;
-    if Meta = '' then Meta := Channel.Synopsis;
-    if Meta = '' then Meta := Channel.Group;
-    TextAt(Meta,Rect(Title.Left,Title.Bottom-S(2),Title.Right,Title.Bottom+S(16)),9,DP_COLOR_MUTED);
-    R := HomeContinueRect;
-    RoundRect(G,R,S(8),DP_COLOR_ACCENT,clNone,IfThen(FHoverContinue,255,232));
-    var IconX := R.Left+S(18);
-    var CaptionRect := Rect(R.Left+S(32),R.Top,R.Right-S(10),R.Bottom);
-    if PlayerIsArabic then
+    if Banner.IsEmpty then Break;
+    R := BannerCard(I);
+    DrawGlass(G,R,S(14),FHoverBanner=I);
+    // Its sign once more, faint, whole and clear of every edge.
+    if R.Width>=S(236) then
     begin
-      IconX := R.Right-S(18);
-      CaptionRect := Rect(R.Left+S(10),R.Top,R.Right-S(32),R.Bottom);
+      var Ghost := Side(R,R.Width-S(18+44),(R.Height-S(44)) div 2,S(44),S(44));
+      DrawUiGlyph(G,SectionGlyphs[I+1],Ghost.CenterPoint.X,Ghost.CenterPoint.Y,S(42),
+        MakeGDIColor(DP_COLOR_TEXT,IfThen(FHoverBanner=I,44,24)));
     end;
-    DrawPremiumGlyph(G,pgPlay,IconX,R.CenterPoint.Y,S(13),MakeGDIColor(DP_COLOR_BG),True);
-    TextAt(Translate('Continue watching'),CaptionRect,9,DP_COLOR_BG,True,True);
+    var Badge := Side(R,S(14),(R.Height-S(44)) div 2,S(44),S(44));
+    RoundRect(G,Badge,S(12),DP_COLOR_ACCENT,clNone,IfThen(FHoverBanner=I,44,28));
+    DrawUiGlyph(G,SectionGlyphs[I+1],Badge.CenterPoint.X,Badge.CenterPoint.Y,S(23),MakeGDIColor(DP_COLOR_ACCENT));
+    var Words := Side(R,S(70),0,R.Width-S(78),R.Height);
+    var Middle := R.CenterPoint.Y;
+    if (FHomeCounts[I+1]>0) or ShelfComing or (FHost.FStalkerPortal<>'') then
+    begin
+      TextAt(Translate(RailNames[I+1]),Rect(Words.Left,Middle-S(22),Words.Right,Middle+S(3)),11,DP_COLOR_TEXT,True);
+      var Number: string := #$2026;
+      if (FHomeCounts[I+1]=0) and ((FHost.FRequest<>nil) or FHost.FCachePreparing) then
+      begin
+        Bone(G,Side(Words,0,Words.Height div 2+S(7),S(46),S(9)),S(4));
+        Number := '';
+      end;
+      if FHomeCounts[I+1]>0 then Number := FormatFloat('#,##0',FHomeCounts[I+1],TFormatSettings.Invariant);
+      TextAt(Number,Rect(Words.Left,Middle+S(1),Words.Right,Middle+S(21)),9,DP_COLOR_MUTED);
+    end
+    else TextAt(Translate(RailNames[I+1]),Words,11,DP_COLOR_TEXT,True);
+  end;
+  if not FHomeShelf.IsEmpty then
+  begin
+    TextAt(Translate('Start with a channel'),Rect(FHomeShelf.Left,FHomeShelf.Top,FHomeShelf.Right,FHomeShelf.Top+S(26)),11,DP_COLOR_TEXT,True);
+    for var I := 0 to High(FShelf) do
+    begin
+      R := ShelfCard(I);
+      if R.IsEmpty then Break;
+      if FShelf[I]>=FHost.FChannels.Count then Break;
+      FShelfChannel := FHost.FChannels[FShelf[I]];
+      try
+        if (FShelfChannel.LogoUrl<>'') and ((FHost.FLogoCache=nil) or not FHost.FLogoCache.ContainsKey(FShelfChannel.LogoUrl)) then
+          FHost.EnsureChannelLogoAsync(FShelfChannel.LogoUrl);
+        var Drawn: Boolean;
+        DrawCardCore(G,FBuffer.Canvas,I,R,Drawn);
+      finally FShelfChannel := nil; end;
+    end;
+    if FShelf=nil then
+      for var I := 0 to IfThen(FHost.FLiveKept>0,Min(FHost.FLiveKept,48),48)-1 do
+      begin
+        R := ShelfCard(I);
+        if R.IsEmpty then Break;
+        BoneCard(G,R,False,False);
+      end;
   end
-  // Owner: Home said "No recently viewed channels" right after Connect and
-  // then filled in. While the source is still loading, say so instead.
-  else if ((FHost.FRequest<>nil) or FHost.FCachePreparing or FHost.FIndexedCounting) and
-          (FHost.FFilteredChannels.Count=0) then
-    TextAt(Translate('Loading...'),Title,10,DP_COLOR_MUTED)
-  else TextAt(Translate('No recently viewed channels'),Title,10,DP_COLOR_MUTED);
+  else if (FShelf=nil) and FHomeTabs.IsEmpty and not Finding and (FHomeCounts[1]+FHomeCounts[2]+FHomeCounts[3]=0) then
+  begin
+    var Words := Translate('This source has no channels to show yet.');
+    if (FHost.FRequest<>nil) or FHost.FCachePreparing or FHost.FIndexedCounting then Words := Translate('Loading...');
+    TextAt(Words,Rect(Banner.Left,Banner.Bottom+S(40),Banner.Right,Banner.Bottom+S(80)),10,DP_COLOR_MUTED,False,True);
+  end;
+  if Assigned(FHost.FFeaturedChannel) and not Hero.IsEmpty then DrawContinue(G,Hero);
+  var Coming := HomeComing;
+  if Coming then
+  begin
+    DrawGlass(G,Hero,S(16),False);
+    var Art := HomeHeroArtRect;
+    Bone(G,Art,S(9));
+    var From := S(14)+Art.Width+S(20);
+    var Wide := Hero.Width-From-S(24+52+20);
+    Bone(G,Side(Hero,From,S(30),Min(Wide,S(110)),S(9)),S(4));
+    Bone(G,Side(Hero,From,S(52),Min(Wide*7 div 10,S(330)),S(15)),S(7));
+    Bone(G,Side(Hero,From,S(82),Min(Wide div 2,S(200)),S(9)),S(4));
+    Bone(G,Side(Hero,Hero.Width-S(24+52),(Hero.Height-S(52)) div 2,S(52),S(52)),S(26));
+    if FHost.FFilteredChannels.Count=0 then
+      for var I := 0 to HomeAmount-1 do
+      begin
+        R := CardRect(I,VisibleColumns);
+        if (R.Bottom>FHomeGrid.Bottom) or FHomeGrid.IsEmpty then Break;
+        BoneCard(G,R,Odd(FHost.FHomeShape+1),True);
+      end;
+  end;
+  if FHomeTabs.IsEmpty then Exit;
+  if (FHost.FFilteredChannels.Count=0) and not Coming and (FHomeGrid.Height>=S(70)) then
+  begin
+    // An empty list says what it is for.
+    R := FHomeGrid;
+    R.Bottom := Min(R.Bottom,R.Top+S(134));
+    DrawGlass(G,R,S(14),False);
+    var Mark := Side(R,S(18),(R.Height-S(48)) div 2,S(48),S(48));
+    RoundRect(G,Mark,S(13),DP_COLOR_ACCENT,clNone,28);
+    var Sign := ugHistory;
+    var Title := Translate('No recently viewed channels');
+    if FHost.FHomeFavoritesOnly then begin Sign := ugHeart; Title := Translate('No favorites yet'); end;
+    DrawUiGlyph(G,Sign,Mark.CenterPoint.X,Mark.CenterPoint.Y,S(25),MakeGDIColor(DP_COLOR_ACCENT));
+    var Line := Side(R,S(82),R.Height div 2-S(23),R.Width-S(100),S(24));
+    if not FHost.FHomeFavoritesOnly then Line.Offset(0,S(11));
+    TextAt(Title,Line,11,DP_COLOR_TEXT,True,False);
+    Line.Offset(0,S(24));
+    if FHost.FHomeFavoritesOnly then
+      TextAt(Translate('Press the heart on any card to keep it here'),Line,9,DP_COLOR_MUTED,False,False);
+  end;
+  // Two buttons, each with its sign; the filled ground slides to the chosen one.
+  FTabPill.Advance(GetTickCount64);
+  var Near := HomeTabRect(False);
+  var Far := HomeTabRect(True);
+  for var Mode := 0 to 1 do
+    RoundRect(G,HomeTabRect(Mode=1),S(17),MixColor(DP_COLOR_SURFACE,DP_COLOR_TEXT,IfThen(FHoverTab=Mode,9,4)/100));
+  var At: Single := FTabPill.Value;
+  R := Rect(Round(Near.Left+(Far.Left-Near.Left)*At),Near.Top,Round(Near.Right+(Far.Right-Near.Right)*At),Near.Bottom);
+  RoundRect(G,R,S(17),SelectedFill(Ord(FHoverTab=Ord(FHost.FHomeFavoritesOnly))));
   for var Mode := 0 to 1 do
   begin
     R := HomeTabRect(Mode=1);
     Selected := (Mode=1)=FHost.FHomeFavoritesOnly;
-    RoundRect(G,R,S(8),IfThen(Selected,DP_COLOR_HOVER,DP_COLOR_ELEVATED));
-    var Caption := Translate('Recently viewed');
-    if Mode=1 then Caption := Translate('Favorites');
-    TextAt(Caption,R,9,IfThen(Selected,DP_COLOR_TEXT,DP_COLOR_MUTED),Selected,True);
-    if Selected then
-    begin
-      var X := R.CenterPoint.X;
-      RoundRect(G,Rect(X-S(9),R.Bottom-S(4),X+S(9),R.Bottom-S(2)),S(1),DP_COLOR_MUTED);
-    end;
+    var Sign := Side(R,S(12),0,S(18),R.Height);
+    var Glyph := ugHistory;
+    if Mode=1 then Glyph := ugHeart;
+    DrawUiGlyph(G,Glyph,Sign.CenterPoint.X,Sign.CenterPoint.Y,S(17),
+      MakeGDIColor(IfThen(Selected,DP_COLOR_ACCENT,DP_COLOR_MUTED)));
+    TextAt(HomeTabCaption(Mode=1),Side(R,S(36),0,R.Width-S(46),R.Height),9,
+      IfThen(Selected or (FHoverTab=Mode),DP_COLOR_TEXT,DP_COLOR_MUTED),Selected,False);
   end;
 end;
 
@@ -2818,17 +3816,47 @@ var
   DCState: Integer;
 begin
   M := MainRect;
-  RoundRect(G,M,S(12),DP_COLOR_SURFACE,DP_COLOR_BORDER);
-  Heading := Rect(M.Left+S(17),M.Top+S(10),M.Right-S(85),M.Top+S(39));
-  if PlayerIsArabic then
-    Heading := Rect(M.Left+S(85),Heading.Top,M.Right-S(17),Heading.Bottom);
-  TextAt(FHost.FLibrarySections[FHost.FSection].Caption,Heading,10,DP_COLOR_TEXT,True);
-  if FHost.FSection<>0 then DrawPageLoadStatus(G,Heading);
+  var Near := 0;
+  var Name := Translate(RailNames[FHost.FSection]);
+  if Finding then Name := Translate('Search results');
+  FBuffer.Canvas.Font.Name := PlayerUIFont;
+  FBuffer.Canvas.Font.Size := 16;
+  FBuffer.Canvas.Font.Style := [fsBold];
+  var NameWidth := FBuffer.Canvas.TextWidth(Name)+S(6);
+  Heading := Side(M,Near,HeaderTop-M.Top,Max(1,M.Width-Near-FHeadWidth),S(44));
+  TextAt(Name,Side(M,Near,Heading.Top-M.Top,Min(NameWidth,Heading.Width),Heading.Height),16,DP_COLOR_TEXT,True);
+  if ((FHost.FSection<>0) or Finding) and (FHost.FFilteredChannels.Count>0) then
+  begin
+    var Amount := FHost.lblChannelCount.Caption;
+    if not HasGroups then Amount := FormatFloat('#,##0',FHost.FFilteredChannels.Count,TFormatSettings.Invariant);
+    TextAt(Amount,Side(M,Near+NameWidth+S(8),Heading.Top-M.Top+S(4),
+      Max(0,Heading.Width-NameWidth-S(8)),Heading.Height-S(4)),9,DP_COLOR_MUTED);
+  end;
   if FHost.FSection=0 then DrawHome(G)
   else
   begin
+  if HasGroups then
+  begin
+    ButtonR := ToggleRect;
+    var Open := not FHost.FNavigationCollapsed;
+    var Fill := ButtonFill(False,Ord(FHoverToggle),Ord(FPressedToggle));
+    if Open then Fill := SelectedFill(Ord(FHoverToggle));
+    RoundRect(G,ButtonR,S(10),Fill);
+    var Ink := IfThen(Open,DP_COLOR_ACCENT,DP_COLOR_MUTED);
+    if not RoomyTools then
+      DrawUiGlyph(G,ugMenu,ButtonR.CenterPoint.X,ButtonR.CenterPoint.Y,S(17),MakeGDIColor(Ink))
+    else
+    begin
+      var Place := Side(ButtonR,S(10),0,S(18),ButtonR.Height);
+      DrawUiGlyph(G,ugMenu,Place.CenterPoint.X,Place.CenterPoint.Y,S(17),MakeGDIColor(Ink));
+      TextAt(Translate('Categories'),Side(ButtonR,S(34),0,ButtonR.Width-S(38),ButtonR.Height),9,DP_COLOR_TEXT);
+    end;
+  end;
   ButtonR := ViewToggleRect;
-  RoundRect(G,ButtonR,S(9),DP_COLOR_ELEVATED,DP_COLOR_BORDER);
+  RoundRect(G,ButtonR,S(10),DP_COLOR_ELEVATED);
+  var Used := FilterRect(1).Right-M.Left;
+  if PlayerIsArabic then Used := M.Right-FilterRect(1).Left;
+  DrawPageLoadStatus(G,Side(M,Used+S(10),ButtonR.Top-M.Top,Max(1,M.Width-Used-S(20)-ButtonR.Width),ButtonR.Height));
   for var Mode := 0 to 1 do
   begin
     var Segment := ButtonR;
@@ -2840,8 +3868,8 @@ begin
     var Ink := DP_COLOR_MUTED;
     if (Mode=0)=FHost.FLibraryGrid.Visible then
     begin
-      RoundRect(G,Segment,S(6),DP_COLOR_HOVER);
-      Ink := DP_COLOR_TEXT;
+      RoundRect(G,Segment,S(7),SelectedFill);
+      Ink := DP_COLOR_ACCENT;
     end
     else if FHoverView then Ink := DP_COLOR_TEXT;
     DrawPremiumGlyph(G,Glyph,(Segment.Left+Segment.Right)/2,
@@ -2860,15 +3888,22 @@ begin
     FClipPath.AddRectangle(MakeRect(View.Left,View.Top,View.Width,View.Height));
     G.SetClip(FClipPath,CombineModeIntersect);
   Count := FHost.FFilteredChannels.Count;
-  if (not FHost.FLibraryGrid.Visible) and (FHost.FSection<>0) then
+  if GridComing then DrawBoneGrid(G,View)
+  else if (not FHost.FLibraryGrid.Visible) and (FHost.FSection<>0) then
   begin
     for Index := FFirstItem to Min(Count-1,FFirstItem+View.Height div S(43)) do
     begin
       ButtonR := ListRowRect(Index);
       if ButtonR.Bottom>View.Bottom then Break;
-      RoundRect(G,ButtonR,S(7),IfThen((Index=FHost.lstChannels.ItemIndex) or
-        (Index=FHoverCard),DP_COLOR_HOVER,DP_COLOR_ELEVATED));
+      RoundRect(G,ButtonR,S(7),IfThen(Index=FHost.lstChannels.ItemIndex,SelectedFill(Ord(Index=FHoverCard)),
+        MixColor(DP_COLOR_ELEVATED,DP_COLOR_TEXT,0.07*Ord(Index=FHoverCard))));
       var Channel := FHost.FFilteredChannels[Index];
+      if (Channel=FHost.FIndexedPlaceholder) and (Channel.Name=Translate('Loading...')) then
+      begin
+        Bone(G,Side(ButtonR,S(44),S(6),S(36),S(28)),S(6));
+        Bone(G,Side(ButtonR,S(92),S(15),ButtonR.Width*(26+(Index*7) mod 15) div 100,S(10)),S(5));
+        Continue;
+      end;
       var LabelR := Rect(ButtonR.Left+S(14),ButtonR.Top,ButtonR.Right-S(14),ButtonR.Bottom);
       var LogoR := Rect(LabelR.Left+S(30),ButtonR.Top+S(6),LabelR.Left+S(66),ButtonR.Bottom-S(6));
       var NumberR := Rect(LabelR.Left,ButtonR.Top,LogoR.Left-S(4),ButtonR.Bottom);
@@ -2948,6 +3983,33 @@ begin
     G.Restore(ClipState);
     RestoreDC(FBuffer.Canvas.Handle,DCState);
   end;
+  FRetryRect := Rect(0,0,0,0);
+  if (Count=0) and ((FHost.FSection<>0) or Finding) and not GridComing then
+  begin
+    // Why there is nothing here, in the middle of the free space.
+    var Words := Translate('Nothing here');
+    if FHost.edtSearch.Text<>'' then Words := Translate('No matching titles')
+    else if FHost.FSection=4 then Words := Translate('Press the heart on any card to keep it here');
+    var Middle := View.CenterPoint;
+    var PageState := spsIdle;
+    var PageKey := FHost.ActiveStalkerPageKey;
+    var Silent := (FHost.FSection in [2,3]) and (FHost.FStalkerPortal<>'') and (PageKey<>'') and
+      FHost.FStalkerPageStates.TryGetValue(PageKey,PageState) and (PageState<>spsReady);
+    Silent := Silent and (PageState=spsFailed);
+    if Silent then Words := Translate('The portal is not answering right now. It usually returns within a few minutes.');
+    var Disc := Bounds(Middle.X-S(36),Middle.Y-S(64),S(72),S(72));
+    RoundRect(G,Disc,S(36),DP_COLOR_ELEVATED);
+    var Picture := SectionGlyphs[FHost.FSection];
+    if FHost.edtSearch.Text<>'' then Picture := ugSearch;
+    DrawUiGlyph(G,Picture,Disc.CenterPoint.X,Disc.CenterPoint.Y,S(32),MakeGDIColor(DP_COLOR_MUTED));
+    TextAt(Words,Rect(View.Left,Disc.Bottom+S(10),View.Right,Disc.Bottom+S(38)),10,DP_COLOR_MUTED,False,True);
+    if Silent then
+    begin
+      FRetryRect := Bounds(Middle.X-S(70),Disc.Bottom+S(50),S(140),S(34));
+      RoundRect(G,FRetryRect,S(9),DP_COLOR_ELEVATED);
+      TextAt(Translate('Retry'),FRetryRect,10,DP_COLOR_TEXT,False,True);
+    end;
+  end;
   DrawScroll(G,False);
   DrawDetails(G);
 end;
@@ -2974,6 +4036,7 @@ begin
     if FA19Motion.Active then A19UpdateVisualRects;
   end;
   if Trace then AfterGeometry:=Stopwatch.Elapsed.TotalMilliseconds;
+  if (FSeriesPane = nil) or not FSeriesPane.Visible then FHost.PrimeSurface;
   EnsureBuffer;
   if FPosterLight <> PlayerLightTheme then
   begin
@@ -2986,7 +4049,7 @@ begin
   FBuffer.Canvas.FillRect(Rect(0,0,ClientWidth,ClientHeight));
   G := TGPGraphics.Create(FBuffer.Canvas.Handle);
   try
-    G.SetSmoothingMode(SmoothingModeAntiAlias);
+    G.SetSmoothingMode(SmoothingModeAntiAlias); G.SetSmoothingMode(SmoothingModeAntiAlias8x8);
     DrawSidebar(G);
   finally
     G.Free;
@@ -3000,7 +4063,7 @@ begin
       Main.Right,Main.Bottom);
     G := TGPGraphics.Create(FBuffer.Canvas.Handle);
     try
-      G.SetSmoothingMode(SmoothingModeAntiAlias);
+      G.SetSmoothingMode(SmoothingModeAntiAlias); G.SetSmoothingMode(SmoothingModeAntiAlias8x8);
       if (FSeriesPane = nil) or not FSeriesPane.Visible then DrawCatalog(G);
     finally
       G.Free;
@@ -3011,6 +4074,7 @@ begin
   if Trace then AfterCatalog:=Stopwatch.Elapsed.TotalMilliseconds;
   BitBlt(Canvas.Handle,0,0,ClientWidth,ClientHeight,
     FBuffer.Canvas.Handle,0,0,SRCCOPY);
+  FBufferWhole := True;
   Stopwatch.Stop;
   FLastPaintMs := Stopwatch.Elapsed.TotalMilliseconds;
   if FHost.FFilteredChannels.Virtual and Assigned(FHost.FMeasureLog) then
@@ -3027,7 +4091,29 @@ begin
 end;
 procedure TIPTVStudioSurface.Paint;
 begin
-  Render;
+  var Part := Canvas.ClipRect;
+  var Rail := RailRect;
+  if FBufferWhole and not Part.IsEmpty and (Part.Left>=Rail.Left) and (Part.Right<=Rail.Right) then RenderRail
+  else Render;
+end;
+
+// The mark travels between two sections: the cards beside it are not touched.
+procedure TIPTVStudioSurface.RenderRail;
+begin
+  var Rail := RailRect;
+  var DC := FBuffer.Canvas.Handle;
+  var State := SaveDC(DC);
+  try
+    IntersectClipRect(DC,Rail.Left,0,Rail.Right,ClientHeight);
+    FBuffer.Canvas.Brush.Color := DP_COLOR_SURFACE;
+    FBuffer.Canvas.FillRect(Rect(Rail.Left,0,Rail.Right,ClientHeight));
+    var G := TGPGraphics.Create(FBuffer.Canvas.Handle);
+    try
+      G.SetSmoothingMode(SmoothingModeAntiAlias); G.SetSmoothingMode(SmoothingModeAntiAlias8x8);
+      DrawSidebar(G,True);
+    finally G.Free; end;
+  finally RestoreDC(DC,State); end;
+  BitBlt(Canvas.Handle,Rail.Left,0,Rail.Width,ClientHeight,FBuffer.Canvas.Handle,Rail.Left,0,SRCCOPY);
 end;
 
 procedure TIPTVStudioSurface.WmEraseBkgnd(var M: TWMEraseBkgnd);
@@ -3064,11 +4150,11 @@ begin
     Exit;
   end;
   GridWidth := Max(1, GridRect.Width);
-  if FHost.FSection=0 then
+  if TilesShown then
   begin
     // Home: fixed 192 px cards from the content edge; as many columns as the
     // real width fits, so collapsing the rail pulls the next cards up.
-    Desired := EnsureRange((GridWidth+S(14)) div (S(192)+S(14)),1,24);
+    Desired := VisibleColumns;
     if FLayoutReady and (Desired=FColumns) then Exit;
     FColumns := Desired;
     FReflowFromColumns := Desired;
@@ -3078,8 +4164,7 @@ begin
     Exit;
   end;
   // A16: topology calculated from the expanded-sidebar endpoint.
-  NavWidth := S(Round(FNav.Value));
-  StableGridWidth := Max(1, GridWidth - (S(252) - NavWidth));
+  StableGridWidth := GridWidth; // no groups here: the side keeps its width
   // Prefer a comfortable width before adding a new column, rather
   // than immediately shrinking cards and expanding them again.
   TargetW := Max(1,S(212));
@@ -3146,8 +4231,7 @@ begin
   TargetW := S(185);
   // Home keeps the fixed 192 px card and simply fits as many as the width
   // allows, so collapsing the rail adds cards instead of leaving a gap.
-  if FHost.FSection=0 then
-    Exit(EnsureRange((Width+Gap) div (S(192)+Gap),1,24));
+  if TilesShown then Exit(VisibleColumns);
   // A19 routes are validated for 2<->3, 3<->4 and 4<->5 only. Never
   // advertise six columns then leave five forever because 5<->6 has no
   // safe reservation plan. Additional topologies require new vetted routes.
@@ -3254,7 +4338,7 @@ begin
     Exit;
   end;
   if Desired=FColumns then Exit;
-  if FHost.FSection=0 then
+  if TilesShown then
   begin
     // Home cards are fixed-size and anchored to the content edge; a new
     // column only pulls the next card up, so commit it directly.
@@ -3293,7 +4377,7 @@ begin
   // grid width reached by this sidebar gesture. Unsupported small windows
   // retain A16's non-stretched cards instead of freezing half-way.
   var ExpandedSafeWidth := Min(Width,
-    Width - (S(252)-S(Round(FNav.Value))));
+    Width - (S(NavWide)-S(Round(FNav.Value))));
   // Real temporary SLOT capacity, rather than the premium final card width.
   // At 125% DPI A19's minimum 160 logical px required 1072 physical px for
   // five columns; the real 1243px-window viewport was only 844px. The
@@ -3366,14 +4450,58 @@ begin
       FSeriesPane.SetBounds(Bounds.Left, Bounds.Top, Bounds.Width, Bounds.Height);
     end;
   end;
+  PlaceTools;
   Cat := CategoryRect;
   Editing := Visible and FCategoryEdit.Focused and
-    (FNav.Value>190) and (Cat.Height>S(43)) and
+    (FNav.Value>NavWide-2) and (Cat.Height>S(43)) and
     not FHost.FCategoriesCollapsed;
   if FCategoryEdit.Visible <> Editing then FCategoryEdit.Visible := Editing;
   if Editing then
-    FCategoryEdit.SetBounds(Cat.Left+S(10),Cat.Top+S(12),
-      Max(S(30),Cat.Width-S(20)),S(22));
+    PlaceGroupEdit;
+end;
+
+procedure TIPTVStudioSurface.PlaceGroupEdit;
+begin
+  FCategoryEdit.BoundsRect := Side(CategoryRect,S(12+34),S(10+8),CategoryRect.Width-S(22+42),S(21));
+end;
+
+// The search and the buttons stand at the far edge: they keep their place
+// while the side opens and closes.
+procedure TIPTVStudioSurface.PlaceTools;
+var Far: Integer;
+
+  procedure Put(Control: TControl; Top, W, H: Integer);
+  begin
+    var Host := MainRect;
+    Inc(Far,W);
+    var R := Side(Host,Host.Width-Far,Top,W,H);
+    if Control.BoundsRect<>R then Control.BoundsRect := R;
+    Inc(Far,S(8));
+  end;
+
+begin
+  var Pane := Assigned(FSeriesPane) and FSeriesPane.Visible;
+  Far := 0;
+  var Top := HeaderTop-MainRect.Top+S(5);
+  Put(FHost.FMoreButton,Top,S(38),S(36));
+  Put(FHost.FTopSearchCard,Top,EnsureRange(ClientWidth div 4,S(180),Min(S(320),Max(S(180),MainRect.Width div 2))),S(36));
+  FHeadWidth := Far;
+  FHost.PlaceSearchField;
+  for var Control in TArray<TControl>.Create(FHost.FMoreButton,FHost.FTopSearchCard) do
+    if Control.Visible=Pane then Control.Visible := not Pane;
+  var Details := DetailsRect;
+  Far := S(12);
+  Top := Details.Top-MainRect.Top+(S(76)-S(36)) div 2;
+  FHost.btnWatch.IconOnly := False;
+  Put(FHost.btnWatch,Top,Max(S(104),FHost.btnWatch.NeededWidth),S(36));
+  for var Button in TArray<TPlayerTextButton>.Create(FHost.btnFav,FHost.btnEPG,FHost.btnRecordStream,FHost.btnCopyUrl,FHost.btnCheckHealth) do
+  begin
+    Button.IconOnly := True;
+    Put(Button,Top,S(38),S(36));
+  end;
+  FActionsWidth := Far;
+  for var Button in TArray<TControl>.Create(FHost.btnWatch,FHost.btnFav,FHost.btnEPG,FHost.btnRecordStream,FHost.btnCopyUrl,FHost.btnCheckHealth) do
+    if Button.Visible<>(DetailsShown and not Pane) then Button.Visible := DetailsShown and not Pane;
 end;
 
 procedure TIPTVStudioSurface.ClockTick(Sender: TObject);
@@ -3383,10 +4511,16 @@ var
 begin
   if FStopping then Exit;
   Tick := GetTickCount64;
+  // What moves beside the mark on the rail? Without any of it only the rail is drawn.
+  var Wide := FNav.Active or FTabPill.Active or FAccordion.Active or FReflow.Active or
+    FFilterArrow[0].Active or FFilterArrow[1].Active or (FColumnCommitDue<>0) or FA19Motion.Active or not FPill.Active;
+  var Rail := RailRect;
   FNav.Advance(NavClock);
-  if not FNav.Active then FClock.Interval := 16;
+  if not FNav.Active then FClock.Interval := IfThen(FPill.Active,10,16);
   for var I := 0 to High(FFilterArrow) do FFilterArrow[I].Advance(Tick);
   FAccordion.Advance(Tick);
+  FPill.Advance(Tick);
+  FTabPill.Advance(Tick);
   FReflow.Advance(Tick);
   if FA19Enabled then
   begin
@@ -3411,11 +4545,11 @@ begin
       CommitColumnsA19;
     end;
     PositionInputs;
-    Animating := FNav.Active or FAccordion.Active or FReflow.Active or
+    Animating := FNav.Active or FPill.Active or FTabPill.Active or FAccordion.Active or FReflow.Active or
     FFilterArrow[0].Active or FFilterArrow[1].Active or
       (FColumnCommitDue<>0) or FA19Motion.Active;
     if not Animating then FClock.Enabled := False;
-    Invalidate;
+    if Wide or FReflow.Active or FA19Motion.Active then Invalidate else InvalidateRect(Handle,@Rail,False);
     Exit;
   end;
   // FColumns and the scroll anchor were committed atomically. No midpoint
@@ -3434,73 +4568,80 @@ begin
   // Only the focused category text editor is a live child HWND;
   // sorting/rating are drawn by the same canvas on every frame.
   PositionInputs;
-  Animating := FNav.Active or FAccordion.Active or FReflow.Active or
+  Animating := FNav.Active or FPill.Active or FTabPill.Active or FAccordion.Active or FReflow.Active or
     FFilterArrow[0].Active or FFilterArrow[1].Active or
     (FColumnCommitDue<>0);
   if not Animating then FClock.Enabled := False;
-  Invalidate;
+  if Wide or FReflow.Active then Invalidate else InvalidateRect(Handle,@Rail,False);
 end;
 
 procedure TIPTVStudioSurface.ToggleSidebar;
 begin
-  if FStopping then Exit;
+  if FStopping or not HasGroups then Exit;
   if FHost.FChannelFlyout.Visible then FHost.CloseChannelFlyout(nil);
   if PlayerMenuShows(FSortMenu) or PlayerMenuShows(FQualityMenu) then ClosePlayerMenus;
+  var Before := Ord(FHost.FNavigationCollapsed);
+  var Flowing := RowFlowEnabled and ((FSeriesPane=nil) or not FSeriesPane.Visible);
+  // Turned back halfway, the same pictures serve again.
+  if Flowing and (not FNav.Active or (FMorph=nil) or (FMorph.Count=0)) then PrepareMorph(Before);
   FHost.FNavigationCollapsed := not FHost.FNavigationCollapsed;
-  var Target := IfThen(FHost.FNavigationCollapsed,66,252);
-  // Start from the last displayed width with the Settings clock/cadence.
-  FNav.Reset(Round(FNav.Value));
-  FNav.MoveTo(Target,NavClock,285);
-  FClock.Interval := 10;
+  if Flowing and (FMorph<>nil) and (FMorph.Count>0) then
+  begin
+    FFirstItem := FMorphStart[1-Before];
+    FRowOffset := FMorphOffset[1-Before];
+    FRowOffsetItem := FFirstItem;
+  end;
+  FNavSlides := True;
+  SettleNav;
+  FNavSlides := False;
   PositionInputs;
   FClock.Enabled := True;
   Invalidate;
 end;
 
 procedure TIPTVStudioSurface.SyncAccordion;
-var
-  HeightTarget, Count: Integer;
 begin
-  HeightTarget := 0;
-  if not FHost.FCategoriesCollapsed and
-     (FHost.FSection in [1,2,3]) then
-  begin
-    Count := FHost.FVisibleCategories.Items.Count;
-    HeightTarget := Min(265,47+Min(7,Max(1,Count))*28);
-  end;
-  if HeightTarget > 0 then
-  begin
-    // Keep the accordion above the persistent profile footer, including
-    // at 125/150-percent DPI. The old fixed 265px target overran it.
-    var CatTop := NavRect(FHost.FSection).Bottom+S(4);
-    var AvailablePx := Max(0,SideRect.Bottom-S(61)-CatTop);
-    HeightTarget := Min(HeightTarget,
-      MulDiv(AvailablePx,96,Max(1,CurrentPPI)));
-  end;
-  if FAccordionGoal<>HeightTarget then
-  begin
-    FAccordionGoal := HeightTarget;
-    FAccordion.MoveTo(HeightTarget,GetTickCount64,285);
-    FClock.Enabled := True;
-  end;
+  FHomeStale := True;
+  SettleNav;
+  PositionInputs;
 end;
 
 procedure TIPTVStudioSurface.CloseSeriesPane;
 begin
   if FSeriesPane = nil then Exit;
-  FSeriesPane.Hide;
-  FreeAndNil(FSeriesPane);
+  FHost.FBoneOwner := nil;
+  FBackTool := -1;
+  if FPageTool>=0 then
+  begin
+    // The page may be in the middle of a key or a press of its own.
+    var Page := FSeriesPane;
+    FSeriesPane := nil;
+    FPageTool := -1;
+    Inc(FHost.FPageSerial);
+    if Page.ContainsControl(Screen.ActiveControl) and CanFocus then SetFocus;
+    Page.Hide;
+    RemoveComponent(Page);
+    TThread.ForceQueue(nil,TThreadProcedure(procedure begin Page.Free; end));
+    SettleNav;
+  end
+  else
+  begin
+    FSeriesPane.Hide;
+    FreeAndNil(FSeriesPane);
+  end;
+  PositionInputs;
   Invalidate;
 end;
 procedure TIPTVStudioSurface.SectionChanged;
 begin
+  if FMorph<>nil then FMorph.Clear;
   ClearCardRasters;
   if FA19Enabled then
   begin
     FA19Motion.Cancel;
     FReflow.Reset(1);
   end;
-  CloseSeriesPane;
+  if FPageTool<0 then CloseSeriesPane; // a page of the rail holds nothing of the catalog
   FFirstItem := 0;
   FCategoryScroll := 0;
   SyncAccordion;
@@ -3511,6 +4652,7 @@ end;
 procedure TIPTVStudioSurface.CatalogChanged(ResetScroll: Boolean);
 begin
   if FStopping then Exit;
+  if FMorph<>nil then FMorph.Clear;
   // Stalker can append a second catalog page while the user resizes.
   // Keep the animation when the first N Provider IDs are unchanged;
   // A19UpdateVisualRects checks the actual identities on the next paint.
@@ -3526,7 +4668,7 @@ begin
     FFirstItem := 0;
   end;
   FFirstItem := EnsureRange(FFirstItem,0,Max(0,FHost.FFilteredChannels.Count-1));
-  SyncAccordion;
+  SyncAccordion; // places the tools as well
   Invalidate;
 end;
 
@@ -3582,17 +4724,19 @@ begin
   if Target=nil then Exit;
   R := FilterRect(Index);
   Fill := DP_COLOR_ELEVATED;
-  if (FHoverFilter=Index) or (FFilterArrow[Index].Value>0) then Fill := DP_COLOR_HOVER;
-  RoundRect(G,R,S(8),Fill,DP_COLOR_BORDER);
-  LabelR := Rect(R.Left+S(10),R.Top,R.Right-S(28),R.Bottom);
-  X := R.Right-S(15);
-  if PlayerIsArabic then
+  if (FHoverFilter=Index) or (FFilterArrow[Index].Value>0) then Fill := ButtonFill(False,1,0);
+  RoundRect(G,R,S(10),Fill);
+  // What it does, quiet, then what is chosen.
+  var Near := S(12);
+  if RoomyTools then
   begin
-    LabelR := Rect(R.Left+S(28),R.Top,R.Right-S(10),R.Bottom);
-    X := R.Left+S(15);
+    TextAt(FilterName(Index),Side(R,Near,0,WordWidth(FilterName(Index)),R.Height),9,DP_COLOR_MUTED);
+    Inc(Near,WordWidth(FilterName(Index))+S(6));
   end;
-  if (Target.ItemIndex>=0) and (Target.ItemIndex<Target.Items.Count) then
-    TextAt(Target.Items[Target.ItemIndex],LabelR,9,DP_COLOR_TEXT);
+  LabelR := Side(R,Near,0,R.Width-Near-S(24),R.Height);
+  TextAt(FilterValue(Index),LabelR,9,DP_COLOR_TEXT);
+  X := R.Right-S(15);
+  if PlayerIsArabic then X := R.Left+S(15);
   CY := (R.Top+R.Bottom) div 2;
   State := G.Save;
   try
@@ -3652,6 +4796,12 @@ begin
   end;
 end;
 
+function TIPTVStudioSurface.OnDisc(const Card: TRect; const P: TPoint): Boolean;
+begin
+  var Middle := Point(Card.CenterPoint.X,(Card.Top+S(6)+Card.Bottom-CS(36,Card.Width)) div 2);
+  Result := Hypot(P.X-Middle.X,P.Y-Middle.Y)<=S(23);
+end;
+
 function TIPTVStudioSurface.CardAt(X,Y: Integer; out Index: Integer;
   out Heart: Boolean): Boolean;
 var
@@ -3661,6 +4811,7 @@ begin
   Result := False;
   Index := -1;
   Heart := False;
+  FHitPlay := False;
   var View := GridRect;
   if not PtInRect(View,Point(X,Y)) then Exit;
   if not FHost.FLibraryGrid.Visible and (FHost.FSection<>0) then
@@ -3687,6 +4838,7 @@ begin
       begin
         Index := FFirstItem+I;
         Heart := PtInRect(CardActionRect(R,True),Point(X,Y));
+        FHitPlay := OnDisc(R,Point(X,Y));
         Exit(True);
       end;
     Exit;
@@ -3702,6 +4854,7 @@ begin
     if not PtInRect(R,Point(X,Y)) then Continue;
     Index := I;
     Heart := PtInRect(CardActionRect(R,True),Point(X,Y));
+    FHitPlay := OnDisc(R,Point(X,Y));
     Result := True;
     Exit;
   end;
@@ -3716,7 +4869,8 @@ var
 begin
   inherited;
   if Button<>mbLeft then Exit;
-  if PtInRect(ToggleRect,Point(X,Y)) then
+  if PtInRect(FRetryRect,Point(X,Y)) then begin FHost.ReloadStalkerPage; Invalidate; Exit; end;
+  if OnToggle(X,Y) then
   begin
     FPressedToggle := True;
     MouseCapture := True;
@@ -3748,13 +4902,18 @@ begin
       Exit;
     end;
   end;
+  var Tool := ToolAt(Point(X,Y));
+  if Tool>=0 then
+  begin
+    FHoverTool := -1;
+    FHost.RunLibraryAction(RailTools[Tool].Code);
+    Exit;
+  end;
   Cat := CategoryRect;
-  if (Cat.Height>S(44)) and PtInRect(Rect(Cat.Left+S(1),
-    Cat.Top+S(5),Cat.Right-S(1),Cat.Top+S(39)),Point(X,Y)) then
+  if (FNav.Value>NavWide-2) and PtInRect(Side(Cat,S(12),S(10),Cat.Width-S(22),S(36)),Point(X,Y)) then
   begin
     FCategoryEdit.Visible := True;
-    FCategoryEdit.SetBounds(Cat.Left+S(10),Cat.Top+S(12),
-      Max(S(30),Cat.Width-S(20)),S(22));
+    PlaceGroupEdit;
     if FCategoryEdit.CanFocus then FCategoryEdit.SetFocus
     else FCategoryEdit.Visible := False;
     Invalidate;
@@ -3774,7 +4933,7 @@ begin
   end;
   if PtInRect(CategoryRows,Point(X,Y)) then
   begin
-    CatI := EnsureRange(FCategoryScroll,0,CategoryLimit)+(Y-CategoryRows.Top) div S(28);
+    CatI := EnsureRange(FCategoryScroll,0,CategoryLimit)+(Y-CategoryRows.Top) div S(GroupPitch);
     if (CatI>=0) and (CatI<FHost.FVisibleCategories.Items.Count) then
     begin
       FHost.FVisibleCategories.ItemIndex := CatI;
@@ -3811,9 +4970,22 @@ begin
   if FHost.FSection=0 then
   begin
     R := HomeContinueRect;
-    if PtInRect(R,Point(X,Y)) and Assigned(FHost.FFeaturedChannel) then
+    if PtInRect(R,Point(X,Y)) and Assigned(FHost.FFeaturedChannel) and not Finding then
     begin
       FHost.PlayFeatured(nil);
+      Exit;
+    end;
+    for I := 0 to 2 do
+      if PtInRect(BannerCard(I),Point(X,Y)) then
+      begin
+        FHost.ChangeLibrarySectionCore(FHost.FLibrarySections[I+1]);
+        SectionChanged;
+        Exit;
+      end;
+    I := ShelfAt(Point(X,Y));
+    if (I>=0) and (FShelf[I]<FHost.FChannels.Count) then
+    begin
+      FHost.PlayChannel(FHost.FChannels[FShelf[I]]);
       Exit;
     end;
     R := HomeTabRect(False);
@@ -3821,6 +4993,7 @@ begin
     begin
       FHost.ChangeHomeShelf(FHost.FRecentTab);
       CatalogChanged(True);
+      SlideTab(0);
       Exit;
     end;
     R := HomeTabRect(True);
@@ -3828,6 +5001,7 @@ begin
     begin
       FHost.ChangeHomeShelf(FHost.FFavoriteTab);
       CatalogChanged(True);
+      SlideTab(1);
       Exit;
     end;
   end;
@@ -3835,7 +5009,10 @@ begin
   begin
     FHost.lstChannels.ItemIndex := Index;
     FHost.UpdateChannelInfoPanel;
+    var PlayNow := (FHitPlay or (FHost.FSection=0)) and not Heart;
     if Heart then FHost.btnFavClick(nil);
+    PositionInputs;
+    if PlayNow then FHost.btnWatchClick(nil);
     Invalidate;
   end;
 end;
@@ -3848,7 +5025,7 @@ begin
   // (e.g. "Movies / VOD"), filters or empty space used to play whatever
   // title happened to be selected.
   P := ScreenToClient(Mouse.CursorPos);
-  if not CardAt(P.X, P.Y, Index, Heart) or Heart then Exit;
+  if not CardAt(P.X, P.Y, Index, Heart) or Heart or FHitPlay then Exit;
   if (FHost.lstChannels.ItemIndex >= 0) and
      (FHost.lstChannels.ItemIndex < FHost.FFilteredChannels.Count) then
     FHost.lstChannelsDblClick(nil);
@@ -3873,7 +5050,12 @@ begin
     begin
       FPressedToggle := False;
       MouseCapture := False;
-      if PtInRect(ToggleRect,Point(X,Y)) then ToggleSidebar;
+      if OnToggle(X,Y) then
+      begin
+        FToggleSpot := Point(X,Y);
+        FToggleTick := GetTickCount64;
+        ToggleSidebar;
+      end;
     end;
     var Arrow := FPressedArrow;
     FPressedArrow := -1;
@@ -3926,11 +5108,28 @@ begin
     Invalidate;
   end;
   var Spot := Point(X,Y);
-  var OverContinue := (FHost.FSection=0) and Assigned(FHost.FFeaturedChannel) and
+  var OverContinue := (FHost.FSection=0) and not Finding and Assigned(FHost.FFeaturedChannel) and
     PtInRect(HomeContinueRect,Spot);
   if OverContinue <> FHoverContinue then
   begin
     FHoverContinue := OverContinue;
+    Invalidate;
+  end;
+  var Shelf := ShelfAt(Spot);
+  var OnBanner := -1;
+  var OnTab := -1;
+  if (FHost.FSection=0) and not FHomeTabs.IsEmpty then
+    for I := 0 to 1 do if PtInRect(HomeTabRect(I=1),Spot) then OnTab := I;
+  if OnTab<>FHoverTab then
+  begin
+    FHoverTab := OnTab;
+    Invalidate;
+  end;
+  if FHost.FSection=0 then for I := 0 to 2 do if PtInRect(BannerCard(I),Spot) then OnBanner := I;
+  if (Shelf<>FHoverShelf) or (OnBanner<>FHoverBanner) then
+  begin
+    FHoverShelf := Shelf;
+    FHoverBanner := OnBanner;
     Invalidate;
   end;
   var OverView := (FHost.FSection<>0) and PtInRect(ViewToggleRect,Spot);
@@ -3950,15 +5149,18 @@ begin
     Invalidate;
   end;
   for I := 0 to 4 do if PtInRect(NavRect(I),Spot) then H := I;
-  if FHoverNav<>H then
+  var OnTool := ToolAt(Spot);
+  if (FHoverNav<>H) or (FHoverTool<>OnTool) then
   begin
+    FHoverTool := OnTool;
     FHoverNav := H;
     Invalidate;
   end;
   H := -1;
   if CardAt(X,Y,Index,Heart) then H := Index;
-  if (FHoverCard<>H) or (FHoverHeart<>Heart) then
+  if (FHoverCard<>H) or (FHoverHeart<>Heart) or (FHoverPlay<>FHitPlay) then
   begin
+    FHoverPlay := FHitPlay;
     FHoverCard := H;
     FHoverHeart := Heart;
     Invalidate;
@@ -3966,8 +5168,9 @@ begin
   Cat := CategoryRows;
   H := -1;
   if PtInRect(Cat,Spot) then
-    H := EnsureRange(FCategoryScroll,0,CategoryLimit)+(Y-Cat.Top) div S(28);
-  if OverView or OverProfile or (Filter>=0) or (Arrow>=0) or Heart then Cursor := crHandPoint
+    H := EnsureRange(FCategoryScroll,0,CategoryLimit)+(Y-Cat.Top) div S(GroupPitch);
+  if OverView or OverProfile or (Filter>=0) or (Arrow>=0) or Heart or FHitPlay or ((FHoverCard>=0) and (FHost.FSection=0)) or OverContinue or OverToggle or
+    (FHoverNav>=0) or (OnTool>=0) or (FHoverShelf>=0) or (FHoverBanner>=0) or (FHoverTab>=0) then Cursor := crHandPoint
   else Cursor := crDefault;
   if FHoverCategory<>H then
   begin
@@ -3976,20 +5179,51 @@ begin
   end;
 end;
 
+// Everything that is not a card, a row or a button moves the window.
+procedure TIPTVStudioSurface.CMDragSpot(var Msg: TMessage);
+var Index: Integer; Heart: Boolean;
+begin
+  var P := Point(SmallInt(LoWord(Msg.LParam)),SmallInt(HiWord(Msg.LParam)));
+  if PtInRect(ToggleRect,P) or PtInRect(ProfileRect,P) or (ShelfAt(P)>=0) or (ToolAt(P)>=0) then Exit;
+  for var I := 0 to 4 do if PtInRect(NavRect(I),P) then Exit;
+  for var I := 0 to 1 do
+  begin
+    var Bar := ScrollTrackRect(I=1);
+    InflateRect(Bar,S(6),0);
+    if not ScrollThumbRect(I=1).IsEmpty and PtInRect(Bar,P) then Exit;
+  end;
+  if FHost.FSection=0 then
+  begin
+    for var I := 0 to 2 do if PtInRect(BannerCard(I),P) then Exit;
+    if PtInRect(HomeTabRect(False),P) or PtInRect(HomeTabRect(True),P) or
+      not FHomeHero.IsEmpty and PtInRect(HomeContinueRect,P) then Exit;
+  end
+  else if PtInRect(FilterRect(0),P) or PtInRect(FilterRect(1),P) or PtInRect(ViewToggleRect,P) then Exit;
+  if (FNav.Value>NavSmall+1) and (PtInRect(CategoryRows,P) or
+    PtInRect(Side(CategoryRect,S(12),S(10),CategoryRect.Width-S(22),S(36)),P)) then Exit;
+  if CardAt(P.X,P.Y,Index,Heart) then Exit;
+  Msg.Result := 1;
+end;
+
 procedure TIPTVStudioSurface.CmMouseLeave(var M: TMessage);
 begin
   inherited;
   FHoverToggle := False;
   FHoverContinue := False;
+  FHoverTab := -1;
   FHoverView := False;
   FHoverProfile := False;
   FHoverHeart := False;
   FHoverFilter := -1;
   FHoverArrow := -1;
   Cursor := crDefault;
+  FHoverTool := -1;
   FHoverNav := -1;
   FHoverCard := -1;
   FHoverCategory := -1;
+  FHoverShelf := -1;
+  FHoverBanner := -1;
+  FHoverPlay := False;
   Invalidate;
 end;
 
@@ -4009,6 +5243,11 @@ begin
   end
   else
   begin
+    if (ssCtrl in Shift) and RowFlowEnabled then
+    begin
+      FHost.SetCardsInRow(EnsureRange(VisibleColumns-Sign(WheelDelta),2,10));
+      Exit(True);
+    end;
     var RowStep := VisibleColumns;
     if not FHost.FLibraryGrid.Visible then RowStep := EnsureRange(Mouse.WheelScrollLines,1,10);
     if FA19Enabled and FA19Motion.Active then
@@ -4189,7 +5428,7 @@ begin
   if Thumb.IsEmpty then Exit;
   var G := TGPGraphics.Create(Canvas.Handle);
   try
-    G.SetSmoothingMode(SmoothingModeAntiAlias);
+    G.SetSmoothingMode(SmoothingModeAntiAlias); G.SetSmoothingMode(SmoothingModeAntiAlias8x8);
     var Track := TGPPen.Create(MakeGDIColor(DP_COLOR_BORDER), MulDiv(2, CurrentPPI, 96));
     try
       var Pad := MulDiv(4, CurrentPPI, 96);
@@ -4478,13 +5717,9 @@ begin
 end;
 
 procedure TFrmIPTV.CreateWnd;
-var
-  DisableTransitions: BOOL;
 begin
   inherited;
-  DisableTransitions := True;
-  DwmSetWindowAttribute(Handle, DWMWA_TRANSITIONS_FORCEDISABLED,
-    @DisableTransitions, SizeOf(DisableTransitions));
+  SetWindowsAnimation(Handle,False); // on again once it is shown whole
 end;
 
 function TIPTVChannel.QualityRank: Integer;
@@ -4576,6 +5811,14 @@ procedure TFrmIPTV.AfterConstruction;
 var OldSearchHost: TWinControl;
 begin
   inherited;
+  // The connect page is one plain page: its fields stand on it directly.
+  for var Field in TArray<TControl>.Create(lblServerUrl, edtServerUrl, btnBrowseFile, lblUsernameOrMac,
+    edtUsernameOrMac, lblPassword, edtPassword, chkRememberPortal) do Field.Parent := pnlHubCard;
+  grpCredentials.Visible := False;
+  lblHubTitle.Visible := False;
+  lblHubSubtitle.Visible := False;
+  // The rail shows the choice; the radio buttons behind it keep the state.
+  grpConnType.Visible := False;
   lstCategories.DoubleBuffered := False;
   lstCategories.ParentDoubleBuffered := False;
   lstChannels.DoubleBuffered := False;
@@ -4590,7 +5833,7 @@ begin
   FLastAppliedSection := -1;
   FLastAppliedCatIndex := -1;
   ApplyPlayerAppearance(Self);
-  ApplyPlayerChrome(Self, True);
+  ApplyPlayerChrome(Self);
   pnlTop.OnMouseDown := DragWindowSurface;
   pnlMain.OnMouseDown := DragWindowSurface;
   pnlBottom.OnMouseDown := DragWindowSurface;
@@ -4718,6 +5961,7 @@ begin
   FChannelFlyoutClose.Parent := FChannelFlyout;
   FChannelFlyoutClose.PremiumIcon := True;
   FChannelFlyoutClose.IconKind := ikClose;
+  FChannelFlyoutClose.CornerRadius := TitleButtonRadius;
   FChannelFlyoutClose.Hint := Translate('Close');
   FChannelFlyoutClose.ShowHint := True;
   FChannelFlyoutClose.OnClick := CloseChannelFlyout;
@@ -5000,6 +6244,19 @@ begin
     if PlayerIsEnglish then ActionButton.Font.Size := 11;
   end;
   btnWatch.Font.Style := [fsBold];
+  btnSwitchServer.UseGlyph(ugLayers);
+  btnAddM3U.UseGlyph(ugLink);
+  btnConnectXtream.UseGlyph(ugServer);
+  btnOpenLocalM3U.UseGlyph(ugFolder);
+  btnRefresh.UseGlyph(ugUpdate);
+  btnExportM3U.UseGlyph(ugOpen);
+  btnWatch.UseGlyph(ugPlay);
+  btnFav.UseGlyph(ugHeart);
+  btnCopyUrl.UseGlyph(ugLink);
+  btnEPG.UseGlyph(ugCalendar);
+  btnCheckHealth.UseGlyph(ugShield);
+  btnRecordStream.UseGlyph(ugFilm);
+  btnAddM3U.Caption := Translate('M3U URL');
   btnConnectXtream.Caption := Translate('Xtream Codes');
   btnOpenLocalM3U.Caption := Translate('Open File');
   btnExportM3U.Caption := Translate('Export');
@@ -5025,23 +6282,50 @@ begin
     lblPassword.Alignment := taRightJustify;
     lblPortalHint.Alignment := taRightJustify;
   end;
-  FHubShell:=TModernCardPanel.Create(Self);
-  FHubShell.Parent:=pnlWelcomeHub;
-  FHubShell.CornerRadius:=14;
-  FHubShell.CardColor:=DP_COLOR_SURFACE;
-  FHubShell.BorderColor:=DP_COLOR_BORDER;
-  pnlHubCard.Parent:=FHubShell;
-  pnlHubCard.Align:=alClient;
-  pnlHubCard.AlignWithMargins:=True;
-  pnlHubCard.Margins.SetBounds(8,8,8,8);
-  FConnectionStatus := TLabel.Create(Self);
-  FConnectionStatus.Parent := pnlHubCard;
-  FConnectionStatus.AutoSize := False;
-  FConnectionStatus.Font.Color := DP_COLOR_ACCENT;
-  FConnectionStatus.Visible := False;
+  pnlHubCard.Align := alClient;
+  pnlHubCard.ParentBackground := False;
+  pnlHubCard.Color := DP_COLOR_SURFACE;
+  pnlHubCard.DoubleBuffered := True;
+  FHubRail := TChoiceRail.Create(Self);
+  FHubRail.Parent := pnlHubCard;
+  for var Index := 0 to 4 do
+    FHubRail.Add(SourceGlyphs[Index], Translate(SourceNames[Index]), Translate(SourceNotes[Index]));
+  FHubRail.OnChange := ChooseSource;
+  FHubHeading := THeading.Create(Self);
+  FHubHeading.Parent := pnlHubCard;
+  for var Index := 0 to High(FHubCards) do
+  begin
+    FHubCards[Index] := TPageCard.Create(Self);
+    FHubCards[Index].Parent := pnlHubCard;
+    FHubCards[Index].SendToBack; // behind what is on it
+  end;
+  FHubCards[2].Tell(ugKey, Translate('Remember this account'), Translate('Remember credentials for fast reconnect'));
+  FHubCards[2].Switch := chkRememberPortal;
+  chkRememberPortal.Caption := '';
+  for var Index := 0 to High(Samples) do
+  begin
+    var Tile := TGlyphTile.Create(Self);
+    Tile.Parent := pnlHubCard;
+    Tile.Beside := True;
+    Tile.Row := True;
+    Tile.Glyph := Samples[Index].Glyph;
+    Tile.Caption := Samples[Index].Name;
+    Tile.Note := Translate(Samples[Index].Note);
+    Tile.Tag := Index;
+    Tile.OnClick := PlaySample;
+    FSampleTiles[Index] := Tile;
+  end;
+  for var L in TArray<TLabel>.Create(lblServerUrl, lblUsernameOrMac, lblPassword) do
+  begin
+    L.AutoSize := False;
+    L.Font.Color := DP_COLOR_MUTED;
+  end;
+  btnBrowseFile.UseGlyph(ugFolder);
+  btnConnectPortal.UseGlyph(ugPlug);
+  FHubProfiles.CornerRadius := AnswerRadius;
+  FHubProfiles.UseGlyph(ugPeople);
   rbConnTypeClick(nil);
-  Constraints.MinWidth := Max(Width, MulDiv(920, CurrentPPI, 96));
-  Constraints.MinHeight := Max(Height, MulDiv(640, CurrentPPI, 96));
+  FLibraryMinimum := Point(MulDiv(920, CurrentPPI, 96), MulDiv(640, CurrentPPI, 96));
   OnResize := LayoutStudio;
   LayoutStudio(nil);
   // Permanent renderer (not a transition overlay). The old VCL grid and rail
@@ -5049,9 +6333,29 @@ begin
   // surface and are not animated. Only the top/bottom toolbars stay in VCL.
   FStudioSurface := TIPTVStudioSurface.Create(Self);
   FStudioSurface.Parent := Self;
+  FMoreButton := TPlayerTextButton.Create(Self);
+  FMoreButton.UseGlyph(ugMore);
+  FMoreButton.IconOnly := True;
+  FMoreButton.Hint := Translate('More');
+  FMoreButton.ShowHint := True;
+  FMoreButton.OnClick := ShowMore;
+  btnRefresh.IconOnly := True;
+  btnRefresh.Hint := btnRefresh.Caption;
+  btnRefresh.ShowHint := True;
+  FTopSearchCard.Parent := FStudioSurface;
+  for var Tool in TArray<TPlayerTextButton>.Create(FMoreButton, btnRefresh, btnWatch, btnFav, btnEPG,
+    btnRecordStream, btnCopyUrl, btnCheckHealth) do
+  begin
+    Tool.Parent := FStudioSurface;
+    if Tool <> FMoreButton then Tool.HelpKeyword := 'oncard';
+    if Tool.Hint = '' then Tool.Hint := Tool.Caption;
+    Tool.ShowHint := True;
+  end;
+  btnRefresh.Visible := False; // it stands first in the More menu
   FSort.Parent := FStudioSurface;
   FQuality.Parent := FStudioSurface;
   PositionStudioSurface;
+  FitWindow;
   FStudioSurface.Visible := not pnlWelcomeHub.Visible;
   if FStudioSurface.Visible then FStudioSurface.BringToFront;
   FStudioSurface.RefreshInputBounds;
@@ -5134,15 +6438,172 @@ begin
   rbConnTypeClick(nil);
 end;
 
+function TFrmIPTV.SourceRadio(Index: Integer): TRadioButton;
+begin
+  case Index of
+    0: Result := rbXtream;
+    1: Result := rbStalkerMac;
+    2: Result := rbM3UUrl;
+    3: Result := rbLocalFile;
+  else Result := rbDemo;
+  end;
+end;
+
+procedure TFrmIPTV.ChooseSource(Sender: TObject);
+begin
+  if FRequest <> nil then Exit;
+  for var Index := 0 to 4 do
+    if SourceRadio(Index).Checked then
+    begin
+      FTyped[Index, 0] := edtServerUrl.Text;
+      FTyped[Index, 1] := edtUsernameOrMac.Text;
+    end;
+  SourceRadio(FHubRail.ItemIndex).Checked := True;
+  edtServerUrl.Text := FTyped[FHubRail.ItemIndex, 0];
+  edtUsernameOrMac.Text := FTyped[FHubRail.ItemIndex, 1];
+  rbConnTypeClick(nil);
+end;
+
+// The connect page is a small window of its own size; the library gets its
+// room, and the place and size it had, back.
+procedure TFrmIPTV.FitWindow;
+begin
+  var Hub := pnlWelcomeHub.Visible;
+  if (FHubRail = nil) or (Hub = FHubSized) then Exit;
+  FHubSized := Hub;
+  var Area := Screen.MonitorFromWindow(Handle).WorkareaRect;
+  var Middle := BoundsRect.CenterPoint;
+  var W := FLibraryBounds.Width; var H := FLibraryBounds.Height;
+  if Hub then
+  begin
+    FLibraryMaximized := WindowState = wsMaximized;
+    if FLibraryMaximized then WindowState := wsNormal;
+    FLibraryBounds := BoundsRect;
+    Middle := BoundsRect.CenterPoint;
+    W := Width - ClientWidth + MulDiv(780, CurrentPPI, 96);
+    H := Height - ClientHeight + MulDiv(488, CurrentPPI, 96);
+    Constraints.MinWidth := 0; Constraints.MinHeight := 0;
+  end
+  else if FLibraryBounds.IsEmpty then Exit;
+  W := Min(W, Area.Width); H := Min(H, Area.Height);
+  Constraints.MaxWidth := 0; Constraints.MaxHeight := 0;
+  if not Hub then begin Constraints.MinWidth := 0; Constraints.MinHeight := 0; end;
+  SetBounds(EnsureRange(Middle.X - W div 2, Area.Left, Area.Right - W),
+    EnsureRange(Middle.Y - H div 2, Area.Top, Area.Bottom - H), W, H);
+  HoldWindowSize(Self, Hub);
+  if Hub then
+  begin
+    Constraints.MinWidth := W; Constraints.MaxWidth := W;
+    Constraints.MinHeight := H; Constraints.MaxHeight := H;
+  end;
+  if not Hub then
+  begin
+    Constraints.MinWidth := Min(FLibraryMinimum.X, Area.Width);
+    Constraints.MinHeight := Min(FLibraryMinimum.Y, Area.Height);
+    if FLibraryMaximized then WindowState := wsMaximized;
+  end;
+end;
+
+procedure TFrmIPTV.PlaySample(Sender: TObject);
+begin
+  if FRequest <> nil then Exit;
+  var Index := TControl(Sender).Tag;
+  btnConnectPortalClick(nil);
+  if Index < FChannels.Count then PlayChannel(FChannels[Index]);
+end;
+
+// The library shows itself once, whole: what was watched is asked for first,
+// and the connect window stands until that answer is there (or a moment is over).
+procedure TFrmIPTV.BeginOpening;
+begin
+  ReadKept;
+  FOpening := True;
+  if FOpeningTimer=nil then
+  begin
+    FOpeningTimer := TTimer.Create(Self);
+    FOpeningTimer.OnTimer := FinishOpening;
+  end;
+  FOpeningTimer.Enabled := False;
+  FOpeningTimer.Interval := 350; // then the shape of Home stands for it
+  FOpeningTimer.Enabled := True;
+  RefreshIndexedCatalog(False);
+end;
+
+// The channels are here. Whatever way they came, Home is shown when it is whole.
+procedure TFrmIPTV.RevealLibrary;
+begin
+  if FOpening then Exit;
+  ReadKept;
+  if pnlWelcomeHub.Visible and IPTVSubsystemReady and (CurrentSourceKey<>'') then BeginOpening
+  else ShowConnectionHub(False);
+end;
+
+procedure TFrmIPTV.FinishOpening(Sender: TObject);
+begin
+  if Assigned(FOpeningTimer) then FOpeningTimer.Enabled := False;
+  if not FOpening then Exit;
+  FOpening := False;
+  if FClosingForm or not pnlWelcomeHub.Visible then Exit;
+  ShowConnectionHub(False);
+  if Assigned(FProfilePicture) then UpdateSidebarProfile; // the title names the source from the first moment
+end;
+
+// What this source looked like the last time: its page is laid out with it
+// before anything has been read.
+procedure TFrmIPTV.ReadKept;
+begin
+  if FKeptFor=CurrentSourceKey then Exit;
+  FKeptFor := CurrentSourceKey;
+  FHomeAskedAt := GetTickCount64;
+  FLiveKept := 0; FHomeShape := 0;
+  if FKeptFor='' then Exit;
+  var Ini := TAppSettings.Create(GetIniPath);
+  try
+    FLiveKept := Ini.ReadInteger('LiveTotals',FKeptFor,0);
+    FHomeShape := Ini.ReadInteger('HomeShapes',FKeptFor,0);
+  finally Ini.Free; end;
+end;
+
+procedure TFrmIPTV.KeepHomeShape(Amount: Integer; Live: Boolean);
+begin
+  ReadKept;
+  FHomeAnswered := FKeptFor;
+  var Shape := Min(Amount,48)*2+Ord(Live and (Amount>0));
+  if (Shape=FHomeShape) or (FKeptFor='') then Exit;
+  FHomeShape := Shape;
+  var Ini := TAppSettings.Create(GetIniPath);
+  try Ini.WriteInteger('HomeShapes',FKeptFor,Shape); finally Ini.Free; end;
+end;
+
+procedure TFrmIPTV.KeepLiveTotal;
+begin
+  if Assigned(FChannelPolicy) and FChannelPolicy.HasLimits then Exit;
+  var Total := 0;
+  for var Pair in FSectionGroups do
+    if StartsText('Live TV'#9,Pair.Key) then Inc(Total,Pair.Value);
+  if (Total=0) or (Total=FLiveKept) then Exit;
+  FLiveKept := Total;
+  var Ini := TAppSettings.Create(GetIniPath);
+  try Ini.WriteInteger('LiveTotals',CurrentSourceKey,Total); finally Ini.Free; end;
+end;
+
 procedure TFrmIPTV.ShowConnectionHub(Value: Boolean);
 begin
+  FOpening := False;
+  if Assigned(FOpeningTimer) then FOpeningTimer.Enabled := False;
+  // The window takes another size and other contents: seen only when all of it is painted.
+  var Hidden: BOOL := HandleAllocated and IsWindowVisible(Handle) and (pnlWelcomeHub.Visible<>Value);
+  var Covered := Hidden and Succeeded(DwmSetWindowAttribute(Handle,DWMWA_CLOAK,@Hidden,SizeOf(Hidden)));
+  try
   if Assigned(FStudioSurface) then FStudioSurface.Visible := not Value;
   pnlCategories.Visible := not Value;
   if Assigned(FLibraryRail) then FLibraryRail.Visible := not Value;
   pnlMain.Visible := not Value;
-  pnlTop.Visible := not Value;
-  pnlBottom.Visible := not Value;
+  // Both bars are gone: the library carries its own tools.
+  pnlTop.Visible := False;
+  pnlBottom.Visible := False;
   pnlWelcomeHub.Visible := Value;
+  FitWindow;
   if Assigned(FChannelFlyout) then CloseChannelFlyout(nil);
   if Value and Assigned(FSearchOverlay) then FSearchOverlay.Hide;
   if not Value and Assigned(FProfilePicture) then UpdateSidebarProfile;
@@ -5161,51 +6622,105 @@ begin
       FStudioSurface.RefreshInputBounds;
     end;
   end;
+  finally
+    if Covered then
+    begin
+      RedrawWindow(Handle,nil,0,RDW_INVALIDATE or RDW_ERASE or RDW_ALLCHILDREN or RDW_UPDATENOW);
+      Hidden := False;
+      DwmSetWindowAttribute(Handle,DWMWA_CLOAK,@Hidden,SizeOf(Hidden));
+    end;
+  end;
 end;
 
+// The number itself is drawn beside the name of the section.
 procedure TFrmIPTV.LayoutResultCount;
-var
-  Pad, Gap, BadgeWidth, UnitWidth, CardWidth, CardHeight, CardX: Integer;
-  MeasureCanvas: TControlCanvas;
 begin
-  if not Assigned(FResultUnit) then Exit;
-  Pad := MulDiv(8, CurrentPPI, 96);
-  Gap := MulDiv(7, CurrentPPI, 96);
-  CardHeight := MulDiv(30, CurrentPPI, 96);
-  MeasureCanvas := TControlCanvas.Create;
-  try
-    MeasureCanvas.Control := pnlTop;
-    MeasureCanvas.Font.Assign(FResultNumber.Font);
-    BadgeWidth := Max(MulDiv(30, CurrentPPI, 96),
-      MeasureCanvas.TextWidth(FResultNumber.Caption) + Pad * 2);
-    MeasureCanvas.Font.Assign(FResultUnit.Font);
-    UnitWidth := MeasureCanvas.TextWidth(FResultUnit.Caption) + 2;
-    CardWidth := BadgeWidth + Gap + UnitWidth + Pad * 2;
-    if not FResultBadge.Visible then
+  if Assigned(FStudioSurface) then FStudioSurface.Invalidate;
+end;
+
+procedure TFrmIPTV.PlaceSearchField;
+begin
+  var Side := MulDiv(30, CurrentPPI, 96);
+  for var I := 0 to FTopSearchCard.ControlCount - 1 do
+    if FTopSearchCard.Controls[I] is TLabel then
+      FTopSearchCard.Controls[I].SetBounds(IfThen(PlayerIsArabic, FTopSearchCard.ClientWidth - Side, 0), 0, Side, FTopSearchCard.ClientHeight);
+  edtSearch.SetBounds(IfThen(PlayerIsArabic, MulDiv(8, CurrentPPI, 96), Side + MulDiv(2, CurrentPPI, 96)),
+    Max(2, (FTopSearchCard.ClientHeight - edtSearch.Height) div 2),
+    Max(1, FTopSearchCard.ClientWidth - Side - MulDiv(10, CurrentPPI, 96)), edtSearch.Height);
+end;
+
+procedure TFrmIPTV.ShowMore(Sender: TObject);
+const
+  Names: array[0..6] of string = ('Refresh', '-', 'Connect another source...', 'Saved profiles', 'Open File', 'Export', '-');
+begin
+  var Menu := TPopupMenu(FindComponent('IPTVMoreMenu'));
+  if (Menu <> nil) and PlayerMenuJustClosed(Menu.Items) then Exit;
+  if Menu = nil then
+  begin
+    Menu := TPopupMenu.Create(Self);
+    Menu.Name := 'IPTVMoreMenu';
+    for var I := 0 to High(Names) do
     begin
-      MeasureCanvas.Font.Assign(lblChannelCount.Font);
-      CardWidth := MeasureCanvas.TextWidth(lblChannelCount.Caption) + Pad * 4;
+      var Item := TMenuItem.Create(Menu);
+      Item.Caption := Names[I];
+      if Names[I]<>'-' then Item.Caption := Translate(Names[I]);
+      Item.Tag := I;
+      Item.OnClick := MoreClick;
+      Menu.Items.Add(Item);
     end;
-  finally
-    MeasureCanvas.Free;
+    var Sizes := TMenuItem.Create(Menu);
+    Sizes.Name := 'IPTVCardsInRow';
+    Sizes.Caption := Translate('Cards in a row');
+    for var Count := 1 to 10 do
+    begin
+      var Choice := TMenuItem.Create(Menu);
+      Choice.Tag := IfThen(Count=1,0,Count);
+      if Count=1 then Choice.Caption := Translate('Automatic') else Choice.Caption := IntToStr(Count);
+      Choice.RadioItem := True;
+      Choice.OnClick := CardsInRowClick;
+      Sizes.Add(Choice);
+    end;
+    Menu.Items.Insert(1,Sizes);
+    // The library tools in their groups, one step away instead of two.
+    AddLibraryActionItems(Menu.Items, LibraryActionClick, FGroupLiveChannels);
   end;
-  CardX := pnlTop.ClientWidth - MulDiv(20, CurrentPPI, 96) - CardWidth;
-  if PlayerIsArabic then CardX := MulDiv(20, CurrentPPI, 96);
-  FResultCountCard.SetBounds(CardX, MulDiv(10, CurrentPPI, 96), CardWidth, CardHeight);
-  if PlayerIsArabic then
-  begin
-    FResultUnit.SetBounds(Pad, 0, UnitWidth, CardHeight);
-    FResultBadge.SetBounds(Pad + UnitWidth + Gap, Pad div 2, BadgeWidth, CardHeight - Pad);
-  end
-  else
-  begin
-    FResultBadge.SetBounds(Pad, Pad div 2, BadgeWidth, CardHeight - Pad);
-    FResultUnit.SetBounds(Pad + BadgeWidth + Gap, 0, UnitWidth, CardHeight);
+  Menu.Items[0].Enabled := btnRefresh.Enabled;
+  for var Choice in TMenuItem(Menu.FindComponent('IPTVCardsInRow')) do Choice.Checked := Choice.Tag=FCardsInRow;
+  ShowPlayerMenu(Self, Menu.Items, FMoreButton.ClientToScreen(Point(IfThen(PlayerIsArabic, FMoreButton.Width, 0),
+    FMoreButton.Height + MulDiv(4, CurrentPPI, 96))), 0, nil, PlayerIsArabic);
+end;
+
+procedure TFrmIPTV.SetCardsInRow(Value: Integer);
+begin
+  if Value=FCardsInRow then Exit;
+  FCardsInRow := Value;
+  var Ini := TAppSettings.Create(GetIniPath);
+  try Ini.WriteInteger('LibraryView','CardsInRow',Value); finally Ini.Free; end;
+  if not Assigned(FStudioSurface) then Exit;
+  FStudioSurface.ClearCardRasters;
+  FStudioSurface.SetRowFlowScrollPos((FStudioSurface.FFirstItem div FStudioSurface.VisibleColumns)*FStudioSurface.RowFlowRowPitch);
+  FStudioSurface.Invalidate;
+  ScheduleArtwork;
+end;
+
+procedure TFrmIPTV.CardsInRowClick(Sender: TObject);
+begin
+  SetCardsInRow(TMenuItem(Sender).Tag);
+end;
+
+procedure TFrmIPTV.MoreClick(Sender: TObject);
+begin
+  case TMenuItem(Sender).Tag of
+    0: btnRefreshClick(btnRefresh);
+    2: ShowConnectionHub(True);
+    3: btnSwitchServerClick(nil);
+    4: btnOpenLocalM3UClick(nil);
+    5: btnExportM3UClick(nil);
   end;
 end;
 
 procedure TFrmIPTV.LayoutStudio(Sender: TObject);
-var Scale, CardW, ColW, FieldW, HubH: Integer;
+var Scale: Integer;
   procedure Place(C: TControl; X, Y, W, H: Integer);
   begin
     if (C is TEdit) and (C.Parent is TModernCardPanel) then C := C.Parent;
@@ -5393,7 +6908,7 @@ var Scale, CardW, ColW, FieldW, HubH: Integer;
         TitleX := 49;
       end;
       Place(FChannelFlyoutTitle, TitleX, 10, NavWidth - 63, 26);
-      Place(FChannelFlyoutClose, CloseX, 7, 32, 32);
+      Place(FChannelFlyoutClose, CloseX + 1, 10, TitleButtonWidth, TitleButtonHeight);
       PlaceSearch(FFlyoutSearchCard, FFlyoutSearch, 12, 45, NavWidth - 24, 30);
       var FlyoutListX := 12;
       if PlayerIsArabic then Inc(FlyoutListX, 16);
@@ -5411,20 +6926,9 @@ begin
     DisableAlign;
     pnlHubCard.DisableAlign;
   try
-  if Assigned(FConnectionStatus) then
-  begin
-    Place(FConnectionStatus, 24, 535, MulDiv(pnlHubCard.ClientWidth, 96, Scale) - 48, 20);
-    if PlayerIsArabic then FConnectionStatus.Alignment := taRightJustify;
-  end;
   pnlBottom.Height:=MulDiv(56,Scale,96);
   btnClose.SetBounds(pnlBottom.ClientWidth-MulDiv(128,Scale,96),MulDiv(12,Scale,96),MulDiv(104,Scale,96),MulDiv(32,Scale,96));
   if PlayerIsArabic then btnClose.Left := MulDiv(24, Scale, 96);
-  Place(btnWatch,16,12,112,32);
-  Place(btnFav,140,12,144,32);
-  Place(btnCopyUrl,296,12,100,32);
-  Place(btnEPG,408,12,92,32);
-  Place(btnCheckHealth,512,12,118,32);
-  Place(btnRecordStream,642,12,92,32);
   var InfoWidth := MulDiv(pnlChannelInfo.ClientWidth, 96, Scale);
   var BadgeWidth := Min(250, InfoWidth div 2);
   Place(lblInfoName, 14, 8, InfoWidth - BadgeWidth - 38, 22);
@@ -5458,15 +6962,8 @@ begin
     FHomeEmpty.SetBounds(Edge, MulDiv(ShelfTop + 48, Scale, 96), Max(1, HostWidth - Edge * 2),
       MulDiv(28, Scale, 96));
   end;
-  pnlTop.Height := MulDiv(90, Scale, 96);
-  if Assigned(FTopSearchCard) then PlaceSearch(FTopSearchCard, edtSearch, 16, 10, 310, 32);
+  pnlTop.Height := MulDiv(52, Scale, 96);
   LayoutResultCount;
-  Place(btnSwitchServer, 16, 50, 132, 30);
-  Place(btnAddM3U, 158, 50, 100, 30);
-  Place(btnConnectXtream, 268, 50, 124, 30);
-  Place(btnOpenLocalM3U, 402, 50, 106, 30);
-  Place(btnRefresh, 518, 50, 96, 30);
-  Place(btnExportM3U, 624, 50, 100, 30);
   if Assigned(FGridToggle) then
   begin
     LayoutRail;
@@ -5503,83 +7000,69 @@ begin
       MulDiv(36, Scale, 96), MulDiv(28, Scale, 96));
     LayoutLibrary;
   end;
-  Place(lblHubTitle, 24, 18, 592, 30);
-  lblHubTitle.Caption := Translate('Connect your TV source');
-  lblHubTitle.Font.Size := 17;
-  Place(lblHubSubtitle, 24, 56, 592, 32);
-  lblHubSubtitle.AutoSize := False;
-  lblHubSubtitle.WordWrap := True;
-  lblHubSubtitle.Caption := Translate('Choose a source, then enter the details supplied by your provider.');
-  grpConnType.Caption := '';
-  Place(grpConnType, 24, 100, 592, 100);
-  rbXtream.Caption := Translate('Xtream Codes');
-  rbStalkerMac.Caption := Translate('Stalker / MAC');
-  rbM3UUrl.Caption := Translate('M3U playlist URL');
-  rbLocalFile.Caption := Translate('Local playlist');
-  rbDemo.Caption := Translate('Playback samples');
-  Place(rbXtream, 0, 0, 184, 40);
-  Place(rbStalkerMac, 198, 0, 184, 40);
-  Place(rbM3UUrl, 396, 0, 184, 40);
-  Place(rbLocalFile, 0, 50, 184, 40);
-  Place(rbDemo, 198, 50, 184, 40);
-  Place(grpCredentials, 24, 216, 592, 220);
-  grpCredentials.Caption := Translate('Connection details');
-  grpCredentials.Visible := not rbDemo.Checked;
-  btnConnectPortal.Caption := Translate('Connect');
-  if FRequest <> nil then btnConnectPortal.Caption := Translate('Connecting...');
-  if rbDemo.Checked then
+  if FHubRail <> nil then
   begin
-    pnlHubCard.Height := MulDiv(290, Scale, 96);
-    // Settings button geometry: equal widths, 32 px high, 12 px apart.
-    Place(btnConnectPortal, 24, 224, 156, 32);
-    Place(btnCancelHub, 192, 224, 156, 32);
-    if Assigned(FHubProfiles) then Place(FHubProfiles, 360, 224, 156, 32);
-  end
-  else
-  begin
-    pnlHubCard.Height := MulDiv(552, Scale, 96);
-    Place(btnConnectPortal, 24, 494, 156, 32);
-    Place(btnCancelHub, 192, 494, 156, 32);
-    if Assigned(FHubProfiles) then Place(FHubProfiles, 360, 494, 156, 32);
-  end;
-  if FChannels.Count > 0 then btnCancelHub.Caption := Translate('Back')
-  else btnCancelHub.Caption := Translate('Cancel');
-  if FHubShell<>nil then
-  begin
-    if rbDemo.Checked then HubH:=MulDiv(306,Scale,96)
-    else HubH:=MulDiv(568,Scale,96);
-    CardW:=Min(Max(MulDiv(688,Scale,96), pnlWelcomeHub.ClientWidth * 3 div 4),
-      pnlWelcomeHub.ClientWidth-MulDiv(32,Scale,96));
-    FHubShell.SetBounds((pnlWelcomeHub.ClientWidth-CardW) div 2,
-      Max(MulDiv(12,Scale,96),(pnlWelcomeHub.ClientHeight-HubH) div 2),CardW,HubH);
-    CardW:=MulDiv(pnlHubCard.ClientWidth,96,Scale)-48;
-    Place(grpConnType, 24, 100, CardW, 100);
-    ColW:=(CardW-28) div 3;
-    Place(rbXtream,0,0,ColW,40);
-    Place(rbStalkerMac,ColW+14,0,ColW,40);
-    Place(rbM3UUrl,(ColW+14)*2,0,ColW,40);
-    Place(rbLocalFile,0,50,ColW,40);
-    Place(rbDemo,ColW+14,50,ColW,40);
-    Place(grpCredentials,24,220,CardW,252);
-    Place(lblServerUrl,18,24,CardW-36,22);
-    FieldW:=CardW-36;
-    if rbLocalFile.Checked then Dec(FieldW,108);
-    Place(edtServerUrl,18,52,FieldW,32);
-    Place(btnBrowseFile,CardW-114,52,96,32);
-    Place(lblUsernameOrMac,18,100,CardW-36,22);
-    FieldW:=CardW-36;
-    if rbXtream.Checked then FieldW:=(CardW-48) div 2;
-    Place(edtUsernameOrMac,18,126,FieldW,32);
-    Place(lblPassword,CardW div 2+6,100,CardW div 2-24,22);
-    Place(edtPassword,CardW div 2+6,126,CardW div 2-24,32);
-    Place(chkRememberPortal,18,174,CardW-36,24);
-    Place(lblPortalHint,18,206,CardW-36,34);
-    lblPortalHint.Font.Color:=DP_COLOR_MUTED;
-  end
-  else
-  begin
-    pnlHubCard.Left := Max(12, (pnlWelcomeHub.ClientWidth - pnlHubCard.Width) div 2);
-    pnlHubCard.Top := Max(12, (pnlWelcomeHub.ClientHeight - pnlHubCard.Height) div 2);
+    var Source := 0;
+    for var Index := 0 to 4 do if SourceRadio(Index).Checked then Source := Index;
+    FHubRail.ItemIndex := Source;
+    if FConnectionNote <> '' then FHubHeading.Tell(Translate(SourceNames[Source]), FConnectionNote)
+    else FHubHeading.Tell(Translate(SourceNames[Source]), Translate(SourceHelp[Source]));
+    var PageW := MulDiv(pnlHubCard.ClientWidth, 96, Scale);
+    var PageH := MulDiv(pnlHubCard.ClientHeight, 96, Scale);
+    // The window title has its own strip above the page.
+    var Top := 10;
+    var X := 280; var W := PageW - X - 20;
+    var ButtonY := PageH - 52;
+    FHubRail.RowHeight := (ButtonY - 12 - Top - 16) div 5;
+    Place(FHubRail, 16, Top, 244, ButtonY - 12 - Top);
+    Place(FHubHeading, X + 2, Top + 2, W, 48);
+    var Y := Top + 58;
+    if (edtServerUrl.HelpKeyword = '') and (edtServerUrl.Parent is TModernCardPanel) then
+      for var C in TArray<TControl>.Create(edtServerUrl, edtUsernameOrMac, edtPassword, btnBrowseFile, chkRememberPortal) do
+        PutOnCard(C);
+    // 320 units on every page: what one card does not need, the others take.
+    var Sample := Source = 4;
+    for var Index := 0 to High(FSampleTiles) do
+    begin
+      FSampleTiles[Index].Visible := Sample;
+      Place(FSampleTiles[Index], X, Y + Index * 82, W, 74);
+    end;
+    for var Card in FHubCards do Card.Visible := not Sample;
+    lblServerUrl.Visible := False; // the card says it
+    lblUsernameOrMac.Visible := Source = 0;
+    lblPassword.Visible := Source = 0;
+    if edtServerUrl.Parent is TModernCardPanel then edtServerUrl.Parent.Visible := not Sample;
+    edtServerUrl.Visible := not Sample;
+    chkRememberPortal.Visible := not Sample;
+    var First := IfThen(Source = 0, 106, 117);
+    FHubCards[0].Tell(SourceGlyphs[Source], lblServerUrl.Caption, Translate(AddressNotes[Source]));
+    FHubCards[1].Tell(AccountGlyphs[Source], Translate(AccountNames[Source]), Translate(AccountNotes[Source]));
+    FHubCards[1].Chips := nil;
+    if Source = 3 then FHubCards[1].Chips := ['M3U', 'M3U8', 'PLS'];
+    Place(FHubCards[0], X, Y, W, First);
+    Place(FHubCards[1], X, Y + First + 10, W, 234 - First);
+    Place(FHubCards[2], X, Y + 254, W, 66);
+    var Field := CardBody + 1 + (First - 106) div 2;
+    Place(edtServerUrl, X + 14, Y + Field, W - 28 - IfThen(Source = 3, 136, 0), 36);
+    Place(btnBrowseFile, X + W - 14 - 126, Y + Field, 126, 36);
+    var Second := Y + First + 10;
+    var Half := (W - 28 - 12) div 2;
+    if Source = 0 then
+    begin
+      Place(lblUsernameOrMac, X + 15, Second + 54, Half, 18);
+      Place(lblPassword, X + 15 + Half + 12, Second + 54, Half, 18);
+      Place(edtUsernameOrMac, X + 14, Second + 76, Half, 36);
+      Place(edtPassword, X + 14 + Half + 12, Second + 76, Half, 36);
+    end
+    else Place(edtUsernameOrMac, X + 14, Second + Field, W - 28, 36);
+    Place(chkRememberPortal, X + W - 14 - 40, Y + 254 + 18, 40, 30);
+    btnConnectPortal.Caption := Translate(IfThen(Source = 4, 'Open all', 'Connect'));
+    if FRequest <> nil then btnConnectPortal.Caption := Translate('Connecting...');
+    btnCancelHub.Caption := Translate(IfThen(FChannels.Count > 0, 'Back', 'Cancel'));
+    var Answer := AnswerWidth([btnCancelHub, btnConnectPortal]);
+    Place(btnConnectPortal, X + W - Answer, ButtonY, Answer, AnswerHeight);
+    Place(btnCancelHub, X + W - 2 * Answer - AnswerGap, ButtonY, Answer, AnswerHeight);
+    Place(FHubProfiles, 16, ButtonY, 244, AnswerHeight);
   end;
     finally
       pnlHubCard.EnableAlign;
@@ -5603,12 +7086,15 @@ begin
   var History := TAppSettings.Create(GetIniPath);
   try
     FRecentChannels.CommaText := History.ReadString(ViewerHistorySection,'Keys','');
+    FCardsInRow := EnsureRange(History.ReadInteger('LibraryView','CardsInRow',0),0,10);
+    if FCardsInRow=1 then FCardsInRow := 0;
     FGroupLiveChannels:=History.ReadBool('Catalog','GroupVerifiedChannels',True);
   finally
     History.Free;
   end;
   var LogoWindowOpen := True;
   FLogoWindowAlive := function: Boolean begin Result := LogoWindowOpen; end;
+  FPictureAsked := TDictionary<string,UInt64>.Create;
   FCloseLogoWindow := procedure begin LogoWindowOpen := False; end;
   FRadioNextPage := 1;
   // The default is a little taller (two comfortable card rows); never taller
@@ -5772,7 +7258,7 @@ begin
   if Assigned(FIndexedRefreshTimer) then FIndexedRefreshTimer.Enabled:=False;
   if Assigned(FIndexedRetryTimer) then FIndexedRetryTimer.Enabled:=False;
   FFilteredChannels.Free;
-  FIndexedCounts.Free; FIndexedPages.Free; FIndexedCursors.Free; FIndexedPending.Free; FIndexedRetry.Free; FIndexedFailures.Free;
+  FIndexedCounts.Free; FreeAndNil(FKeptFeature); FSavedRows.Free; FSaveRows.Free; FSaveItems.Free; FIndexedPages.Free; FIndexedCursors.Free; FIndexedPending.Free; FIndexedRetry.Free; FIndexedFailures.Free;
   FIndexedPlaceholder.Free;
   FCategories.Free;
   FSectionGroups.Free;
@@ -5807,6 +7293,7 @@ begin
   FArtworkTrace.Free;
   FLogoPending.Free;
   FArtworkFailures.Free;
+  FArtworkMiss.Free; FPictureAsked.Free;
   FRecentChannels.Free;
 end;
 
@@ -5830,7 +7317,7 @@ begin
           if MatchText(Ext, ['.m3u', '.m3u8', '.pls']) then
           begin
             ParseM3UFile(FileName);
-            ShowConnectionHub(False);
+            RevealLibrary;
             Break;
           end;
         end;
@@ -5862,7 +7349,7 @@ begin
       Section := 'Portal_' + PType;
     if not Ini.SectionExists(Section) and ((Source = '') or SameText(Source, PType)) then
       Section := 'Portal';
-    edtServerUrl.Text := Ini.ReadString(Section, 'ServerUrl', 'http://');
+    edtServerUrl.Text := Ini.ReadString(Section, 'ServerUrl', '');
     edtUsernameOrMac.Text := Ini.ReadString(Section, 'UsernameOrMac', '');
     edtPassword.Text := Ini.ReadString(Section, 'Password', '');
     chkRememberPortal.Checked := Ini.ReadBool(Section, 'Remember', True);
@@ -5938,46 +7425,36 @@ begin
   lblPassword.Visible := rbXtream.Checked;
   FieldVisible(edtPassword, rbXtream.Checked);
 
+  lblUsernameOrMac.Visible := not (rbLocalFile.Checked or rbDemo.Checked);
+  FieldVisible(edtUsernameOrMac, lblUsernameOrMac.Visible);
+  // Examples are hints inside empty fields, never text to be cleared first.
+  if string(edtServerUrl.Text).EndsWith('://') then edtServerUrl.Text := '';
   if rbXtream.Checked then
   begin
-    lblServerUrl.Caption := Translate('Xtream Server URL (e.g. http://server:8080):');
-    lblUsernameOrMac.Visible := True;
-    FieldVisible(edtUsernameOrMac, True);
-    lblUsernameOrMac.Caption := Translate('Username:');
-    if edtServerUrl.Text = '' then edtServerUrl.Text := 'http://';
-    lblPortalHint.Caption := Translate('Xtream Codes API: imports the provider''s live channel playlist.');
+    lblServerUrl.Caption := Translate('Server address');
+    edtServerUrl.TextHint := 'http://server:8080';
+    lblUsernameOrMac.Caption := Translate('Username');
+    edtUsernameOrMac.TextHint := '';
+    lblPassword.Caption := Translate('Password');
   end
   else if rbStalkerMac.Checked then
   begin
-    lblServerUrl.Caption := Translate('Stalker Portal URL (e.g. http://server:8080/c/):');
-    lblUsernameOrMac.Visible := True;
-    FieldVisible(edtUsernameOrMac, True);
-    lblUsernameOrMac.Caption := Translate('MAC Address (e.g. 00:1A:79:XX:XX:XX):');
-    if edtServerUrl.Text = '' then edtServerUrl.Text := 'http://';
-    lblPortalHint.Caption := Translate('Stalker MAG Portal: authenticate with your registered MAC address (00:1A:79:XX) to load live channels directly.');
+    lblServerUrl.Caption := Translate('Portal address');
+    edtServerUrl.TextHint := 'http://server:8080/c/';
+    lblUsernameOrMac.Caption := Translate('MAC address');
+    edtUsernameOrMac.TextHint := '00:1A:79:00:00:00';
   end
   else if rbM3UUrl.Checked then
   begin
-    lblServerUrl.Caption := Translate('Remote M3U / M3U8 Playlist URL:');
-    lblUsernameOrMac.Visible := True;
-    FieldVisible(edtUsernameOrMac, True);
-    lblUsernameOrMac.Caption := Translate('Playlist Name / Label (Optional):');
-    if edtServerUrl.Text = '' then edtServerUrl.Text := 'https://';
-    lblPortalHint.Caption := Translate('M3U / M3U8 Direct Link: imports a channel list with names and category groups.');
+    lblServerUrl.Caption := Translate('Playlist link');
+    edtServerUrl.TextHint := 'https://example.com/list.m3u';
+    lblUsernameOrMac.Caption := Translate('Name (optional)');
+    edtUsernameOrMac.TextHint := '';
   end
   else if rbLocalFile.Checked then
   begin
-    lblServerUrl.Caption := Translate('Local Playlist File Path:');
-    lblUsernameOrMac.Visible := False;
-    FieldVisible(edtUsernameOrMac, False);
-    lblPortalHint.Caption := Translate('Local File: select any .m3u or .m3u8 playlist file saved on your computer.');
-  end
-  else if rbDemo.Checked then
-  begin
-    lblServerUrl.Caption := Translate('Demo Global Channels (No setup required):');
-    lblUsernameOrMac.Visible := False;
-    FieldVisible(edtUsernameOrMac, False);
-    lblPortalHint.Caption := Translate('Public HLS and bundled MP4 samples for checking playback.');
+    lblServerUrl.Caption := Translate('Playlist file');
+    edtServerUrl.TextHint := '';
   end;
   if Assigned(FRequestTimer) then LayoutStudio(nil);
   finally
@@ -6014,7 +7491,7 @@ begin
     FilterChannels;
     UpdateChannelInfoPanel;
     SavePortalProfile;
-    ShowConnectionHub(False);
+    RevealLibrary;
     Exit;
   end;
 
@@ -6029,7 +7506,7 @@ begin
     if FChannels.Count > 0 then
     begin
       SavePortalProfile;
-      ShowConnectionHub(False);
+      RevealLibrary;
     end;
     Exit;
   end;
@@ -6038,6 +7515,11 @@ begin
   begin
     PlayerMessage('Please enter a valid Server or Playlist URL.');
     Exit;
+  end;
+  if Pos('://', SUrl) = 0 then
+  begin
+    SUrl := 'http://' + SUrl; // as it is usually handed out: server:port
+    edtServerUrl.Text := SUrl;
   end;
 
   if rbXtream.Checked then
@@ -6079,7 +7561,7 @@ begin
 
     if FChannels.Count > 0 then
     begin
-      ShowConnectionHub(False);
+      RevealLibrary;
       UpdateChannelInfoPanel;
     end;
   finally
@@ -6194,6 +7676,213 @@ begin
 end;
 
 type
+  // The saved profiles as cards, two beside each other, and a place for a new
+  // one after them. A card opens at one press; its dots hold the rest.
+  TProfileBoard = class(TCustomControl)
+  private
+    type TCard = record
+      Name, Kind: string;
+      Glyph: TUiGlyph;
+      Picture: TGPBitmap; // belongs to the board
+      Logo: TGPImage; // does not
+      Pinned, Plain: Boolean; // Plain: no dots
+    end;
+  private
+    FCards: TArray<TCard>;
+    FColumns, FActive: Integer; // FActive: the open one, -1 for none
+    FIndex, FHot, FScroll: Integer;
+    FHotDots, FRows: Boolean; // FRows: titles under each other, none to add
+    FOnOpen, FOnDots: TNotifyEvent;
+    FBuffer: TBitmap;
+    function S(Value: Integer): Integer;
+    function Tall: Integer;
+    function Gap: Integer;
+    function LastCard: Integer;
+    function CardRect(Index: Integer): TRect;
+    function DotsRect(const Card: TRect): TRect;
+    function ContentHeight: Integer;
+    function CardAt(X, Y: Integer): Integer;
+    procedure ScrollTo(Value: Integer);
+    procedure Fill(const Cards: TArray<TCard>);
+    procedure WMEraseBkgnd(var Msg: TWMEraseBkgnd); message WM_ERASEBKGND;
+    procedure WMGetDlgCode(var Msg: TWMGetDlgCode); message WM_GETDLGCODE;
+    procedure CMMouseLeave(var Msg: TMessage); message CM_MOUSELEAVE;
+  protected
+    procedure Paint; override;
+    procedure MouseMove(Shift: TShiftState; X, Y: Integer); override;
+    procedure MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer); override;
+    procedure KeyDown(var Key: Word; Shift: TShiftState); override;
+    function DoMouseWheel(Shift: TShiftState; WheelDelta: Integer; MousePos: TPoint): Boolean; override;
+  public
+    constructor Create(AOwner: TComponent); override;
+    destructor Destroy; override;
+  end;
+
+  // Whose source is open, what it holds, and the other saved profiles.
+  TAccountPane = class(TCustomControl)
+  private
+    FSurface: TIPTVStudioSurface;
+    FHost: TFrmIPTV;
+    FStore: TAppSettings;
+    FProfiles: TStringList;
+    FBoard: TProfileBoard;
+    FEdit, FSettings: TPlayerTextButton;
+    FPin: TPageCard;
+    FAuto: TPlayerCheckBox;
+    FMenu: TPopupMenu;
+    FTimer: TTimer;
+    FBuffer: TBitmap;
+    FKind, FOpen, FPicked, FHotFact, FTaken: Integer;
+    FName, FHostName, FStamp, FExpires, FLines: string;
+    function S(Value: Integer): Integer;
+    function HeroRect: TRect;
+    function FactRect(Index: Integer): TRect;
+    function FactAt(X, Y: Integer): Integer;
+    function Stamp: string;
+    procedure Reload;
+    procedure Arrange;
+    procedure AskSubscription;
+    procedure Leave(const Next: TProc);
+    procedure Beat(Sender: TObject);
+    procedure Choose(Sender: TObject);
+    procedure ShowDots(Sender: TObject);
+    procedure EditOpen(Sender: TObject);
+    procedure EditProfile(Sender: TObject);
+    procedure DeleteProfile(Sender: TObject);
+    procedure OpenSettings(Sender: TObject);
+    procedure AutoChanged(Sender: TObject);
+    procedure WMEraseBkgnd(var Msg: TWMEraseBkgnd); message WM_ERASEBKGND;
+    procedure CMMouseLeave(var Msg: TMessage); message CM_MOUSELEAVE;
+  protected
+    procedure CreateParams(var Params: TCreateParams); override;
+    procedure Paint; override;
+    procedure Resize; override;
+    procedure MouseMove(Shift: TShiftState; X, Y: Integer); override;
+    procedure MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer); override;
+  public
+    constructor CreatePage(Surface: TIPTVStudioSurface);
+    destructor Destroy; override;
+  end;
+
+  // The history, the downloads or the latest titles beside the rail.
+  TLibraryPane = class(TCustomControl)
+  private
+    type TItem = record
+      Name, Meta, Url, Head: string;
+      Kind, Job: Integer; // Job: -1 for a title of the library
+      Glyph: TUiGlyph;
+      Done: Double; // -1: no bar
+      Moment, Bytes: Int64;
+      Entry: TLibraryEntry;
+      Space: TRect;
+    end;
+    type TFact = record Words, Value: string; Glyph: TUiGlyph; end;
+    type THead = record Words: string; Top: Integer; end;
+  private
+    FSurface: TIPTVStudioSurface;
+    FHost: TFrmIPTV;
+    FTool, FSerial, FBeats, FNext, FTaken, FFilter, FHotFilter: Integer;
+    FHot, FGoal, FContent, FColumns, FGrab: Integer;
+    FLoaded, FReading, FHotDots, FDragging: Boolean;
+    FError, FStamp, FSearch: string;
+    FFacts: TArray<TFact>; // what the page holds, in numbers
+    FFactsTop, FPanelTop, FSort: Integer; // -1: not shown
+    FHotGo, FSuggesting: Boolean;
+    // The lists beside the kinds: order, rating, language.
+    FDropMenu: array[0..2] of TMenuItem;
+    FDropArrow: array[0..2] of TUiTween;
+    FHotDrop, FLeast: Integer;
+    FTongue: string; // the mark a title begins with: AR, FR...
+    FTongues: TArray<string>;
+    FMoreTries: Integer;
+    FAsked: Integer;
+    FPendingAt: UInt64; // a question on its way: the next one would call it off
+    FFind: TEdit;
+    FTyping: TTimer;
+    FSuggest: TArray<TLibraryEntry>; // to look at while the page is empty
+    FRows: TArray<TLibraryEntry>;
+    FJobs: TArray<TQueueStatus>;
+    FItems: TArray<TItem>;
+    FHeads: TArray<THead>;
+    FAmount: array[0..3] of Integer;
+    FKnown: TDictionary<string,TLibraryEntry>;
+    FNames: TDictionary<string,string>;
+    FPicked: TItem;
+    FPickedJob: TQueueStatus;
+    FMenu: TPopupMenu;
+    FBuffer: TBitmap;
+    FGlide: TUiTween;
+    FTimer, FClock: TTimer;
+    function S(Value: Integer): Integer;
+    function IsQueue: Boolean;
+    function Mode: TLibraryMode;
+    function View: TRect;
+    function CardOf(Index: Integer): TRect;
+    function DotsOf(const Card: TRect): TRect;
+    function ThumbRect: TRect;
+    function FilterRect(Kind: Integer): TRect;
+    function FilterName(Kind: Integer): string;
+    function SortName(Index: Integer): string;
+    function DropRect(Index: Integer): TRect;
+    function DropName(Index: Integer): string;
+    function DropValue(Index: Integer): string;
+    function Fits(const Row: TLibraryEntry): Boolean;
+    procedure OpenDrop(Index: Integer);
+    procedure DropClosed(Sender: TObject);
+    procedure FillUp;
+    procedure AskPictures;
+    function FindRect: TRect;
+    function FactRect(Index: Integer): TRect;
+    function PanelRect: TRect;
+    function GoRect: TRect;
+    function Posters: Boolean;
+    procedure Typed(Sender: TObject);
+    procedure Search(Sender: TObject);
+    procedure DropPicked(Sender: TObject);
+    procedure AskSuggestions;
+    procedure CreateParams(var Params: TCreateParams); override;
+    function SourceName(const Scope: string): string;
+    function ItemAt(const Spot: TPoint): Integer;
+    procedure Beat(Sender: TObject);
+    procedure Glide(Sender: TObject);
+    procedure Reload;
+    procedure ReadMore;
+    procedure ReadQueue;
+    procedure TakeRows(const Answer: TLibraryResult; More: Boolean);
+    procedure Arrange;
+    procedure Flow;
+    procedure ScrollTo(Value: Integer; Soft: Boolean);
+    procedure VisibleArt(Wanted: TList<string>);
+    procedure Open(Index: Integer);
+    procedure ShowMenu(Index: Integer);
+    procedure MenuPicked(Sender: TObject);
+    procedure WMEraseBkgnd(var Msg: TWMEraseBkgnd); message WM_ERASEBKGND;
+    procedure WMGetDlgCode(var Msg: TWMGetDlgCode); message WM_GETDLGCODE;
+    procedure CMMouseLeave(var Msg: TMessage); message CM_MOUSELEAVE;
+  protected
+    procedure Paint; override;
+    procedure Resize; override;
+    procedure MouseMove(Shift: TShiftState; X, Y: Integer); override;
+    procedure MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer); override;
+    procedure MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Integer); override;
+    procedure KeyDown(var Key: Word; Shift: TShiftState); override;
+    function DoMouseWheel(Shift: TShiftState; WheelDelta: Integer; MousePos: TPoint): Boolean; override;
+  public
+    constructor CreatePage(Surface: TIPTVStudioSurface; Tool: Integer);
+    destructor Destroy; override;
+  end;
+
+  // Titles from the library as rows with their picture: history, latest and so on.
+  TTitlesWindow = class(TPlayerWindow)
+  private
+    FBoard: TProfileBoard;
+    procedure KeyPressed(Sender: TObject; var Key: Word; Shift: TShiftState);
+    procedure Open(Sender: TObject);
+    procedure More(Sender: TObject);
+  public
+    constructor CreateTitles(Owner: TForm; const Title, Note, Empty: string; const Cards: TArray<TProfileBoard.TCard>);
+  end;
+
   TIPTVProfilePicker = class(TPlayerWindow)
   private
     FAuto: TPlayerCheckBox;
@@ -6201,14 +7890,7 @@ type
     FStore: TAppSettings;
     FProfiles: TStrings;
     FProfileMenu: TPopupMenu;
-    FProfileGrid: TPanel;
-    FProfileScroll: TIPTVScrollBar;
-    FProfileWheelDelta: Integer;
-    procedure ScrollProfiles(Sender: TObject);
-  protected
-    function DoMouseWheel(Shift: TShiftState; WheelDelta: Integer;
-      MousePos: TPoint): Boolean; override;
-  private
+    FBoard: TProfileBoard;
     procedure ShowProfileActions(Sender: TObject);
     procedure DeleteProfile(Sender: TObject);
     procedure EditProfile(Sender: TObject);
@@ -6217,104 +7899,92 @@ type
     constructor CreatePicker(Owner: TForm; Store: TAppSettings; Profiles: TStrings);
   end;
 
+procedure DrawProfileFace(G: TGPGraphics; Image: TGPBitmap; const Name: string; const Badge: TRect; Radius: Integer); forward;
+
 type
+  // The face of a profile, as its card shows it.
   TIPTVProfileAvatar = class(TPlayerTextButton)
-  public
-    ImagePath: string;
-    IsAddProfile: Boolean;
+  private
+    FImagePath: string;
+    FImage: TGPBitmap;
+    procedure SetImagePath(const Value: string);
   protected
     procedure Paint; override;
+  public
+    FaceName: string;
+    destructor Destroy; override;
+    property ImagePath: string read FImagePath write SetImagePath;
   end;
+
+destructor TIPTVProfileAvatar.Destroy;
+begin
+  FImage.Free;
+  inherited;
+end;
+
+procedure TIPTVProfileAvatar.SetImagePath(const Value: string);
+begin
+  FImagePath := Value;
+  FreeAndNil(FImage);
+  if FileExists(Value) then
+  begin
+    // A copy in memory: the file stays free to be replaced.
+    var Source := TGPBitmap.Create(Value);
+    try
+      if (Source.GetLastStatus = Ok) and (Source.GetWidth > 0) and (Source.GetHeight > 0) then
+      begin
+        var Ratio: Double := Min(1.0, 256 / Min(Source.GetWidth, Source.GetHeight));
+        FImage := TGPBitmap.Create(Max(1, Round(Source.GetWidth * Ratio)), Max(1, Round(Source.GetHeight * Ratio)), PixelFormat32bppPARGB);
+        var G := TGPGraphics.Create(FImage);
+        try
+          G.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+          G.DrawImage(Source, 0, 0, FImage.GetWidth, FImage.GetHeight);
+        finally G.Free; end;
+      end;
+    finally Source.Free; end;
+  end;
+  Invalidate;
+end;
 
 procedure TIPTVProfileAvatar.Paint;
 begin
+  Canvas.Brush.Style := bsSolid;
   Canvas.Brush.Color := DP_COLOR_ELEVATED;
-  if Parent is TModernCardPanel then Canvas.Brush.Color := TModernCardPanel(Parent).CardColor
-  else if Parent is TForm then Canvas.Brush.Color := TForm(Parent).Color;
   Canvas.FillRect(ClientRect);
-  var G := TGPGraphics.Create(Canvas.Handle);
-  var Path := TGPGraphicsPath.Create;
-  var CircleColor := DP_COLOR_HOVER;
-  if Canvas.Brush.Color=CircleColor then CircleColor := DP_COLOR_ELEVATED;
-  var Brush := TGPSolidBrush.Create(MakeGDIColor(CircleColor));
+  var Face := ClientRect;
+  var G := SmoothGraphics(Canvas.Handle);
   try
-    G.SetSmoothingMode(SmoothingModeAntiAlias);
-    var D: Single := Min(Width, Height) - 6;
-    var X: Single := (Width - D) / 2;
-    var Y: Single := (Height - D) / 2;
-    Path.AddEllipse(X, Y, D, D);
-    var PlusColor := DP_COLOR_TEXT;
-    if IsAddProfile and MouseInClient then
-    begin
-      Brush.SetColor(MakeGDIColor(DP_COLOR_ACCENT, 45));
-      PlusColor := DP_COLOR_ACCENT;
-    end;
-    G.FillPath(Brush, Path);
-    G.SetClip(Path);
-    if IsAddProfile then
-    begin
-      var Pen := TGPPen.Create(MakeGDIColor(PlusColor), 1.7 * CurrentPPI / 96);
-      try
-        var CX: Single := X + D / 2;
-        var CY: Single := Y + D / 2;
-        var Arm: Single := D * 0.15;
-        G.DrawLine(Pen, CX - Arm, CY, CX + Arm, CY);
-        G.DrawLine(Pen, CX, CY - Arm, CX, CY + Arm);
-      finally
-        Pen.Free;
-      end;
-      Exit;
-    end;
-    if FileExists(ImagePath) then
-    begin
-      var Image := TGPImage.Create(ImagePath);
-      try
-        if (Image.GetLastStatus = Ok) and (Image.GetWidth > 0) and (Image.GetHeight > 0) then
-        begin
-          var Scale := Max(D / Image.GetWidth, D / Image.GetHeight);
-          var W: Single := Image.GetWidth * Scale;
-          var H: Single := Image.GetHeight * Scale;
-          G.DrawImage(Image, X + (D - W) / 2, Y + (D - H) / 2, W, H);
-          Exit;
-        end;
-      finally
-        Image.Free;
-      end;
-    end;
-    Brush.SetColor(MakeGDIColor(DP_COLOR_MUTED));
-    G.FillEllipse(Brush, X + D * 0.34, Y + D * 0.17, D * 0.32, D * 0.32);
-    G.FillEllipse(Brush, X + D * 0.24, Y + D * 0.54, D * 0.52, D * 0.34);
-  finally
-    Brush.Free;
-    Path.Free;
-    G.Free;
-  end;
+    DrawProfileFace(G, FImage, FaceName, Face, MulDiv(18, CurrentPPI, 96));
+    if MouseInClient then FillRound(G, Face, 18 * CurrentPPI / 96, MakeGDIColor(clWhite, 18), 0);
+  finally G.Free; end;
+  if FImage <> nil then Exit;
+  var Letter := Trim(FaceName);
+  if Letter = '' then Letter := '?';
+  DrawWords(Canvas, Copy(Letter, 1, 1).ToUpper, Face, 26, clWhite, DT_CENTER, True);
 end;
 
 type
-  // Full profile editor: picture, name and the saved connection details.
-  TIPTVProfileEditor = class(TPlayerWindow)
+  // The whole of a profile: its picture and name, and how it connects.
+  TIPTVProfileEditor = class(TSheetWindow)
   private
     FStore: TAppSettings;
     FID, FNewID: string;
     FAvatar: TIPTVProfileAvatar;
     FName, FServer, FUser, FPassword: TEdit;
-    FServerLabel, FUserLabel, FPasswordLabel: TLabel;
     FKind: TPlayerDropList;
-    FBrowse, FRemovePicture: TPlayerTextButton;
+    FNameCard, FKindCard, FLinkCard: TPageCard;
+    FPicture, FBrowse, FRemovePicture, FSave, FCancel: TPlayerTextButton;
     FPictureFile: string;
     FPictureRemoved: Boolean;
-    FFooterHeight: Integer;
-    FFooter: TModernCardPanel;
     procedure KindChanged(Sender: TObject);
-    procedure Relayout;
-  protected
-    procedure DoShow; override;
-  private
+    procedure NameChanged(Sender: TObject);
     procedure ChoosePicture(Sender: TObject);
     procedure RemovePicture(Sender: TObject);
     procedure BrowseFile(Sender: TObject);
     procedure SaveClick(Sender: TObject);
+  protected
+    function Arrange: Integer; override;
+    procedure DrawSheet(Canvas: TCanvas); override;
   public
     constructor CreateEditor(Store: TAppSettings; const ID: string);
     property NewID: string read FNewID;
@@ -6324,183 +7994,142 @@ const
   ProfileKinds: array[0..4] of string = ('Xtream', 'StalkerMac', 'M3UUrl', 'LocalFile', 'Demo');
   ProfileKindCaptions: array[0..4] of string = ('Xtream Codes', 'Stalker / MAC',
     'M3U playlist URL', 'Local playlist', 'Playback samples');
+  HeroHigh = 112;
 
 constructor TIPTVProfileEditor.CreateEditor(Store: TAppSettings; const ID: string);
-  function Px(Value: Integer): Integer;
-  begin
-    Result := MulDiv(Value, CurrentPPI, 96);
-  end;
-  function AddCaption(const Value: string; Y: Integer): TLabel;
-  begin
-    Result := TLabel.Create(Self);
-    Result.Parent := Self;
-    Result.AutoSize := False;
-    Result.Caption := Translate(Value);
-    Result.Font.Color := DP_COLOR_MUTED;
-    Result.SetBounds(Px(20), Px(Y), ClientWidth - Px(40), Px(20));
-    if PlayerIsArabic then Result.Alignment := taRightJustify;
-  end;
-  function AddEdit(Y: Integer; const Value: string; LTR: Boolean): TEdit;
-  begin
-    Result := TEdit.Create(Self);
-    Result.Parent := Self;
-    Result.AutoSize := False;
-    Result.Text := Value;
-    if LTR then Result.BiDiMode := bdLeftToRight;
-    Result.SetBounds(Px(20), Px(Y), ClientWidth - Px(40), Px(36));
-  end;
-  function AddButton(const Value: string; X, Y, W: Integer; Click: TNotifyEvent): TPlayerTextButton;
-  begin
-    Result := TPlayerTextButton.Create(Self);
-    Result.Parent := Self;
-    Result.Caption := Translate(Value);
-    Result.SetBounds(Px(X), Px(Y), Px(W), Px(34));
-    Result.OnClick := Click;
-  end;
 begin
-  inherited CreateNew(Application);
+  inherited CreateSheet(Application, Translate('Edit profile'), 580);
   FStore := Store;
   FID := ID;
-  Caption := Translate('Edit profile');
-  BorderStyle := bsDialog;
-  Position := poMainFormCenter;
-  Font.Name := PlayerUIFont;
-  Font.Size := 10;
-  Color := DP_COLOR_SURFACE;
-  ClientWidth := Px(480);
-  ClientHeight := Px(520);
   var Section := 'Profile_' + ID;
+  FNameCard := NewCard(ugPerson, Translate('Profile name'), Translate('How it is called in the player.'));
+  FKindCard := NewCard(ugPlug, Translate('Connection type'), Translate('As your provider gave it to you.'));
+  FLinkCard := NewCard(ugServer, '', '');
 
   FAvatar := TIPTVProfileAvatar.Create(Self);
-  FAvatar.Parent := Self;
-  FAvatar.SetBounds(Px(20), Px(18), Px(80), Px(80));
+  FAvatar.Parent := FSheet;
+  FAvatar.FaceName := Store.ReadString('Profiles', ID, '');
   FAvatar.ImagePath := Store.ReadString(Section, 'AvatarPath', '');
   FAvatar.Hint := Translate('Change picture');
   FAvatar.ShowHint := True;
   FAvatar.OnClick := ChoosePicture;
-  AddButton('Change picture', 116, 24, 170, ChoosePicture);
-  FRemovePicture := AddButton('Remove picture', 116, 64, 170, RemovePicture);
+  FPicture := NewButton('Change picture', ChoosePicture);
+  FPicture.UseGlyph(ugImageEdit);
+  FRemovePicture := NewButton('Remove picture', RemovePicture);
+  FRemovePicture.UseGlyph(ugDelete);
   FRemovePicture.Enabled := FileExists(FAvatar.ImagePath);
 
-  AddCaption('Profile name', 112);
-  FName := AddEdit(134, Store.ReadString('Profiles', ID, ''), False);
+  FName := NewEdit(Store.ReadString('Profiles', ID, ''), False);
   FName.MaxLength := 64;
-
-  AddCaption('Connection type', 182);
-  FKind := TPlayerDropList.Create(Self);
-  FKind.Parent := Self;
-  for var Kind in ProfileKindCaptions do FKind.Items.Add(Translate(Kind));
-  FKind.SetBounds(Px(20), Px(204), ClientWidth - Px(40), Px(36));
+  FName.OnChange := NameChanged;
+  FKind := NewDrop(ProfileKindCaptions);
   var KindText := Store.ReadString(Section, 'Type', 'Xtream');
   FKind.ItemIndex := 0;
   for var I := Low(ProfileKinds) to High(ProfileKinds) do
     if SameText(KindText, ProfileKinds[I]) then FKind.ItemIndex := I;
   FKind.OnChange := KindChanged;
 
-  FServerLabel := AddCaption('Server URL', 252);
-  FServer := AddEdit(274, Store.ReadString(Section, 'ServerUrl', ''), True);
-  FServer.Width := ClientWidth - Px(150);
-  FBrowse := AddButton('Browse...', 0, 275, 100, BrowseFile);
-  FBrowse.Left := ClientWidth - Px(20) - FBrowse.Width;
-  FUserLabel := AddCaption('Username', 322);
-  FUser := AddEdit(344, Store.ReadString(Section, 'UsernameOrMac', ''), True);
-  FPasswordLabel := AddCaption('Password', 392);
-  FPassword := AddEdit(414, Store.ReadString(Section, 'Password', ''), True);
+  FServer := NewEdit(Store.ReadString(Section, 'ServerUrl', ''), True);
+  FBrowse := NewButton('Browse...', BrowseFile);
+  FUser := NewEdit(Store.ReadString(Section, 'UsernameOrMac', ''), True);
+  FPassword := NewEdit(Store.ReadString(Section, 'Password', ''), True);
   FPassword.PasswordChar := '*';
 
-  var SaveButton := TPlayerTextButton.Create(Self);
-  SaveButton.Parent := Self;
-  SaveButton.Caption := Translate('Save');
-  SaveButton.IsAccent := True;
-  SaveButton.Default := True;
-  SaveButton.OnClick := SaveClick;
-  var CancelButton := TPlayerTextButton.Create(Self);
-  CancelButton.Parent := Self;
-  CancelButton.Caption := Translate('Cancel');
-  CancelButton.Cancel := True;
-  CancelButton.ModalResult := mrCancel;
-  AddPlayerDialogActions(Self, SaveButton, CancelButton, FPassword);
-  // The shared action band (PlayerDialogs) is the footer of every popup.
-  FFooter := SaveButton.Parent as TModernCardPanel;
-  FFooterHeight := FFooter.Height;
+  FSave := NewButton('Save', SaveClick);
+  FSave.IsAccent := True;
+  FSave.Default := True;
+  FCancel := NewButton('Cancel', nil);
+  FCancel.Cancel := True;
+  FCancel.ModalResult := mrCancel;
+  Dress([FAvatar, FPicture, FRemovePicture, FName, FKind, FServer, FBrowse, FUser, FPassword]);
   KindChanged(nil);
+end;
+
+// Only what the chosen connection needs is shown; the window follows.
+function TIPTVProfileEditor.Arrange: Integer;
+
+  procedure Show(Control: TControl; Value: Boolean);
+  begin
+    if (Control is TEdit) and (Control.Parent is TModernCardPanel) then Control := Control.Parent;
+    Control.Visible := Value;
+  end;
+
+begin
+  var Wide := FWide - 2 * SheetEdge;
+  Place(FAvatar, SheetEdge + 14, 24, 84, 84);
+  var Button := Max(ButtonWide(FPicture), ButtonWide(FRemovePicture));
+  Place(FPicture, SheetEdge + Wide - 14 - Button, 28, Button, 34);
+  Place(FRemovePicture, SheetEdge + Wide - 14 - Button, 70, Button, 34);
+  var Y := 10 + HeroHigh + SheetGap;
+  Place(FNameCard, SheetEdge, Y, Wide, 62);
+  Place(FName, SheetEdge + Wide - 274, Y + 13, 260, 36);
+  Inc(Y, 62 + SheetGap);
+  Place(FKindCard, SheetEdge, Y, Wide, 62);
+  Place(FKind, SheetEdge + Wide - 274, Y + 13, 260, 36);
+  Inc(Y, 62 + SheetGap);
+
+  var Kind := Max(0, FKind.ItemIndex);
+  FLinkCard.Visible := Kind <> 4;
+  Show(FServer, Kind <> 4);
+  FBrowse.Visible := Kind = 3;
+  Show(FUser, Kind in [0, 1]);
+  Show(FPassword, Kind = 0);
+  if Kind <> 4 then
+  begin
+    var High := 106;
+    if Kind in [0, 1] then Inc(High, 46);
+    Place(FLinkCard, SheetEdge, Y, Wide, High);
+    var Row := Y + CardBody + 2;
+    Place(FServer, SheetEdge + 14, Row, Wide - 28 - 126 * Ord(Kind = 3), 36);
+    Place(FBrowse, SheetEdge + Wide - 130, Row, 116, 36);
+    var Half := (Wide - 38) div 2;
+    if Kind = 1 then Place(FUser, SheetEdge + 14, Row + 46, Wide - 28, 36)
+    else Place(FUser, SheetEdge + 14, Row + 46, Half, 36);
+    Place(FPassword, SheetEdge + 24 + Half, Row + 46, Half, 36);
+    Inc(Y, High + SheetGap);
+  end;
+  Foot(Y + 4, [FSave, FCancel], []);
+  Result := Y + 4 + AnswerHeight + 14;
+end;
+
+procedure TIPTVProfileEditor.DrawSheet(Canvas: TCanvas);
+begin
+  var Near: Cardinal := DT_LEFT;
+  if PlayerIsArabic then Near := DT_RIGHT;
+  var Wide := FWide - 2 * SheetEdge;
+  var G := SmoothGraphics(Canvas.Handle);
+  try FillRound(G, Spot(SheetEdge, 10, Wide, HeroHigh), 12 * CurrentPPI / 96, MakeGDIColor(DP_COLOR_ELEVATED), CardLine);
+  finally G.Free; end;
+  var Name := Trim(FName.Text);
+  if Name = '' then Name := Translate('Profile name');
+  var Room := Wide - 112 - 14 - Max(ButtonWide(FPicture), ButtonWide(FRemovePicture)) - 14;
+  DrawWords(Canvas, Name, Spot(SheetEdge + 112, 34, Room, 32), 15, DP_COLOR_TEXT, Near, True);
+  DrawWords(Canvas, FKind.Text, Spot(SheetEdge + 112, 66, Room, 24), 9, DP_COLOR_MUTED, Near);
+end;
+
+procedure TIPTVProfileEditor.NameChanged(Sender: TObject);
+begin
+  FAvatar.FaceName := FName.Text;
+  FAvatar.Invalidate;
+  FSheet.Invalidate;
 end;
 
 procedure TIPTVProfileEditor.KindChanged(Sender: TObject);
 begin
-  var Kind := Max(0, FKind.ItemIndex);
-  var Remote := Kind in [0, 1, 2];
-  case Kind of
-    0: FServerLabel.Caption := Translate('Xtream Server URL (e.g. http://server:8080):');
-    1: FServerLabel.Caption := Translate('Stalker Portal URL (e.g. http://server:8080/c/):');
-    2: FServerLabel.Caption := Translate('Remote M3U / M3U8 Playlist URL:');
-    3: FServerLabel.Caption := Translate('Local playlist file');
-  else FServerLabel.Caption := Translate('Server URL');
+  FUser.TextHint := Translate('Username');
+  FPassword.TextHint := Translate('Password');
+  case Max(0, FKind.ItemIndex) of
+    0: FLinkCard.Tell(ugServer, Translate('Server and account'), Translate('Xtream Server URL (e.g. http://server:8080):').TrimRight([':']));
+    1:
+    begin
+      FLinkCard.Tell(ugServer, Translate('Portal and MAC address'), Translate('Stalker Portal URL (e.g. http://server:8080/c/):').TrimRight([':']));
+      FUser.TextHint := '00:1A:79:XX:XX:XX';
+    end;
+    2: FLinkCard.Tell(ugLink, Translate('Playlist link'), Translate('Remote M3U / M3U8 Playlist URL:').TrimRight([':']));
+    3: FLinkCard.Tell(ugFolder, Translate('Playlist file'), Translate('Local playlist file'));
   end;
-  if Kind = 1 then FUserLabel.Caption := Translate('MAC Address (e.g. 00:1A:79:XX:XX:XX):')
-  else FUserLabel.Caption := Translate('Username:');
-  Relayout;
-  if Remote and (Trim(FServer.Text) = '') then FServer.Text := 'http://';
-end;
-
-procedure TIPTVProfileEditor.DoShow;
-begin
-  inherited;
-  // The window chrome and appearance pass run on show; lay the rows out
-  // again afterwards so the field positions and height are final, and keep
-  // the action band a visibly different shade from the form body.
-  Color := DP_COLOR_SURFACE;
-  Relayout;
-end;
-
-procedure TIPTVProfileEditor.Relayout;
-  function Px(Value: Integer): Integer;
-  begin
-    Result := MulDiv(Value, CurrentPPI, 96);
-  end;
-  function Box(Control: TControl): TControl;
-  begin
-    Result := Control;
-    if (Result.Parent <> nil) and (Result.Parent <> Self) then Result := Result.Parent;
-  end;
-  procedure Row(Caption: TLabel; Edit: TControl; Show: Boolean; var Y, Bottom: Integer);
-  begin
-    Caption.Visible := Show;
-    Box(Edit).Visible := Show;
-    if not Show then Exit;
-    Caption.Top := Y;
-    Box(Edit).Top := Y + Px(22);
-    Bottom := Box(Edit).BoundsRect.Bottom;
-    Inc(Y, Px(70));
-  end;
-begin
-  // Only the fields the chosen connection type uses are shown; the dialog
-  // grows or shrinks with them (the footer is anchored to the bottom).
-  var Kind := Max(0, FKind.ItemIndex);
-  // Relative to the type box: the window chrome moves every control down by
-  // its title bar once it is attached, so absolute rows would overlap.
-  var Bottom := Box(FKind).BoundsRect.Bottom;
-  var Y := Bottom + Px(12);
-  var ServerBox := Box(FServer);
-  var Full := ClientWidth - Px(40);
-  FBrowse.Visible := Kind = 3;
-  if FBrowse.Visible then Full := ClientWidth - Px(150);
-  if PlayerIsArabic and FBrowse.Visible then ServerBox.SetBounds(Px(130), ServerBox.Top, Full, ServerBox.Height)
-  else ServerBox.SetBounds(Px(20), ServerBox.Top, Full, ServerBox.Height);
-  Row(FServerLabel, FServer, Kind <> 4, Y, Bottom);
-  FBrowse.Top := ServerBox.Top + (ServerBox.Height - FBrowse.Height) div 2;
-  if PlayerIsArabic then FBrowse.Left := Px(20)
-  else FBrowse.Left := ClientWidth - Px(20) - FBrowse.Width;
-  Row(FUserLabel, FUser, Kind in [0, 1], Y, Bottom);
-  Row(FPasswordLabel, FPassword, Kind = 0, Y, Bottom);
-  if FFooterHeight > 0 then
-  begin
-    // The chrome pins the minimum height to the first size; the editor
-    // shrinks with its rows, so release it before resizing.
-    Constraints.MinHeight := 0;
-    ClientHeight := Bottom + Px(20) + FFooterHeight;
-    FFooter.SetBounds(0, ClientHeight - FFooterHeight, ClientWidth, FFooterHeight);
-  end;
+  if (FKind.ItemIndex in [0, 1, 2]) and (Trim(FServer.Text) = '') then FServer.Text := 'http://';
+  Fit;
 end;
 
 procedure TIPTVProfileEditor.ChoosePicture(Sender: TObject);
@@ -6635,26 +8264,28 @@ end;
 
 procedure TIPTVProfilePicker.ShowProfileActions(Sender: TObject);
 begin
-  var Button := TPlayerTextButton(Sender);
+  if PlayerMenuJustClosed(FProfileMenu.Items) and (FProfileMenu.Items[0].Tag = FBoard.FIndex) then Exit;
   for var I := 0 to FProfileMenu.Items.Count - 1 do
-    FProfileMenu.Items[I].Tag := Button.Tag;
-  var RTL := PlayerIsArabic;
-  var X := 0;
-  if RTL then X := Button.Width;
-  ShowPlayerMenu(Self, FProfileMenu.Items, Button.ClientToScreen(Point(X, Button.Height)),
-    MulDiv(160, CurrentPPI, 96), nil, RTL);
+    FProfileMenu.Items[I].Tag := FBoard.FIndex;
+  var Dots := FBoard.DotsRect(FBoard.CardRect(FBoard.FIndex));
+  ShowPlayerMenu(Self, FProfileMenu.Items, FBoard.ClientToScreen(Point(
+    IfThen(PlayerIsArabic, Dots.Right, Dots.Left), Dots.Bottom + MulDiv(4, CurrentPPI, 96))),
+    0, nil, PlayerIsArabic);
+end;
+
+function RemoveProfile(Store: TAppSettings; const ID: string): Boolean;
+begin
+  Result := PlayerConfirm(Translate('Delete profile'),
+    Format(Translate('Delete the profile "%s"?'), [Store.ReadString('Profiles', ID, '')]));
+  if not Result then Exit;
+  Store.DeleteKey('Profiles', ID);
+  Store.EraseSection('Profile_' + ID);
+  if Store.ReadString('Portal', 'AutoProfile', '') = ID then Store.DeleteKey('Portal', 'AutoProfile');
 end;
 
 procedure TIPTVProfilePicker.DeleteProfile(Sender: TObject);
 begin
-  var ID := FProfiles[TMenuItem(Sender).Tag];
-  if not PlayerConfirm(Translate('Delete profile'),
-    Format(Translate('Delete the profile "%s"?'), [FStore.ReadString('Profiles', ID, '')])) then Exit;
-  FStore.DeleteKey('Profiles', ID);
-  FStore.EraseSection('Profile_' + ID);
-  if FStore.ReadString('Portal', 'AutoProfile', '') = ID then
-    FStore.DeleteKey('Portal', 'AutoProfile');
-  ModalResult := mrAbort;
+  if RemoveProfile(FStore, FProfiles[TMenuItem(Sender).Tag]) then ModalResult := mrAbort;
 end;
 
 procedure TIPTVProfilePicker.EditProfile(Sender: TObject);
@@ -6673,70 +8304,445 @@ end;
 
 procedure TIPTVProfilePicker.Choose(Sender: TObject);
 begin
-  FSelected := TPlayerTextButton(Sender).Tag;
-  ModalResult := mrOk;
+  if FBoard.FIndex >= FProfiles.Count then ModalResult := mrRetry
+  else
+  begin
+    FSelected := FBoard.FIndex;
+    ModalResult := mrOk;
+  end;
 end;
+
+{ TProfileBoard }
 
 const
-  ProfileRowHeight = 166;
+  ProfileCardHeight = 84;
+  ProfileCardGap = 12;
 
-procedure TIPTVProfilePicker.ScrollProfiles(Sender: TObject);
+constructor TProfileBoard.Create(AOwner: TComponent);
 begin
-  var CardHeight := FProfileGrid.Controls[0].Height;
-  var RowHeight := MulDiv(ProfileRowHeight, CardHeight, 152);
-  var RowInset := MulDiv(5, CardHeight, 152);
-  FProfileGrid.DisableAlign;
-  try
-    for var I := 0 to FProfileGrid.ControlCount - 1 do
-    begin
-      var Row := I div 3 - FProfileScroll.FTopRow;
-      var Card := FProfileGrid.Controls[I];
-      Card.Top := RowInset + Row * RowHeight;
-      Card.Visible := (Row >= 0) and (Row < FProfileScroll.FVisibleRows);
-    end;
-  finally
-    FProfileGrid.EnableAlign;
-  end;
+  inherited Create(AOwner);
+  ControlStyle := ControlStyle + [csOpaque];
+  FBuffer := TBitmap.Create;
+  FHot := -1;
+  FColumns := 2;
+  FActive := -1;
+  TabStop := True;
 end;
 
-function TIPTVProfilePicker.DoMouseWheel(Shift: TShiftState; WheelDelta: Integer;
-  MousePos: TPoint): Boolean;
+procedure TProfileBoard.Fill(const Cards: TArray<TCard>);
 begin
-  if not Assigned(FProfileScroll) then Exit(inherited);
-  Inc(FProfileWheelDelta, WheelDelta);
-  var Steps := FProfileWheelDelta div WHEEL_DELTA;
-  FProfileWheelDelta := FProfileWheelDelta mod WHEEL_DELTA;
-  if Steps <> 0 then
+  for var Card in FCards do Card.Picture.Free;
+  FCards := Cards;
+  FHot := -1;
+  FHotDots := False;
+  Invalidate;
+end;
+
+destructor TProfileBoard.Destroy;
+begin
+  for var Card in FCards do Card.Picture.Free;
+  FBuffer.Free;
+  inherited;
+end;
+
+function TProfileBoard.S(Value: Integer): Integer;
+begin
+  Result := MulDiv(Value,CurrentPPI,96);
+end;
+
+function TProfileBoard.Tall: Integer;
+begin
+  Result := S(IfThen(FRows,64,ProfileCardHeight));
+end;
+
+function TProfileBoard.Gap: Integer;
+begin
+  Result := S(IfThen(FRows,8,ProfileCardGap));
+end;
+
+function TProfileBoard.LastCard: Integer;
+begin
+  Result := Length(FCards)-Ord(FRows);
+end;
+
+function TProfileBoard.CardRect(Index: Integer): TRect;
+begin
+  var Room := ClientWidth;
+  if ContentHeight>ClientHeight then Dec(Room,S(14));
+  var W := (Room-(FColumns-1)*S(ProfileCardGap)) div FColumns;
+  if FRows then Result := Bounds(0,Index*(Tall+Gap)-FScroll,Room,Tall)
+  else Result := Bounds((Index mod FColumns)*(W+S(ProfileCardGap)),
+    (Index div FColumns)*S(ProfileCardHeight+ProfileCardGap)-FScroll,W,S(ProfileCardHeight));
+  if PlayerIsArabic then Result := Rect(ClientWidth-Result.Right,Result.Top,ClientWidth-Result.Left,Result.Bottom);
+end;
+
+function TProfileBoard.DotsRect(const Card: TRect): TRect;
+begin
+  Result := Bounds(Card.Right-S(40),Card.CenterPoint.Y-S(15),S(30),S(30));
+  if PlayerIsArabic then Result := Bounds(Card.Left+S(10),Result.Top,S(30),S(30));
+end;
+
+function TProfileBoard.ContentHeight: Integer;
+begin
+  if FRows then Exit(Length(FCards)*(Tall+Gap)-Gap);
+  Result := (Length(FCards) div FColumns)*S(ProfileCardHeight+ProfileCardGap)+S(ProfileCardHeight)-1;
+end;
+
+function TProfileBoard.CardAt(X, Y: Integer): Integer;
+begin
+  for Result := 0 to LastCard do if PtInRect(CardRect(Result),Point(X,Y)) then Exit;
+  Result := -1;
+end;
+
+procedure TProfileBoard.ScrollTo(Value: Integer);
+begin
+  Value := EnsureRange(Value,0,Max(0,ContentHeight-ClientHeight));
+  if Value=FScroll then Exit;
+  FScroll := Value;
+  Invalidate;
+end;
+
+procedure TProfileBoard.WMEraseBkgnd(var Msg: TWMEraseBkgnd);
+begin
+  Msg.Result := 1;
+end;
+
+procedure TProfileBoard.WMGetDlgCode(var Msg: TWMGetDlgCode);
+begin
+  Msg.Result := DLGC_WANTARROWS;
+end;
+
+procedure TProfileBoard.CMMouseLeave(var Msg: TMessage);
+begin
+  inherited;
+  if FHot<>-1 then begin FHot := -1; FHotDots := False; Invalidate; end;
+end;
+
+// The picture of a profile, or a quiet colour that belongs to its name; the
+// first letter is written over it by the caller.
+procedure DrawProfileFace(G: TGPGraphics; Image: TGPBitmap; const Name: string; const Badge: TRect; Radius: Integer);
+begin
+  var Path := TGPGraphicsPath.Create;
+  var Brush: TGPBrush := nil;
+  try
+    if Image<>nil then
+    begin
+      var Ratio := Max(Badge.Width/Image.GetWidth,Badge.Height/Image.GetHeight);
+      var Texture := TGPTextureBrush.Create(Image,WrapModeTileFlipXY);
+      Brush := Texture;
+      Texture.ScaleTransform(Ratio,Ratio);
+      Texture.TranslateTransform(Badge.Left+(Badge.Width-Image.GetWidth*Ratio)/2,
+        Badge.Top+(Badge.Height-Image.GetHeight*Ratio)/2,MatrixOrderAppend);
+    end
+    else
+    begin
+      var Sum: Cardinal := 7;
+      for var Letter in Name do Sum := (Sum*31+Ord(Letter)) and $FFFFFF;
+      var Hues: TArray<TColor> := [RGB(62,110,170),RGB(52,132,122),RGB(150,98,56),RGB(122,88,158),RGB(160,78,96),RGB(86,122,72)];
+      var Tone := Hues[((Sum shr 11) xor (Sum shr 5) xor Sum) mod Cardinal(Length(Hues))];
+      Brush := TGPLinearGradientBrush.Create(MakeRect(Badge.Left,Badge.Top-1,Badge.Width,Badge.Height+2),
+        MakeGDIColor(MixColor(Tone,clWhite,0.12)),MakeGDIColor(MixColor(Tone,clBlack,0.3)),LinearGradientModeVertical);
+    end;
+    RoundShape(Path,Badge,Radius,False);
+    G.FillPath(Brush,Path);
+  finally Brush.Free; Path.Free; end;
+end;
+
+procedure TProfileBoard.Paint;
+
+  function Part(const Host: TRect; Near, Top, W, H: Integer): TRect;
   begin
-    FProfileScroll.FTopRow := EnsureRange(FProfileScroll.FTopRow - Steps, 0,
-      FProfileScroll.FTotalRows - FProfileScroll.FVisibleRows);
-    FProfileScroll.Invalidate;
-    ScrollProfiles(FProfileScroll);
+    if PlayerIsArabic then Result := Bounds(Host.Right-Near-W,Host.Top+Top,W,H)
+    else Result := Bounds(Host.Left+Near,Host.Top+Top,W,H);
   end;
+
+begin
+  FBuffer.SetSize(Max(1,ClientWidth),Max(1,ClientHeight));
+  var C := FBuffer.Canvas;
+  C.Font.PixelsPerInch := CurrentPPI;
+  C.Brush.Style := bsSolid;
+  C.Brush.Color := DP_COLOR_SURFACE;
+  C.FillRect(ClientRect);
+  var Edge: Cardinal := DT_LEFT;
+  if PlayerIsArabic then Edge := DT_RIGHT;
+  for var I := 0 to LastCard do
+  begin
+    var R := CardRect(I);
+    if (R.Bottom<=0) or (R.Top>=ClientHeight) then Continue;
+    var New := I=Length(FCards);
+    var Fill := DP_COLOR_ELEVATED;
+    if I=FActive then Fill := MixColor(DP_COLOR_ELEVATED,DP_COLOR_TEXT,0.09);
+    if I=FHot then Fill := MixColor(Fill,DP_COLOR_TEXT,0.07);
+    var Badge := Part(R,S(16),S(16),S(52),S(52));
+    if FRows then Badge := Part(R,S(10),S(10),S(78),S(44));
+    var From := S(IfThen(FRows,102,82));
+    var Line := S(IfThen(FRows,10,19));
+    var G := SmoothGraphics(C.Handle);
+    try
+      if New then FillRound(G,R,S(14),MakeGDIColor(Fill,IfThen(I=FHot,255,130)),0)
+      else FillRound(G,R,S(14),MakeGDIColor(Fill),0);
+      if New then
+      begin
+        FillRound(G,Badge,S(14),MakeGDIColor(DP_COLOR_TEXT,18),0);
+        DrawUiGlyph(G,ugAdd,Badge.CenterPoint.X,Badge.CenterPoint.Y,S(22),
+          MakeGDIColor(IfThen(I=FHot,DP_COLOR_ACCENT,DP_COLOR_TEXT)));
+      end
+      else if FRows then
+      begin
+        FillRound(G,Badge,S(9),MakeGDIColor(DP_COLOR_BG),0);
+        var Logo := FCards[I].Logo;
+        if (Logo<>nil) and (Logo.GetWidth>0) and (Logo.GetHeight>0) then
+        begin
+          var Ratio := Min((Badge.Width-S(8))/Logo.GetWidth,(Badge.Height-S(8))/Logo.GetHeight);
+          G.DrawImage(Logo,Badge.CenterPoint.X-Logo.GetWidth*Ratio/2,Badge.CenterPoint.Y-Logo.GetHeight*Ratio/2,
+            Logo.GetWidth*Ratio,Logo.GetHeight*Ratio);
+        end
+        else DrawUiGlyph(G,FCards[I].Glyph,Badge.CenterPoint.X,Badge.CenterPoint.Y,S(22),MakeGDIColor(DP_COLOR_ACCENT));
+      end
+      else DrawProfileFace(G,FCards[I].Picture,FCards[I].Name,Badge,S(14));
+      if not New and not FCards[I].Plain then
+      begin
+        var Dots := DotsRect(R);
+        if (I=FHot) and FHotDots then FillRound(G,Dots,S(9),MakeGDIColor(DP_COLOR_TEXT,26),0);
+        DrawUiGlyph(G,ugMore,Dots.CenterPoint.X,Dots.CenterPoint.Y,S(18),
+          MakeGDIColor(IfThen((I=FHot) and FHotDots,DP_COLOR_TEXT,DP_COLOR_MUTED)));
+        var Kind := Part(R,S(82),S(45),S(16),S(18));
+        if FCards[I].Pinned then
+        begin
+          var Pin := Part(R,R.Width-S(62),S(34),S(16),S(16));
+          DrawUiGlyph(G,ugPin,Pin.CenterPoint.X,Pin.CenterPoint.Y,S(15),MakeGDIColor(DP_COLOR_ACCENT));
+        end;
+        if not FRows then DrawUiGlyph(G,FCards[I].Glyph,Kind.CenterPoint.X,Kind.CenterPoint.Y,S(15),MakeGDIColor(DP_COLOR_MUTED));
+      end;
+    finally G.Free; end;
+    if New then
+    begin
+      DrawWords(C,Translate('Add profile'),Part(R,S(82),S(19),R.Width-S(96),S(24)),11,DP_COLOR_TEXT,Edge,True);
+      DrawWords(C,Translate('Connect another source'),Part(R,S(82),S(44),R.Width-S(96),S(20)),9,DP_COLOR_MUTED,Edge);
+      Continue;
+    end;
+    if not FRows and (FCards[I].Picture=nil) then
+      DrawWords(C,UpperCase(Copy(FCards[I].Name,1,1)),Badge,17,clWhite,DT_CENTER,True);
+    DrawWords(C,FCards[I].Name,Part(R,From,Line+Ord(FCards[I].Kind='')*S(10),R.Width-From-S(46+20*Ord(FCards[I].Pinned)),S(24)),11,DP_COLOR_TEXT,Edge,True);
+    var Words := FCards[I].Kind;
+    if (I=FActive) and not FRows then Words := Translate('Open now');
+    DrawWords(C,Words,Part(R,From+S(IfThen(FRows,0,21)),Line+S(IfThen(FRows,23,25)),R.Width-From-S(21+46),S(20)),9,DP_COLOR_MUTED,Edge);
+  end;
+  if ContentHeight>ClientHeight then
+  begin
+    var H := Max(S(28),MulDiv(ClientHeight,ClientHeight,ContentHeight));
+    var Thumb := Bounds(ClientWidth-S(5),MulDiv(ClientHeight-H,FScroll,ContentHeight-ClientHeight),S(5),H);
+    if PlayerIsArabic then Thumb.SetLocation(0,Thumb.Top);
+    var G := SmoothGraphics(C.Handle);
+    try FillRound(G,Thumb,Thumb.Width/2,MakeGDIColor(DP_COLOR_TEXT,70),0); finally G.Free; end;
+  end;
+  Canvas.Draw(0,0,FBuffer);
+end;
+
+procedure TProfileBoard.MouseMove(Shift: TShiftState; X, Y: Integer);
+begin
+  inherited;
+  var Card := CardAt(X,Y);
+  var Dots := (Card>=0) and (Card<Length(FCards)) and not FCards[Card].Plain and PtInRect(DotsRect(CardRect(Card)),Point(X,Y));
+  if (Card<>FHot) or (Dots<>FHotDots) then
+  begin
+    FHot := Card;
+    FHotDots := Dots;
+    Invalidate;
+  end;
+  Cursor := IfThen(Card=-1,crDefault,crHandPoint);
+end;
+
+procedure TProfileBoard.MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+begin
+  inherited;
+  var Card := CardAt(X,Y);
+  if Card<0 then Exit;
+  FIndex := Card;
+  var Saved := (Card<Length(FCards)) and not FCards[Card].Plain;
+  if Saved and ((Button=mbRight) or PtInRect(DotsRect(CardRect(Card)),Point(X,Y))) then FOnDots(Self)
+  else if Button=mbLeft then FOnOpen(Self);
+end;
+
+procedure TProfileBoard.KeyDown(var Key: Word; Shift: TShiftState);
+begin
+  inherited;
+  var Next := FHot;
+  if Next<0 then Next := FIndex-Ord(Key in [VK_RIGHT,VK_DOWN]);
+  case Key of
+    VK_RIGHT: Inc(Next,IfThen(PlayerIsArabic,-1,1));
+    VK_LEFT: Dec(Next,IfThen(PlayerIsArabic,-1,1));
+    VK_DOWN: Inc(Next,IfThen(FRows,1,FColumns));
+    VK_UP: Dec(Next,IfThen(FRows,1,FColumns));
+    VK_NEXT: Inc(Next,5);
+    VK_PRIOR: Dec(Next,5);
+    VK_RETURN: begin Key := 0; if FHot>=0 then FIndex := FHot; FOnOpen(Self); Exit; end;
+    VK_APPS: begin Key := 0; if FHot>=0 then FIndex := FHot; if (FIndex<Length(FCards)) and not FCards[FIndex].Plain then FOnDots(Self); Exit; end;
+  else Exit;
+  end;
+  Key := 0;
+  Next := EnsureRange(Next,0,LastCard);
+  FHot := Next;
+  FHotDots := False;
+  var R := CardRect(Next);
+  if R.Top<0 then ScrollTo(FScroll+R.Top) else if R.Bottom>ClientHeight then ScrollTo(FScroll+R.Bottom-ClientHeight);
+  Invalidate;
+end;
+
+function TProfileBoard.DoMouseWheel(Shift: TShiftState; WheelDelta: Integer; MousePos: TPoint): Boolean;
+begin
+  ScrollTo(FScroll-MulDiv(WheelDelta,Tall+Gap,120));
   Result := True;
 end;
 
-constructor TIPTVProfilePicker.CreatePicker(Owner: TForm; Store: TAppSettings; Profiles: TStrings);
-  function AddLabel(Host: TWinControl; const Value: string; X,Y,W,H,Size: Integer): TLabel;
+{ TTitlesWindow }
+
+constructor TTitlesWindow.CreateTitles(Owner: TForm; const Title, Note, Empty: string;
+  const Cards: TArray<TProfileBoard.TCard>);
+const Wide = 640; Edge = 20;
+
+  procedure Place(Control: TControl; X, Y, W, H: Integer);
   begin
-    Result := TLabel.Create(Self);
-    Result.Parent := Host;
-    Result.AutoSize := False;
-    Result.Alignment := taCenter;
-    Result.SetBounds(X,Y,W,H);
-    Result.Font.Size := Size;
-    Result.Caption := Value;
+    Control.SetBounds(MulDiv(X,CurrentPPI,96),MulDiv(Y,CurrentPPI,96),MulDiv(W,CurrentPPI,96),MulDiv(H,CurrentPPI,96));
   end;
-  var Footer: TModernCardPanel;
-  function Action(const Value: string; X, W, Code: Integer): TPlayerTextButton;
+
+begin
+  inherited CreateNew(Owner);
+  Caption := Title;
+  BorderStyle := bsDialog;
+  Position := poOwnerFormCenter;
+  PopupMode := pmExplicit;
+  PopupParent := Owner;
+  AutoScroll := False;
+  KeyPreview := True;
+  OnKeyDown := KeyPressed;
+  var Body := 170;
+  if Length(Cards)>0 then
+  begin
+    var Room := MulDiv(Owner.Monitor.WorkareaRect.Height,96,Owner.CurrentPPI)-240;
+    Body := EnsureRange(Length(Cards),1,EnsureRange(Room div 72,3,7))*72-8;
+  end;
+  ClientWidth := MulDiv(Wide,CurrentPPI,96);
+  ClientHeight := MulDiv(82+Body+Edge,CurrentPPI,96);
+  var Heading := THeading.Create(Self);
+  Heading.Parent := Self;
+  Place(Heading,Edge+2,16,Wide-2*Edge-4,50);
+  Heading.Tell(Title,IfThen(Length(Cards)=0,Empty,Note));
+  if Length(Cards)=0 then
+  begin
+    var Nothing := TPageCard.Create(Self);
+    Nothing.Parent := Self;
+    Place(Nothing,Edge,82,Wide-2*Edge,74);
+    Nothing.Tell(ugInfo,Translate('Nothing here yet'),'');
+    ClientHeight := MulDiv(82+74+Edge,CurrentPPI,96);
+  end
+  else
+  begin
+    FBoard := TProfileBoard.Create(Self);
+    FBoard.FRows := True;
+    FBoard.Parent := Self;
+    Place(FBoard,Edge,82,Wide-2*Edge,Body);
+    FBoard.FCards := Cards;
+    FBoard.FOnOpen := Open;
+    FBoard.FOnDots := More;
+    ActiveControl := FBoard;
+  end;
+  var High := ClientHeight;
+  ApplyPlayerAppearance(Self);
+  ApplyPlayerChrome(Self);
+  ClientWidth := MulDiv(Wide,CurrentPPI,96);
+  if ClientHeight<High then ClientHeight := High;
+end;
+
+procedure TTitlesWindow.KeyPressed(Sender: TObject; var Key: Word; Shift: TShiftState);
+begin
+  if Key=VK_ESCAPE then begin Key := 0; ModalResult := mrCancel; end;
+end;
+
+procedure TTitlesWindow.Open(Sender: TObject);
+begin
+  ModalResult := mrOk;
+end;
+
+procedure TTitlesWindow.More(Sender: TObject);
+begin
+  ModalResult := mrRetry;
+end;
+
+// The chosen row or -1; Dots when its other actions were asked for.
+function ChooseTitle(Owner: TForm; const Title, Note, Empty: string;
+  const Cards: TArray<TProfileBoard.TCard>; out Dots: Boolean): Integer;
+begin
+  Result := -1;
+  var Window := TTitlesWindow.CreateTitles(Owner,Title,Note,Empty,Cards);
+  try
+    var Answer := Window.ShowModal;
+    Dots := Answer=mrRetry;
+    if Answer in [mrOk,mrRetry] then Result := Window.FBoard.FIndex;
+  finally Window.Free; end;
+end;
+
+function ReadProfileCards(Store: TAppSettings; Profiles: TStrings): TArray<TProfileBoard.TCard>;
+begin
+  Result := nil;
+  var AutoID := Store.ReadString('Portal','AutoProfile','');
+  for var ID in Profiles do
+  begin
+    var Card := Default(TProfileBoard.TCard);
+    var Section := 'Profile_'+ID;
+    Card.Name := Store.ReadString('Profiles',ID,'');
+    Card.Pinned := ID=AutoID;
+    Card.Glyph := ugTV;
+    var Kind := Store.ReadString(Section,'Type','');
+    for var I := Low(ProfileKinds) to High(ProfileKinds) do
+      if SameText(Kind,ProfileKinds[I]) then
+      begin
+        Card.Kind := Translate(ProfileKindCaptions[I]);
+        Card.Glyph := SourceGlyphs[I];
+      end;
+    var Path := Store.ReadString(Section,'AvatarPath','');
+    if (Path<>'') and FileExists(Path) then
+    begin
+      // A copy in memory: the file stays free to be changed or removed.
+      var Image := TGPImage.Create(Path);
+      try
+        if (Image.GetLastStatus=Ok) and (Image.GetWidth>0) and (Image.GetHeight>0) then
+        begin
+          var Ratio := Min(1.0,192/Min(Image.GetWidth,Image.GetHeight));
+          Card.Picture := TGPBitmap.Create(Max(1,Round(Image.GetWidth*Ratio)),Max(1,Round(Image.GetHeight*Ratio)),PixelFormat32bppPARGB);
+          var G := TGPGraphics.Create(Card.Picture);
+          try
+            G.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+            G.DrawImage(Image,0,0,Card.Picture.GetWidth,Card.Picture.GetHeight);
+          finally G.Free; end;
+        end;
+      finally Image.Free; end;
+    end;
+    Result := Result+[Card];
+  end;
+end;
+
+constructor TIPTVProfilePicker.CreatePicker(Owner: TForm; Store: TAppSettings; Profiles: TStrings);
+const Wide = 640; Edge = 20;
+
+  procedure Place(Control: TControl; X, Y, W, H: Integer);
+  begin
+    Control.SetBounds(MulDiv(X,CurrentPPI,96),MulDiv(Y,CurrentPPI,96),MulDiv(W,CurrentPPI,96),MulDiv(H,CurrentPPI,96));
+  end;
+
+  function Action(const Value: string; Glyph: TUiGlyph; Code: Integer; Far: Boolean; Y: Integer): TPlayerTextButton;
   begin
     Result := TPlayerTextButton.Create(Self);
-    Result.Parent := Footer;
-    Result.SetBounds(X, 12, W, 32);
-    Result.Anchors := [akLeft, akTop];
-    Result.Caption := Value;
+    Result.Parent := Self;
+    Result.Caption := Translate(Value);
+    if Glyph<>ugClose then Result.UseGlyph(Glyph);
+    var W := Max(120,MulDiv(Result.NeededWidth,96,CurrentPPI)+2);
+    var X := Edge;
+    if Far<>PlayerIsArabic then X := Wide-Edge-W;
+    Place(Result,X,Y,W,36);
     Result.ModalResult := Code;
   end;
+
 begin
   inherited CreateNew(Owner);
   Caption := 'IPTV profiles';
@@ -6744,13 +8750,7 @@ begin
   Position := poOwnerFormCenter;
   PopupMode := pmExplicit;
   PopupParent := Owner;
-  ClientWidth := 730;
   AutoScroll := False;
-  var TotalRows := (Profiles.Count + 3) div 3;
-  var WorkHeight := MulDiv(Owner.Monitor.WorkareaRect.Height, 96, Owner.CurrentPPI);
-  var VisibleRows := Min(TotalRows, Max(1, 1 + (WorkHeight - 480) div ProfileRowHeight));
-  var ExtraHeight := (VisibleRows - 1) * ProfileRowHeight;
-  ClientHeight := 398 + ExtraHeight;
   FSelected := -1;
   FStore := Store;
   FProfiles := Profiles;
@@ -6763,167 +8763,47 @@ begin
   DeleteItem.Caption := Translate('Delete profile');
   DeleteItem.OnClick := DeleteProfile;
   FProfileMenu.Items.Add(DeleteItem);
-  var Heading := AddLabel(Self, 'Choose a profile', 24, 22, 682, 34, 17);
-  Heading.Font.Style := [fsBold];
-  var Frame := TModernCardPanel.Create(Self);
-  Frame.Parent := Self;
-  Frame.SetBounds(22, 77, 686, 204 + ExtraHeight);
-  Frame.CardColor := DP_COLOR_SURFACE;
-  Frame.BorderColor := DP_COLOR_BORDER;
-  Frame.CornerRadius := 18;
-  FProfileGrid := TPanel.Create(Self);
-  FProfileGrid.Parent := Frame;
-  var GridLeft := 12;
-  var GridWidth := 662;
-  if VisibleRows < TotalRows then
-  begin
-    Dec(GridWidth, 20);
-    if PlayerIsArabic then Inc(GridLeft, 20);
-  end;
-  FProfileGrid.SetBounds(GridLeft, 14, GridWidth, 176 + ExtraHeight);
-  FProfileGrid.BevelOuter := bvNone;
-  FProfileGrid.ParentBackground := False;
-  FProfileGrid.Color := DP_COLOR_SURFACE;
-  var Grid := FProfileGrid;
-  var AutoID := Store.ReadString('Portal', 'AutoProfile', '');
-  for var I := 0 to Profiles.Count do
-  begin
-    var Card := TModernCardPanel.Create(Self);
-    Card.Parent := Grid;
-    var Columns := Min(3, Profiles.Count + 1 - (I div 3) * 3);
-    var Column := I mod 3;
-    if PlayerIsArabic then Column := Columns - 1 - Column;
-    var RowLeft := (Grid.ClientWidth - (Columns * 214 - 14)) div 2;
-    Card.SetBounds(RowLeft + Column * 214, 5 + (I div 3) * ProfileRowHeight, 200, 152);
-    Card.CardColor := DP_COLOR_ELEVATED;
-    Card.BorderColor := DP_COLOR_BORDER;
-    Card.CornerRadius := 16;
-    if I = Profiles.Count then
-    begin
-      var AddButton := TIPTVProfileAvatar.Create(Card);
-      AddButton.IsAddProfile := True;
-      AddButton.Parent := Card;
-      AddButton.SetBounds(68, 15, 64, 64);
-      AddButton.CornerRadius := 30;
-      AddButton.Hint := Translate('Add profile');
-      AddButton.ShowHint := True;
-      AddButton.ModalResult := mrRetry;
-      AddLabel(Card, Translate('Add'), 10, 88, 180, 25, 11).Font.Style := [fsBold];
-      Continue;
-    end;
-    var Name := Store.ReadString('Profiles', Profiles[I], '');
-    var Kind := Store.ReadString('Profile_' + Profiles[I], 'Type', '');
-    if Kind = 'StalkerMac' then Kind := 'Stalker'
-    else if Kind = 'M3UUrl' then Kind := 'M3U URL'
-    else if Kind = 'LocalFile' then Kind := 'Local playlist'
-    else if Kind = 'Demo' then Kind := 'Playback samples';
-    var Avatar := TIPTVProfileAvatar.Create(Self);
-    Avatar.Name := 'ProfileAvatar' + IntToStr(I);
-    Avatar.Parent := Card;
-    Avatar.SetBounds(68, 15, 64, 64);
-    Avatar.CornerRadius := 22;
-    if Profiles[I] = AutoID then Card.CardColor := DP_COLOR_HOVER;
-    Avatar.ImagePath := Store.ReadString('Profile_' + Profiles[I], 'AvatarPath', '');
-    Avatar.Font.Size := 17;
-    Avatar.Hint := Name;
-    Avatar.ShowHint := True;
-    Avatar.Tag := I;
-    Avatar.OnClick := Choose;
-    var NameLabel := AddLabel(Card, Name, 16, 83, 168, 41, 10);
-    NameLabel.WordWrap := True;
-    NameLabel.Transparent := True;
-    NameLabel.Name := 'ProfileName' + IntToStr(I);
-    NameLabel.Font.Style := [fsBold];
-    NameLabel.Layout := tlTop;
-    // Limit the wrapped caption by rendered height. A vertically centred
-    // label clips the first line when the complete name needs three lines.
-    var ShortName := Name;
-    var Truncated := False;
-    Canvas.Font.Assign(NameLabel.Font);
-    while ShortName<>'' do
-    begin
-      var DisplayName := ShortName;
-      if Truncated then DisplayName := DisplayName+WideChar($2026);
-      var Measure := Rect(0,0,NameLabel.Width,0);
-      DrawTextW(Canvas.Handle,PWideChar(DisplayName),Length(DisplayName),Measure,
-        DT_CALCRECT or DT_WORDBREAK or DT_NOPREFIX);
-      if Measure.Height<=NameLabel.Height then
-      begin
-        NameLabel.Caption := DisplayName;
-        Break;
-      end;
-      var BreakAt := LastDelimiter(' ',ShortName);
-      if BreakAt>1 then ShortName := TrimRight(Copy(ShortName,1,BreakAt-1))
-      else SetLength(ShortName,Length(ShortName)-1);
-      Truncated := True;
-    end;
-    if ShortName='' then NameLabel.Caption := '';
-    NameLabel.Hint := Name;
-    NameLabel.ShowHint := True;
-    var SourceLabel := AddLabel(Card, Translate(Kind), 12, 126, 176, 18, 9);
-    SourceLabel.Font.Color := DP_COLOR_MUTED;
-    var EditButton := TPlayerTextButton.Create(Card);
-    EditButton.Parent := Card;
-    var EditX := 164;
-    if PlayerIsArabic then EditX := 9;
-    EditButton.SetBounds(EditX, 9, 27, 25);
-    EditButton.EllipsisIcon := True;
-    EditButton.CornerRadius := 8;
-    EditButton.Flat := True;
-    EditButton.Hint := Translate('Edit profile');
-    EditButton.ShowHint := True;
-    EditButton.Tag := I;
-    EditButton.OnClick := ShowProfileActions;
-  end;
-  if VisibleRows < TotalRows then
-  begin
-    FProfileScroll := TIPTVScrollBar.Create(Self);
-    FProfileScroll.Parent := Frame;
-    var ScrollX := Frame.ClientWidth - 22;
-    if PlayerIsArabic then ScrollX := 8;
-    FProfileScroll.SetBounds(ScrollX, 14, 14, FProfileGrid.Height);
-    FProfileScroll.FOnScroll := ScrollProfiles;
-    FProfileScroll.UpdateRows(0, VisibleRows, TotalRows);
-    ScrollProfiles(FProfileScroll);
-  end;
+
+  var Rows := (Profiles.Count+2) div 2;
+  var WorkHeight := MulDiv(Owner.Monitor.WorkareaRect.Height,96,Owner.CurrentPPI);
+  var Shown := EnsureRange((WorkHeight-340) div (ProfileCardHeight+ProfileCardGap),1,Min(Rows,5));
+  var BoardHeight := Shown*(ProfileCardHeight+ProfileCardGap)-ProfileCardGap;
+  ClientWidth := MulDiv(Wide,CurrentPPI,96);
+  ClientHeight := MulDiv(82+BoardHeight+12+66+14+36+Edge,CurrentPPI,96);
+
+  var Heading := THeading.Create(Self);
+  Heading.Parent := Self;
+  Place(Heading,Edge+2,16,Wide-2*Edge-4,50);
+  Heading.Tell(Translate('Choose a profile'),Translate('Each one keeps its own account and favorites.'));
+
+  var AutoID := Store.ReadString('Portal','AutoProfile','');
+  FBoard := TProfileBoard.Create(Self);
+  FBoard.Parent := Self;
+  Place(FBoard,Edge,82,Wide-2*Edge,BoardHeight);
+  FBoard.FOnOpen := Choose;
+  FBoard.FOnDots := ShowProfileActions;
+  FBoard.Fill(ReadProfileCards(Store,Profiles));
+
+  var Y := 82+BoardHeight+12;
+  var Pin := TPageCard.Create(Self);
+  Pin.Parent := Self;
+  Place(Pin,Edge,Y,Wide-2*Edge,66);
+  Pin.Tell(ugPin,Translate('Open the chosen profile automatically'),Translate('Next time it opens without asking.'));
   FAuto := TPlayerCheckBox.Create(Self);
   FAuto.Parent := Self;
-  FAuto.SetBounds(24, 293 + ExtraHeight, 682, 28);
-  FAuto.Caption := 'Open the chosen profile automatically';
-  FAuto.Checked := Profiles.IndexOf(AutoID) >= 0;
-  // Same action band as every player popup (PlayerDialogs.AddDialogActions).
-  ClientHeight := 333 + ExtraHeight + 56;
-  Footer := TModernCardPanel.Create(Self);
-  Footer.Parent := Self;
-  Footer.CardColor := DP_COLOR_ELEVATED;
-  Footer.BorderColor := DP_COLOR_ELEVATED;
-  Footer.CornerRadius := 0;
-  Footer.SetBounds(0, ClientHeight - 56, ClientWidth, 56);
-  Footer.Anchors := [akLeft, akRight, akBottom];
-  var Divider := TShape.Create(Self);
-  Divider.Parent := Footer;
-  Divider.Pen.Style := psClear;
-  Divider.Brush.Color := DP_COLOR_BORDER;
-  Divider.SetBounds(0, 0, Footer.Width, 1);
-  Divider.Anchors := [akLeft, akTop, akRight];
-  var SettingsX := 24;
-  var CancelX := 584;
-  if PlayerIsArabic then
-  begin
-    SettingsX := ClientWidth - 24 - 184;
-    CancelX := 24;
-  end;
-  Action('Connection settings', SettingsX, 184, mrIgnore);
-  Action('Cancel', CancelX, 122, mrCancel).Cancel := True;
+  FAuto.Caption := '';
+  Place(FAuto,IfThen(PlayerIsArabic,Edge+14,Wide-Edge-14-40),Y+18,40,30);
+  FAuto.Checked := Profiles.IndexOf(AutoID)>=0;
+  PutOnCard(FAuto);
+  Pin.Switch := FAuto;
+
+  Inc(Y,66+14);
+  Action('Connection settings',ugOptions,mrIgnore,False,Y);
+  Action('Cancel',ugClose,mrCancel,True,Y).Cancel := True;
   ApplyPlayerAppearance(Self);
-  Footer.CardColor := DP_COLOR_ELEVATED;
-  ApplyPlayerChrome(Self,True);
-  // The title bar moves the content down; size the window from the real
-  // bottom of the content so the action band is never cut.
-  ClientHeight := FAuto.BoundsRect.Bottom + 12 + Footer.Height;
-  Footer.SetBounds(0, ClientHeight - Footer.Height, ClientWidth, Footer.Height);
-  // Same button geometry as Settings and every other popup.
-  ArrangePlayerActionBar(Footer, Self, 18);
+  ApplyPlayerChrome(Self);
+  ClientWidth := MulDiv(Wide,CurrentPPI,96); // the title bar works the size out anew
+  ActiveControl := FBoard;
 end;
 
 function TFrmIPTV.OpenSavedProfiles(Automatic: Boolean; const SourceType: string): Boolean;
@@ -7003,7 +8883,7 @@ begin
       FPendingProfileTimer.OnTimer := ApplyPendingProfileAction;
     end;
     FPendingProfileTimer.Enabled := True;
-    if FRequest <> nil then FConnectionStatus.Caption := Translate('Profile change queued while IPTV loads.');
+    if FRequest <> nil then TellConnection(Translate('Profile change queued while IPTV loads.'));
   end;
 end;
 
@@ -7025,7 +8905,7 @@ end;
 
 procedure TFrmIPTV.btnSwitchServerClick(Sender: TObject);
 begin
-  OpenSavedProfiles(False);
+  if not OpenPage(AccountPage) then OpenSavedProfiles(False);
 end;
 
 procedure TFrmIPTV.btnCancelHubClick(Sender: TObject);
@@ -7049,7 +8929,7 @@ procedure TFrmIPTV.LoadDefaultStreams;
     FChannels.Add(Ch);
   end;
 begin
-  AddStream('HLS playback sample', 'Playback samples', 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8');
+  for var Sample in Samples do AddStream(Sample.Name, 'Playback samples', Sample.Address);
   if FileExists(ExtractFilePath(ParamStr(0)) + 'sample.mp4') then
     AddStream('Local video sample', 'Playback samples', ExtractFilePath(ParamStr(0)) + 'sample.mp4');
 end;
@@ -7134,8 +9014,10 @@ end;
 
 function TFrmIPTV.ChannelPermitted(Channel: TIPTVChannel): Boolean;
 begin
-  Result := Assigned(Channel) and (not Assigned(FChannelPolicy) or
-    FChannelPolicy.MayAccessCached(ChannelCategoryKey(Channel)));
+  if Channel=nil then Exit(False);
+  // Without any limit no name of a category has to be made for each title.
+  if (FChannelPolicy=nil) or FChannelPolicy.MayAccessCached('') then Exit(True);
+  Result := FChannelPolicy.MayAccessCached(ChannelCategoryKey(Channel));
 end;
 
 function TFrmIPTV.PermitPolicyCategory(const Scope,Category:string):Boolean;
@@ -7152,48 +9034,94 @@ end;
 function TFrmIPTV.LibrarySourceKey:string;
 begin Result := CurrentSourceKey; end;
 
-procedure TFrmIPTV.PersistLibraryIndex;
+function TFrmIPTV.EntryOfChannel(Ch:TIPTVChannel):TLibraryEntry;
 begin
-  if (FIndexScope='') or (FChannels=nil) or (FChannels.Count=0) or (FLibrarySyncToken<>nil) then Exit;
+  Result := Default(TLibraryEntry); Result.SourceKey := FIndexScope; Result.ItemKey := Ch.FavoriteKey;
+  Result.ProviderID := Ch.ProviderID; Result.CategoryKey := ChannelCategoryKey(Ch);
+  Result.Kind := ClassifyMediaKind(Ch); Result.Title := Copy(Ch.Name,1,1024); Result.Group := Copy(Ch.Group,1,512);
+  Result.AddedUTC := Ch.Capabilities.AddedUTC; Result.Radio := Ch.Capabilities.Radio;
+  Result.Artwork:=Ch.ArtworkPrimary; Result.ArtworkCandidates:=Copy(Ch.ArtworkCandidates);
+  Result.TvgID:=Ch.TvgId; Result.Rating:=Ch.Rating; Result.QualityRank:=Ch.QualityRank;
+  Result.Synopsis:=Ch.Synopsis; Result.RatingSource:=Ch.RatingSource;
+  Result.ContainerExtension:=Ch.ContainerExtension; Result.Capabilities:=Ch.Capabilities;
+  Result.PlaybackOptions:=Copy(Ch.PlaybackOptions);
+  Result.SeasonNumber := -1; Result.EpisodeNumber := -1;
+  Result.TMDBID:=Ch.ProviderTMDBID; Result.Year:=Ch.ProviderYear;
+  if Ch.Metadata.ID>0 then Result.TMDBID:=Ch.Metadata.ID;
+  if Ch.Metadata.Year>0 then Result.Year:=Ch.Metadata.Year;
+  if Ch.SeriesKey<>'' then Result.SeriesKey:=THashSHA2.GetHashString(FIndexScope+#0+Ch.SeriesKey);
+  if Ch.SeasonNumber>=0 then Result.SeasonNumber:=Ch.SeasonNumber;
+  if Ch.EpisodeNumber>0 then Result.EpisodeNumber:=Ch.EpisodeNumber;
+  if (Result.SeriesKey<>'') and (Result.SeasonNumber>=0) and (Result.EpisodeNumber>0) then Result.Kind:='Episode';
+  if ContainsText(Result.ProviderID,'://') or ContainsText(Result.ProviderID,'password=') or ContainsText(Result.ProviderID,'token=') then
+    Result.ProviderID:='opaque/'+THashSHA2.GetHashString(Result.ProviderID);
+end;
+
+procedure TFrmIPTV.DropGathered;
+begin
+  FSavePos := 0; FSaveAgain := False;
+  if FSaveTimer<>nil then FSaveTimer.Enabled := False;
+  if (FSaveRows=nil) or (FSaveRows.Count=0) then Exit;
+  FSaveRows.Clear; FSaveItems.Clear;
+  FSavedRows.Clear; // they were not written after all
+end;
+
+procedure TFrmIPTV.SaveTick(Sender: TObject);
+begin
+  FSaveTimer.Enabled := False;
+  if not FClosingForm then PersistLibraryIndex(False);
+end;
+
+// Whole: now and to the end. Otherwise a few milliseconds at a time, so the
+// window answers while tens of thousands of titles are gathered.
+procedure TFrmIPTV.PersistLibraryIndex(Whole: Boolean);
+begin
+  if (FIndexScope='') or (FChannels=nil) or (FChannels.Count=0) or (FLibrarySyncToken<>nil) then begin DropGathered; Exit; end;
   if FIndexedScope=FIndexScope then
   begin
     var Complete:=Length(FIndexedCategories)>0;
     for var Category in FIndexedCategories do
       if (Category.Kind<>'Episode') and not Category.Complete then Complete:=False;
     // Never demote an authoritative full snapshot with an old compatibility preview.
-    if Complete then Exit;
+    if Complete then begin DropGathered; Exit; end;
   end;
-  var List := TList<TLibraryEntry>.Create;
-  var Locators := TList<TIPTVCatalogItem>.Create;
+  if FSavedRows=nil then FSavedRows := TDictionary<string,Integer>.Create;
+  if FSaveRows=nil then begin FSaveRows := TList<TLibraryEntry>.Create; FSaveItems := TList<TIPTVCatalogItem>.Create; end;
+  if FSavedScope<>FIndexScope then begin DropGathered; FSavedRows.Clear; FSavedScope := FIndexScope; end;
+  if Whole then FSavePos := 0;
+  var List := FSaveRows;
+  var Locators := FSaveItems;
+  var Began := TStopwatch.StartNew;
   try
     // The compatibility view is bounded. Full catalogs use SyncLibrarySource.
-    for var Ch in FChannels do
+    while FSavePos<FChannels.Count do
     begin
+      if not Whole and (FSavePos and 15=0) and (Began.ElapsedMilliseconds>=6) then
+      begin
+        if FSaveTimer=nil then
+        begin FSaveTimer := TTimer.Create(Self); FSaveTimer.Enabled := False; FSaveTimer.Interval := 15; FSaveTimer.OnTimer := SaveTick; end;
+        FSaveTimer.Enabled := True;
+        Exit;
+      end;
+      var Ch := FChannels[FSavePos]; Inc(FSavePos);
       if (Ch.FavoriteKey='') or (List.Count>=50000) then Continue;
-      var Row := Default(TLibraryEntry); Row.SourceKey := FIndexScope; Row.ItemKey := Ch.FavoriteKey;
-      Row.ProviderID := Ch.ProviderID; Row.CategoryKey := ChannelCategoryKey(Ch);
-      Row.Kind := ClassifyMediaKind(Ch); Row.Title := Copy(Ch.Name,1,1024); Row.Group := Copy(Ch.Group,1,512);
-      Row.AddedUTC := Ch.Capabilities.AddedUTC; Row.Radio := Ch.Capabilities.Radio;
-      Row.Artwork:=Ch.ArtworkPrimary; Row.ArtworkCandidates:=Copy(Ch.ArtworkCandidates);
-      Row.TvgID:=Ch.TvgId; Row.Rating:=Ch.Rating; Row.QualityRank:=Ch.QualityRank;
-      Row.Synopsis:=Ch.Synopsis; Row.RatingSource:=Ch.RatingSource;
-      Row.ContainerExtension:=Ch.ContainerExtension; Row.Capabilities:=Ch.Capabilities;
-      Row.PlaybackOptions:=Copy(Ch.PlaybackOptions);
-      Row.SeasonNumber := -1; Row.EpisodeNumber := -1;
-      Row.TMDBID:=Ch.ProviderTMDBID; Row.Year:=Ch.ProviderYear;
-      if Ch.Metadata.ID>0 then Row.TMDBID:=Ch.Metadata.ID;
-      if Ch.Metadata.Year>0 then Row.Year:=Ch.Metadata.Year;
-      if Ch.SeriesKey<>'' then Row.SeriesKey:=THashSHA2.GetHashString(FIndexScope+#0+Ch.SeriesKey);
-      if Ch.SeasonNumber>=0 then Row.SeasonNumber:=Ch.SeasonNumber;
-      if Ch.EpisodeNumber>0 then Row.EpisodeNumber:=Ch.EpisodeNumber;
-      if (Row.SeriesKey<>'') and (Row.SeasonNumber>=0) and (Row.EpisodeNumber>0) then Row.Kind:='Episode';
-      if ContainsText(Row.ProviderID,'://') or ContainsText(Row.ProviderID,'password=') or ContainsText(Row.ProviderID,'token=') then
-        Row.ProviderID:='opaque/'+THashSHA2.GetHashString(Row.ProviderID);
+      var Row := EntryOfChannel(Ch);
+      // Only what is new or has changed: a page more must not write it all again.
+      var Mark := THashBobJenkins.GetHashValue(Row.Title+#0+Row.Artwork+#0+Row.Group+#0+Ch.StreamUrl+#0+
+        FloatToStr(Row.Rating)+#0+IntToStr(Row.TMDBID)+#0+IntToStr(Length(Row.Synopsis)));
+      var Known: Integer;
+      if FSavedRows.TryGetValue(Row.ItemKey,Known) and (Known=Mark) then Continue;
+      FSavedRows.AddOrSetValue(Row.ItemKey,Mark);
       List.Add(Row);
       var Item := Default(TIPTVCatalogItem); Item.StreamURL := Ch.StreamUrl; Item.PlaybackOptions := Ch.PlaybackOptions;
       Locators.Add(Item);
     end;
+    FSavePos := 0;
+    if FSaveTimer<>nil then FSaveTimer.Enabled := FSaveAgain and not Whole;
+    FSaveAgain := False;
+    if List.Count=0 then Exit;
     var Rows := List.ToArray; var Items := Locators.ToArray;
+    List.Clear; Locators.Clear;
     var Scope := FIndexScope; var Portal := FStalkerPortal; var MAC := FStalkerMAC;
     var Alive: TFunc<Boolean> := FLogoWindowAlive;
     var Work:=ScheduleIPTVTask('library-save:'+Scope+':'+TGUID.NewGuid.ToString,tpBackground,
@@ -7206,20 +9134,40 @@ begin
           while Offset<Length(Rows) do
           begin
             var Batch := Copy(Rows,Offset,250);
-            DB.SaveBatch(Scope,Batch);
-            StoreLibraryLocators(DB,Scope,Batch,Copy(Items,Offset,Length(Batch)),Portal,MAC);
+            // Tens of thousands of channels were written again at every start,
+            // and all else had to wait: the same rows are left as they are.
+            var Text := TStringBuilder.Create;
+            var Digest := '';
+            try
+              for var I := 0 to High(Batch) do
+                Text.Append(Batch[I].ItemKey).Append(#0).Append(Batch[I].Title).Append(#0).Append(Batch[I].Group).Append(#0)
+                  .Append(Batch[I].CategoryKey).Append(#0).Append(Batch[I].Artwork).Append(#0).Append(Batch[I].Rating.ToString)
+                  .Append(#0).Append(Batch[I].TMDBID).Append(#0).Append(Length(Batch[I].Synopsis)).Append(#0)
+                  .Append(Items[Offset+I].StreamURL).Append(#10);
+              Digest := THashSHA2.GetHashString(Text.ToString);
+            finally Text.Free; end;
+            var MarkKey := 'kept_rows:'+Scope+':'+Batch[0].ItemKey;
+            var Stored: TLibraryEntry;
+            if (DB.GetMeta(MarkKey)<>Digest) or not DB.FindItem(Scope,Batch[High(Batch)].ItemKey,'default',Stored) then
+            begin
+              DB.SaveBatch(Scope,Batch);
+              StoreLibraryLocators(DB,Scope,Batch,Copy(Items,Offset,Length(Batch)),Portal,MAC);
+              DB.SetMeta(MarkKey,Digest);
+              Sleep(20); // whoever else wants to write gets a turn
+            end;
             Inc(Offset,Length(Batch));
           end;
         finally DB.Free; end;
        except
         TThread.Queue(nil,TThreadProcedure(procedure
-        begin if Alive() then FCoreStatus:=IPTVText('The visible catalog was not saved. Retry a complete source synchronization after the current update.',
+        begin if Alive() then FSavedRows.Clear; if Alive() then FCoreStatus:=IPTVText('The visible catalog was not saved. Retry a complete source synchronization after the current update.',
           'لم يُحفظ الكتالوج الظاهر. أعد مزامنة المصدر كاملة بعد انتهاء التحديث الحالي.'); end));
        end;
       end);
+    if Work=nil then FSavedRows.Clear;
     if Work=nil then FCoreStatus:=IPTVText('Library saving is waiting for a free background slot. Synchronize the source when ready.',
       'حفظ المكتبة يحتاج مكانًا في طابور الخلفية. زامن المصدر عند انتهاء المهام.');
-  finally Locators.Free; List.Free; end;
+  except DropGathered; raise; end;
 end;
 
 procedure TFrmIPTV.QueryCachedLibrary(const Scopes:TArray<string>;const Search:string;
@@ -7404,6 +9352,7 @@ procedure TFrmIPTV.RequestSelectedMetadata(Channel:TIPTVChannel);
 begin
   if (Channel=nil) or (Channel.FavoriteKey='') or FMetadataPending or (Channel.Metadata.ID>0) or
     (GetTickCount64<Channel.MetadataAfter) then Exit;
+  var Kind := ClassifyMediaKind(Channel); if Kind='Live TV' then Exit;
   var Token := GetEnvironmentVariable('VLC_IPTV_TMDB_READ_TOKEN');
   var Language := GetEnvironmentVariable('VLC_IPTV_TMDB_LANGUAGE');
   var Store := TAppSettings.Create(GetIniPath);
@@ -7419,7 +9368,6 @@ begin
     end;
   finally Store.Free; end;
   if Token='' then Exit;
-  var Kind := ClassifyMediaKind(Channel); if Kind='Live TV' then Exit;
   // Match only an explicit title/year pair. No ambiguous title-only guesses.
   var M := TRegEx.Match(Channel.Name,'^(.+?)\s*[\(\[]((?:19|20)[0-9]{2})[\)\]]\s*$');
   var Query := Default(TMetadataQuery); Query.Kind := mkMovie;
@@ -7477,7 +9425,9 @@ begin
   if Assigned(FrmMain) then FrmMain.EnforceIPTVPolicy;
   FPolicyDirty := False;
   Inc(FMoviePlayIntent); Inc(FStalkerDetailIntent);
-  if Assigned(FStudioSurface) then FStudioSurface.CloseSeriesPane;
+  if Assigned(FStudioSurface) then
+    if FStudioSurface.FPageTool>=0 then RefreshPage // it asks what may be shown again
+    else FStudioSurface.CloseSeriesPane;
   // The category flyout stays open; its timer drops rows the policy hides.
   if Assigned(FChannelFlyout) then
     if FFlyoutCategoryMode then FFlyoutCatSig := '' else CloseChannelFlyout(nil);
@@ -7573,7 +9523,7 @@ end;
 procedure TFrmIPTV.RetireCatalog;
 begin
   Inc(FMoviePlayIntent); Inc(FStalkerDetailIntent);
-  if Assigned(FStudioSurface) then FStudioSurface.CloseSeriesPane;
+  if Assigned(FStudioSurface) and (FStudioSurface.FPageTool<0) then FStudioSurface.CloseSeriesPane;
   if Assigned(FChannelFlyout) then CloseChannelFlyout(nil);
   FFeaturedChannel := nil;
   FFilteredChannels.Clear;
@@ -7728,7 +9678,7 @@ begin
       end;
     end;
     CloseChannelFlyout(nil);
-    if Assigned(FStudioSurface) then FStudioSurface.CloseSeriesPane;
+    if Assigned(FStudioSurface) and (FStudioSurface.FPageTool<0) then FStudioSurface.CloseSeriesPane;
     FFilteredChannels.Clear;
     FFeaturedChannel := nil;
     if Assigned(FArtworkRendered) then FArtworkRendered.Clear;
@@ -8019,8 +9969,9 @@ begin
               RebuildCategories;
               {$IFDEF QA_HOOK}var QA3 := GetTickCount64;{$ENDIF}
               FilterChannels;
+              KeepLiveTotal;
               {$IFDEF QA_HOOK}var QA4 := GetTickCount64;{$ENDIF}
-              ShowConnectionHub(False);
+              RevealLibrary;
               if FCacheOnlyConnect then
               begin
                 FCacheOnlyConnect := False;
@@ -8104,7 +10055,7 @@ begin
   FHubHiddenForCache := FCachePreparing and pnlWelcomeHub.Visible;
   if FHubHiddenForCache then
   begin
-    ShowConnectionHub(False);
+    BeginOpening;
     lblChannelCount.Show;
     FResultBadge.Hide;
     FResultUnit.Hide;
@@ -8165,7 +10116,7 @@ begin
             ParseM3UContent(Batch);
             if FChannels.Count > 0 then
             begin
-              ShowConnectionHub(False);
+              RevealLibrary;
               StartStalkerOnDemand;
             end;
           end));
@@ -8280,6 +10231,11 @@ var Kind, Caption, Group: string; N, ID, Row: Integer; Selected: TObject;
 begin
   if FClosingForm or not Assigned(FVisibleCategories) or not Assigned(lstCategories) then Exit;
   if (FStalkerPortal='') or (FStalkerMAC='') then Exit;
+  if (FSection=0) and Assigned(FStudioSurface) then
+  begin
+    FStudioSurface.FHomeStale := True;
+    FStudioSurface.Invalidate;
+  end;
   for var BuiltIn := 4 to 5 do
   begin
     Kind := IfThen(BuiltIn=4,'Movies / VOD','Series');
@@ -8311,84 +10267,11 @@ begin
   if Assigned(FStudioSurface) then FStudioSurface.Invalidate;
 end;
 
-procedure TFrmIPTV.ScheduleStalkerCountProbe;
+// The viewer asks again: at once, whatever the waiting time was.
+procedure TFrmIPTV.ReloadStalkerPage;
 begin
-  // Wait briefly so the on-disk count index (RestoreStalkerCounts) lands first;
-  // only categories still without a total are asked from the provider.
-  if FCountProbeTimer = nil then
-  begin
-    FCountProbeTimer := TTimer.Create(Self);
-    FCountProbeTimer.Enabled := False;
-    FCountProbeTimer.OnTimer := StartStalkerCountProbe;
-  end;
-  Inc(FCountProbeGen);
-  FCountProbeTimer.Enabled := False;
-  FCountProbeTimer.Interval := 700;
-  FCountProbeTimer.Enabled := True;
-end;
-
-procedure TFrmIPTV.StartStalkerCountProbe(Sender: TObject);
-begin
-  FCountProbeTimer.Enabled := False;
-  if FClosingForm or (FStalkerPortal = '') or (FStalkerMAC = '') then Exit;
-  if (FIndexedAvailable and (FIndexedScope = CurrentSourceKey)) or
-     (Assigned(FChannelPolicy) and FChannelPolicy.HasLimits) then Exit;
-  Inc(FCountProbeGen);
-  var Gen := FCountProbeGen;
-  var Generation := FPreviewGeneration;
-  var Alive: TFunc<Boolean> := FLogoWindowAlive;
-  var Current: TFunc<Boolean> := function: Boolean
-    begin Result := Alive() and (Gen = FCountProbeGen) and (Generation = FPreviewGeneration); end;
-  var OnCount: TProc<string, string, Integer> :=
-    procedure(Kind, CategoryID: string; Total: Integer)
-    begin
-      TThread.Queue(nil, TThreadProcedure(procedure
-      begin
-        if not Current() then Exit;
-        FStalkerPageTotals.AddOrSetValue(Kind + #9 + CategoryID, Total);
-        if FCountRefreshTimer = nil then
-        begin
-          FCountRefreshTimer := TTimer.Create(Self);
-          FCountRefreshTimer.Interval := 600;
-          FCountRefreshTimer.OnTimer := CountRefreshTick;
-        end;
-        FCountRefreshTimer.Enabled := True;
-      end));
-    end;
-  // Visible section first, in rail order; then the other VOD kind. One
-  // combined list so four workers fill every count shortly after connect.
-  var Kinds: TArray<string> := ['Movies / VOD', 'Series'];
-  if FSection = 3 then Kinds := ['Series', 'Movies / VOD'];
-  var Items := TList<string>.Create;
-  var Seen := TDictionary<string, Boolean>.Create;
-  try
-    for var MediaKind in Kinds do
-    begin
-      var ProviderKind := IfThen(MediaKind = 'Series', 'series', 'vod');
-      var Total := 0;
-      for var Group in FCategories do
-      begin
-        var ID: string;
-        if not FStalkerCatIDs.TryGetValue(MediaKind + #9 + Group, ID) or
-           Seen.ContainsKey(ProviderKind + #9 + ID) then Continue;
-        Seen.Add(ProviderKind + #9 + ID, True);
-        if not FStalkerPageTotals.TryGetValue(ProviderKind + #9 + ID, Total) then
-          Items.Add(ProviderKind + #9 + ID);
-      end;
-      for var Pair in FStalkerCatIDs do
-        if StartsStr(MediaKind + #9, Pair.Key) and not Seen.ContainsKey(ProviderKind + #9 + Pair.Value) then
-        begin
-          Seen.Add(ProviderKind + #9 + Pair.Value, True);
-          if not FStalkerPageTotals.TryGetValue(ProviderKind + #9 + Pair.Value, Total) then
-            Items.Add(ProviderKind + #9 + Pair.Value);
-        end;
-    end;
-    if Items.Count > 0 then
-      ProbeStalkerCategoryTotals(FStalkerPortal, FStalkerMAC, Items.ToArray, Current, OnCount);
-  finally
-    Seen.Free;
-    Items.Free;
-  end;
+  FStalkerPageBackoff.Remove(ActiveStalkerPageKey);
+  RequestSelectedStalkerPage(True);
 end;
 
 procedure TFrmIPTV.CountRefreshTick(Sender: TObject);
@@ -9050,7 +10933,6 @@ begin
             FilterChannels;
             RequestSelectedStalkerPage(False);
           end;
-          ScheduleStalkerCountProbe;
         end));
     end;
   LoadStalkerCategories(FStalkerPortal, FStalkerMAC, CategoriesReady, IsCurrent);
@@ -9066,6 +10948,10 @@ begin
   CacheFile := FCatalogCacheFile;
   var CatalogBase := FRequestURL;
   var Generation := FPreviewGeneration;
+  var KeyScope := CurrentSourceKey;
+  var Secrets: TArray<string> := nil;
+  if chkRememberPortal.Checked and not rbDemo.Checked then
+    Secrets := [edtServerUrl.Text, edtUsernameOrMac.Text, edtPassword.Text];
   WindowAlive := FLogoWindowAlive;
   FCachePreparing := True;
   var Worker := TThread.CreateAnonymousThread(
@@ -9074,7 +10960,11 @@ begin
       var Channels := TObjectList<TIPTVChannel>.Create(True);
       var GuideURL: string;
       try
+        // Made ready here, so saving the profile does not hold the window.
+        for var Secret in Secrets do
+          try ProtectIPTVSecret(Secret); except end;
         ParseCatalog(CatalogText, Channels, GuideURL,CatalogBase);
+        for var Ch in Channels do Ch.ReadyKey := ScopedItemKey(KeyScope,Ch.MediaKind,Ch.ProviderID,Ch.StreamUrl);
         if Channels.Count > 0 then SaveCatalogCache(CacheFile, CatalogText);
       except
         Channels.Clear;
@@ -9110,7 +11000,8 @@ begin
             btnConnectPortal.Enabled := True;
             btnConnectPortal.Caption := Translate('Connect');
             btnRefresh.Enabled := True;
-            if Channels.Count = 0 then
+            // A portal may sell films and series only: its library still opens.
+            if (Channels.Count = 0) and (FStalkerPortal = '') then
             begin
               lblChannelCount.Caption := Translate('Connection failed');
               LayoutResultCount;
@@ -9145,6 +11036,8 @@ begin
             InstallCatalogSnapshot(Channels);
             FGuideURL := GuideURL;
             FLastM3USource := FRequestURL;
+            if KeyScope<>CurrentSourceKey then
+              for var Ch in FChannels do Ch.ReadyKey := '';
             LoadFavorites;
             RebuildCategories;
             if HadPreview then
@@ -9172,7 +11065,7 @@ begin
                 FLibraryGrid.TopRow := EnsureRange(GridTop, 0, Max(0, FLibraryGrid.RowCount - FLibraryGrid.VisibleRowCount));
             end;
             if HadPreview or pnlWelcomeHub.Visible then SavePortalProfile;
-            if pnlWelcomeHub.Visible then ShowConnectionHub(False);
+            if pnlWelcomeHub.Visible then RevealLibrary;
             UpdateChannelInfoPanel;
             StartStalkerOnDemand;
           finally
@@ -9207,9 +11100,7 @@ begin
   if FRequest = nil then Exit;
   if FCachePreparing or not FRequest.Finished then
   begin
-    if Assigned(FConnectionStatus) then
-      FConnectionStatus.Caption := Format(Translate('Connecting to source (%d s)'),
-        [(GetTickCount64 - FConnectingSince) div 1000]);
+    TellConnection(Format(Translate('Connecting to source (%d s)'), [(GetTickCount64 - FConnectingSince) div 1000]));
     Exit;
   end;
   if ((FCachedCatalog <> '') or FCatalogPreview) and
@@ -9259,7 +11150,7 @@ begin
       RebuildCategories;
       FilterChannels;
       SavePortalProfile;
-      if pnlWelcomeHub.Visible then ShowConnectionHub(False);
+      if pnlWelcomeHub.Visible then RevealLibrary;
       RequestSelectedStalkerPage(False);
     finally
       Incoming.Free;
@@ -9384,22 +11275,28 @@ begin
   if pnlWelcomeHub.Visible then
   begin
     SavePortalProfile;
-    ShowConnectionHub(False);
+    RevealLibrary;
   end;
   UpdateChannelInfoPanel;
   StartStalkerOnDemand;
 end;
 
+procedure TFrmIPTV.TellConnection(const Words: string);
+begin
+  if (FConnectionNote = Words) or (FHubHeading = nil) then Exit;
+  FConnectionNote := Words;
+  var Source := Max(0, FHubRail.ItemIndex);
+  if Words = '' then FHubHeading.Tell(Translate(SourceNames[Source]), Translate(SourceHelp[Source]))
+  else FHubHeading.Tell(Translate(SourceNames[Source]), Words);
+end;
+
 procedure TFrmIPTV.SetConnecting(Value: Boolean);
 begin
   if Value then FConnectingSince := GetTickCount64;
-  if Assigned(FConnectionStatus) then
-  begin
-    FConnectionStatus.Caption := Translate('Connecting to source');
-    FConnectionStatus.Visible := Value;
-  end;
-  grpCredentials.Enabled := not Value;
-  grpConnType.Enabled := not Value;
+  if Value then TellConnection(Translate('Connecting to source')) else TellConnection('');
+  for var Field in TArray<TEdit>.Create(edtServerUrl, edtUsernameOrMac, edtPassword) do Field.ReadOnly := Value;
+  chkRememberPortal.Enabled := not Value;
+  if FHubRail <> nil then FHubRail.Enabled := not Value;
 end;
 
 function HasEpisodeMarker(const Name: string): Boolean;
@@ -9452,6 +11349,21 @@ var
   HasVodCats, HasSeriesCats: Boolean;
   PreviousCategory: NativeInt;
   PreviousGroup: string;
+  RunKind, RunGroup: string;
+  RunCount: Integer;
+
+  // Titles of one group stand together: they are counted as one.
+  procedure EndRun;
+  begin
+    if (RunCount=0) or (RunGroup='') then begin RunCount := 0; Exit; end;
+    CatMap.TryGetValue(RunGroup, GroupCount);
+    CatMap.AddOrSetValue(RunGroup, GroupCount + RunCount);
+    var Key := RunKind + #9 + RunGroup;
+    FSectionGroups.TryGetValue(Key, GroupCount);
+    FSectionGroups.AddOrSetValue(Key, GroupCount + RunCount);
+    RunCount := 0;
+  end;
+
 begin
   RefreshChannelPolicy;
   if FIndexedAvailable and (FIndexedScope=CurrentSourceKey) then
@@ -9471,6 +11383,7 @@ begin
   LiveCount := 0;
   VodCount := 0;
   SeriesCount := 0;
+  RunCount := 0;
   CatMap := TDictionary<string, Integer>.Create(TIStringComparer.Ordinal);
   try
     if FirstIndex > 0 then
@@ -9492,15 +11405,11 @@ begin
       if Kind = 'Series' then Inc(SeriesCount)
       else if Kind = 'Movies / VOD' then Inc(VodCount)
       else Inc(LiveCount);
-      if Ch.Group <> '' then
-      begin
-        CatMap.TryGetValue(Ch.Group, GroupCount);
-        CatMap.AddOrSetValue(Ch.Group, GroupCount + 1);
-        var Key := Kind + #9 + Ch.Group;
-        FSectionGroups.TryGetValue(Key, GroupCount);
-        FSectionGroups.AddOrSetValue(Key, GroupCount + 1);
-      end;
+      if (RunCount=0) or (Ch.Group<>RunGroup) or (Kind<>RunKind) then
+      begin EndRun; RunKind := Kind; RunGroup := Ch.Group; end;
+      Inc(RunCount);
     end;
+    EndRun;
     FCatalogFavorites := FavCount;
     FCatalogLive := LiveCount;
     FCatalogMovies := VodCount;
@@ -9760,6 +11669,23 @@ begin
            (not FHomeFavoritesOnly and (Rank <> MaxInt)) then
           HomeItems.Add(Ch);
       end;
+      // What was watched last stays on top while the favourites are shown.
+      if FHomeFavoritesOnly then
+      begin
+        FFeaturedChannel := PrevFeatured;
+        BestRank := MaxInt;
+        if (PrevFeatured = nil) and (RecentMap.Count > 0) then
+          for Ch in FChannels do
+          begin
+            if Ch.HistoryKey = '' then Ch.HistoryKey := THashSHA2.GetHashString(Ch.StreamUrl);
+            var Rank: Integer;
+            if RecentMap.TryGetValue(Ch.HistoryKey, Rank) and (Rank < BestRank) then
+            begin
+              BestRank := Rank;
+              FFeaturedChannel := Ch;
+            end;
+          end;
+      end;
       if RecentMap.Count > 0 then
         HomeItems.Sort(TComparer<TIPTVChannel>.Construct(
           function(const Left, Right: TIPTVChannel): Integer
@@ -9770,7 +11696,7 @@ begin
             if not RecentMap.TryGetValue(Right.HistoryKey, RRank) then RRank := MaxInt;
             Result := CompareValue(LRank, RRank);
           end));
-      ShowPreviewChannels := FKeepPreviewChannels and not FHomeFavoritesOnly;
+      ShowPreviewChannels := FKeepPreviewChannels and not FHomeFavoritesOnly and (FStudioSurface = nil);
       if not ShowPreviewChannels then
       begin
         FFilteredChannels.Clear;
@@ -9781,6 +11707,12 @@ begin
       HomeItems.Free;
     end;
   end;
+
+  // While the first channels arrive Home offers them on their own shelf; they
+  // are never passed off as something already watched.
+  if (FSection = 0) and not FHomeHistory and Assigned(FStudioSurface) and (Category = 2) and (SearchQuery = '') and
+     ((FQuality = nil) or (FQuality.ItemIndex <= 0)) then FFilteredChannels.Clear;
+  if FHomeHistory and (FFeaturedChannel=nil) then FFeaturedChannel := KeptFeature;
 
   if ((FirstIndex = 0) or StalkerView) and (SortMode > 0) and (FFilteredChannels.Count > 1) then
   begin
@@ -9819,7 +11751,7 @@ begin
   else if FSection = 3 then
   begin
     CountLabel := Translate('%d Series entries');
-    if PlayerIsArabic then CountLabel := '%d ' + #$0639#$0646#$0635#$0631#$0020#$0645#$0633#$0644#$0633#$0644;
+    if PlayerIsArabic then CountLabel := '%d ' + #$0645#$0633#$0644#$0633#$0644;
   end;
   var VisibleCount := FFilteredChannels.Count;
   if FHomeHistory then VisibleCount := FChannels.Count;
@@ -9992,7 +11924,7 @@ begin
     // Before a source is open the window carries a general name; once one is
     // open the title is that source alone (owner request), e.g. "M3U · host".
     var Title := Translate('Streaming Services');
-    if (FChannels.Count > 0) or (FIndexedAvailable and (FIndexedScope = CurrentSourceKey)) or
+    if (FChannels.Count > 0) or (FCachePreparing and not pnlWelcomeHub.Visible) or (FIndexedAvailable and (FIndexedScope = CurrentSourceKey)) or
        (FFilteredChannels.Virtual and (FIndexedCount.CachedCount > 0)) then
     begin
       Title := Source;
@@ -10017,7 +11949,7 @@ begin
     Brush.TranslateTransform((D - FProfileImage.GetWidth * Scale) / 2,
       (D - FProfileImage.GetHeight * Scale) / 2, MatrixOrderAppend);
     Path.AddEllipse(0, 0, D, D);
-    G.SetSmoothingMode(SmoothingModeAntiAlias);
+    G.SetSmoothingMode(SmoothingModeAntiAlias); G.SetSmoothingMode(SmoothingModeAntiAlias8x8);
     G.FillPath(Brush, Path);
   finally
     Brush.Free;
@@ -10062,11 +11994,11 @@ procedure RoundedIPTVPath(Path: TGPGraphicsPath; const Bounds: TRect; Diameter: 
 begin
   Diameter := Min(Diameter, Min(Bounds.Width, Bounds.Height));
   if Diameter <= 1 then Exit;
-  var L: Single := Bounds.Left + 0.5;
-  var T: Single := Bounds.Top + 0.5;
+  var L: Single := Bounds.Left - 0.5;
+  var T: Single := Bounds.Top - 0.5;
   var R: Single := Bounds.Right - 0.5;
   var B: Single := Bounds.Bottom - 0.5;
-  var D: Single := Diameter - 1;
+  var D: Single := Diameter;
   Path.AddArc(L, T, D, D, 180, 90);
   Path.AddArc(R-D, T, D, D, 270, 90);
   Path.AddArc(R-D, B-D, D, D, 0, 90);
@@ -10108,9 +12040,9 @@ begin
   var BadgeRect := TRect.Empty;
   var G := TGPGraphics.Create(Canvas.Handle);
   try
-    G.SetSmoothingMode(SmoothingModeAntiAlias);
+    G.SetSmoothingMode(SmoothingModeAntiAlias); G.SetSmoothingMode(SmoothingModeAntiAlias8x8);
     if (odSelected in State) or (Index = FFlyoutHotIndex) then
-      FillRoundedIPTV(G, Row, MulDiv(12, CurrentPPI, 96), DP_COLOR_HOVER);
+      FillRoundedIPTV(G, Row, MulDiv(12, CurrentPPI, 96), IfThen(odSelected in State, SelectedFill, DP_COLOR_HOVER));
     if Badge <> '' then
     begin
       var BadgeWidth := MulDiv(38, CurrentPPI, 96);
@@ -10162,9 +12094,9 @@ begin
   var BadgeRect:=TRect.Empty;
   var G:=TGPGraphics.Create(Canvas.Handle);
   try
-    G.SetSmoothingMode(SmoothingModeAntiAlias);
+    G.SetSmoothingMode(SmoothingModeAntiAlias); G.SetSmoothingMode(SmoothingModeAntiAlias8x8);
     if Index=FFlyoutCatCurrent then
-      FillRoundedIPTV(G,Box,MulDiv(12,CurrentPPI,96),DP_COLOR_HOVER)
+      FillRoundedIPTV(G,Box,MulDiv(12,CurrentPPI,96),SelectedFill)
     else if (odSelected in State) or (Index=FFlyoutHotIndex) then
       FillRoundedIPTV(G,Box,MulDiv(12,CurrentPPI,96),DP_COLOR_ELEVATED);
     if CountLabel<>'' then
@@ -10472,10 +12404,8 @@ var
 begin
   FRadioOnly := False;
   TargetSection := TControl(Sender).Tag;
+  if Assigned(FStudioSurface) and (FStudioSurface.FPageTool>=0) then FStudioSurface.CloseSeriesPane;
   CloseChannelFlyout(nil);
-  if (TargetSection = FSection) and (TargetSection in [1, 2, 3]) then
-    FCategoriesCollapsed := not FCategoriesCollapsed
-  else
   begin
     FCategoriesCollapsed := not (TargetSection in [1, 2, 3]);
     FNavigationOffset := 0;
@@ -10499,7 +12429,7 @@ begin
   end;
 
   FSection := TargetSection;
-  FindCategory(nil);
+  if FSection<>0 then FindCategory(nil); // Home shows no groups: the old ones slide away
   for var Index := 0 to High(FLibrarySections) do
     TModernVectorButton(FLibrarySections[Index]).IsActive := Index = FSection;
   if CatIdx >= 0 then lstCategories.ItemIndex := CatIdx;
@@ -10531,8 +12461,13 @@ end;
 procedure TFrmIPTV.DoShow;
 begin
   inherited;
+  DragAcceptFiles(Handle, True);
   PollSubscriptionHealth;
-  if FHomeHistoryDirty and (FSection = 0) and FHomeHistory then FilterChannels
+  RefreshPage;
+  // How far it was watched has moved on since: Home asks again, quietly.
+  if (FSection = 0) and FHomeHistory and FFilteredChannels.Virtual then
+  begin FIndexedQueryKey := ''; FilterChannels; end
+  else if FHomeHistoryDirty and (FSection = 0) and FHomeHistory then FilterChannels
   else if Assigned(FHeroMeta) then UpdateFeaturedDetails;
 end;
 
@@ -10582,7 +12517,7 @@ begin
   if Radius <= 0 then Exit;
   var G := TGPGraphics.Create(FHeroArt.Canvas.Handle);
   try
-    G.SetSmoothingMode(SmoothingModeAntiAlias);
+    G.SetSmoothingMode(SmoothingModeAntiAlias); G.SetSmoothingMode(SmoothingModeAntiAlias8x8);
     var Halo := TGPSolidBrush.Create(MakeGDIColor(DP_COLOR_ACCENT, 28));
     try
       G.FillEllipse(Halo, CenterX - Radius, CenterY - Radius, Radius * 2, Radius * 2);
@@ -10655,6 +12590,16 @@ begin
   try
     History.WriteString(ViewerHistorySection,'Keys',FRecentChannels.CommaText);
   finally History.Free; end;
+  // The library keeps it too: Home and the history read from there.
+  var Row := EntryOfChannel(Channel);
+  Row.SourceKey := CurrentSourceKey;
+  Row.ItemKey := Channel.HistoryKey;
+  if Row.Artwork='' then
+  begin
+    Row.Artwork := Channel.LogoUrl;
+    if (Row.Artwork<>'') and (Length(Row.ArtworkCandidates)=0) then Row.ArtworkCandidates := [Row.Artwork];
+  end;
+  RememberPlayed(Row,Channel.StreamUrl,Channel.PlaybackOptions);
 end;
 
 function TFrmIPTV.LibraryStarRect(const Card: TRect): TRect;
@@ -10906,13 +12851,13 @@ begin
   if Assigned(FLogoCache) then FLogoCache.TryGetValue(Channel.LogoUrl, Logo);
   var HasLogo := Assigned(Logo) and (Logo.GetWidth > 0) and (Logo.GetHeight > 0);
   var CardColor := DP_COLOR_ELEVATED;
-  if Selected then CardColor := DP_COLOR_HOVER;
+  if Selected then CardColor := SelectedFill;
   var Graphic := TGPGraphics.Create(Surface.Handle);
   var Path := TGPGraphicsPath.Create;
   var Fill := TGPSolidBrush.Create(MakeGDIColor(CardColor));
   var Outline := TGPPen.Create(MakeGDIColor(DP_COLOR_BORDER), CurrentPPI / 96);
   try
-    Graphic.SetSmoothingMode(SmoothingModeAntiAlias);
+    Graphic.SetSmoothingMode(SmoothingModeAntiAlias); Graphic.SetSmoothingMode(SmoothingModeAntiAlias8x8);
     for var Layer := 0 to 1 do
     begin
       var Bounds := Cell;
@@ -11008,7 +12953,7 @@ begin
       var G := TGPGraphics.Create(Surface.Handle);
       var Pen := TGPPen.Create(MakeGDIColor(DP_COLOR_ACCENT), 2 * CurrentPPI / 96);
       try
-        G.SetSmoothingMode(SmoothingModeAntiAlias);
+        G.SetSmoothingMode(SmoothingModeAntiAlias); G.SetSmoothingMode(SmoothingModeAntiAlias8x8);
         Pen.SetStartCap(LineCapRound);
         Pen.SetEndCap(LineCapRound);
         var D := MulDiv(20, CurrentPPI, 96);
@@ -11061,7 +13006,7 @@ begin
     var BadgeR := Rect(BadgeX, Art.Top + Pad, BadgeX + BadgeW, Art.Top + Pad + BadgeH);
     var RatingGraphics := TGPGraphics.Create(Surface.Handle);
     try
-      RatingGraphics.SetSmoothingMode(SmoothingModeAntiAlias);
+      RatingGraphics.SetSmoothingMode(SmoothingModeAntiAlias); RatingGraphics.SetSmoothingMode(SmoothingModeAntiAlias8x8);
       FillRoundedIPTV(RatingGraphics, BadgeR, BadgeH, RGB(28, 33, 32));
     finally
       RatingGraphics.Free;
@@ -11086,7 +13031,7 @@ begin
 
   Graphic := TGPGraphics.Create(Surface.Handle);
   try
-    Graphic.SetSmoothingMode(SmoothingModeAntiAlias);
+    Graphic.SetSmoothingMode(SmoothingModeAntiAlias); Graphic.SetSmoothingMode(SmoothingModeAntiAlias8x8);
     Fill := TGPSolidBrush.Create(MakeColor(145, 0, 0, 0));
     try
       if EqualRect(StarRect, FLibraryStarHover) then
@@ -11144,7 +13089,8 @@ begin
         for I := FirstIndex to FChannels.Count - 1 do
         begin
           var Ch := FChannels[I];
-          Ch.FavoriteKey := ScopedItemKey(Scope,Ch.MediaKind,Ch.ProviderID,Ch.StreamUrl);
+          if Ch.ReadyKey<>'' then begin Ch.FavoriteKey := Ch.ReadyKey; Ch.ReadyKey := ''; end
+          else Ch.FavoriteKey := ScopedItemKey(Scope,Ch.MediaKind,Ch.ProviderID,Ch.StreamUrl);
           Ch.HistoryKey := Ch.FavoriteKey;
           // Legacy Xtream playback paths contain an account-qualified media ID.
           if FXtreamTyped and not StartsStr('xtream-series:', Ch.StreamUrl) and
@@ -11423,9 +13369,17 @@ begin
   lblInfoBadge.Caption := Format('%s  |  %s', [HealthStr, FmtBadge]);
 
   if Ch.IsFavorite then
-    btnFav.Caption := Translate('Remove Favorite')
+  begin
+    btnFav.Caption := Translate('Remove Favorite');
+    btnFav.UseGlyph(ugHeartSolid);
+    btnFav.Hint := btnFav.Caption;
+  end
   else
+  begin
     btnFav.Caption := Translate('Add to Favorites');
+    btnFav.UseGlyph(ugHeart);
+    btnFav.Hint := btnFav.Caption;
+  end;
 end;
 
 procedure TFrmIPTV.lstChannelsDblClick(Sender: TObject);
@@ -11439,159 +13393,324 @@ begin
 end;
 
 type
-  TIPTVEpisodeList = class(TIPTVListBox)
+  // Seasons as chips and the episodes as small cards below them, in one
+  // scrolling board. One press plays an episode.
+  TSeriesBoard = class(TCustomControl)
   private
-    FHotIndex: Integer;
-    procedure SetHotIndex(Value: Integer);
-    procedure CMMouseLeave(var Message: TMessage); message CM_MOUSELEAVE;
+    FSeasonNames: TArray<string>;
+    FEpisodeNames: TArray<string>;
+    FSeason, FEpisode, FHot, FScroll, FGrab: Integer; // Hot: season I = -2-I
+    FOnSeason, FOnPlay: TNotifyEvent;
+    FComing: TIPTVStudioSurface; // the episodes are being asked for
+    FBuffer: TBitmap;
+    function S(Value: Integer): Integer;
+    function Mirror(const R: TRect): TRect;
+    function ChipWidth(Index: Integer): Integer;
+    function SeasonRect(Index: Integer): TRect;
+    function GridTop: Integer;
+    function Columns: Integer;
+    function EpisodeRect(Index: Integer): TRect;
+    function ContentHeight: Integer;
+    function ThumbRect: TRect;
+    function SpotAt(X, Y: Integer): Integer;
+    procedure ScrollTo(Value: Integer);
+    procedure WMEraseBkgnd(var Msg: TWMEraseBkgnd); message WM_ERASEBKGND;
+    procedure WMGetDlgCode(var Msg: TWMGetDlgCode); message WM_GETDLGCODE;
+    procedure CMMouseLeave(var Msg: TMessage); message CM_MOUSELEAVE;
   protected
-    procedure WndProc(var Message: TMessage); override;
-    procedure PaintEpisodeClient(DC: HDC);
-    procedure PaintEpisodeRow(Target: TCanvas; Index: Integer; Bounds: TRect;
-      Selected: Boolean);
+    procedure Paint; override;
+    procedure Resize; override;
     procedure MouseMove(Shift: TShiftState; X, Y: Integer); override;
+    procedure MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer); override;
+    procedure MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Integer); override;
+    procedure KeyDown(var Key: Word; Shift: TShiftState); override;
+    function DoMouseWheel(Shift: TShiftState; WheelDelta: Integer; MousePos: TPoint): Boolean; override;
+  public
+    constructor Create(AOwner: TComponent); override;
+    destructor Destroy; override;
   end;
 
-procedure TIPTVEpisodeList.SetHotIndex(Value: Integer);
-  procedure InvalidateRow(Index: Integer);
-  var Bounds: TRect;
-  begin
-    if HandleAllocated and (Index >= 0) and
-       (SendMessage(Handle, LB_GETITEMRECT, Index, LPARAM(@Bounds)) <> LB_ERR) then
-      InvalidateRect(Handle, @Bounds, False);
-  end;
+constructor TSeriesBoard.Create(AOwner: TComponent);
 begin
-  if FHotIndex = Value then Exit;
-  InvalidateRow(FHotIndex);
-  FHotIndex := Value;
-  InvalidateRow(FHotIndex);
+  inherited Create(AOwner);
+  ControlStyle := ControlStyle + [csOpaque];
+  FBuffer := TBitmap.Create;
+  FHot := -1;
+  FGrab := -1;
+  TabStop := True;
 end;
 
-procedure TIPTVEpisodeList.CMMouseLeave(var Message: TMessage);
+destructor TSeriesBoard.Destroy;
 begin
-  inherited;
-  SetHotIndex(-1);
-end;
-
-procedure TIPTVEpisodeList.MouseMove(Shift: TShiftState; X, Y: Integer);
-begin
-  inherited;
-  SetHotIndex(ItemAtPos(Point(X, Y), True));
-end;
-
-procedure TIPTVEpisodeList.WndProc(var Message: TMessage);
-begin
-  if Message.Msg = WM_PAINT then
-  begin
-    var Paint: TPaintStruct;
-    var DC := HDC(Message.WParam);
-    if DC = 0 then DC := BeginPaint(Handle, Paint);
-    try
-      if DC <> 0 then PaintEpisodeClient(DC);
-    finally
-      if Message.WParam = 0 then EndPaint(Handle, Paint);
-    end;
-    Message.Result := 0;
-    Exit;
-  end;
-  if (Message.Msg = WM_PRINTCLIENT) and (Message.WParam <> 0) then
-  begin
-    PaintEpisodeClient(HDC(Message.WParam));
-    Message.Result := 0;
-    Exit;
-  end;
-  if (Message.Msg = CN_DRAWITEM) and (Message.LParam <> 0) then
-  begin
-    var Draw := PDrawItemStruct(Message.LParam);
-    var Target := TCanvas.Create;
-    try
-      Target.Handle := Draw^.hDC;
-      Target.Font.Assign(Font);
-      PaintEpisodeRow(Target, Integer(Draw^.itemID), Draw^.rcItem,
-        (Draw^.itemState and ODS_SELECTED) <> 0);
-    finally
-      Target.Handle := 0;
-      Target.Free;
-    end;
-    Message.Result := 1;
-    Exit;
-  end;
+  FBuffer.Free;
   inherited;
 end;
 
-procedure TIPTVEpisodeList.PaintEpisodeClient(DC: HDC);
+function TSeriesBoard.S(Value: Integer): Integer;
 begin
-  var Target := TCanvas.Create;
+  Result := MulDiv(Value,CurrentPPI,96);
+end;
+
+function TSeriesBoard.Mirror(const R: TRect): TRect;
+begin
+  Result := R;
+  if PlayerIsArabic then Result := Rect(ClientWidth-R.Right,R.Top,ClientWidth-R.Left,R.Bottom);
+end;
+
+function TSeriesBoard.ChipWidth(Index: Integer): Integer;
+begin
+  FBuffer.Canvas.Font.Name := PlayerUIFont;
+  FBuffer.Canvas.Font.PixelsPerInch := CurrentPPI;
+  FBuffer.Canvas.Font.Size := 9;
+  FBuffer.Canvas.Font.Style := [fsBold];
+  Result := EnsureRange(FBuffer.Canvas.TextWidth(FSeasonNames[Index])+S(28),S(44),Max(S(44),ClientWidth-S(14)));
+end;
+
+function TSeriesBoard.SeasonRect(Index: Integer): TRect;
+begin
+  var X := 0;
+  var Y := 0;
+  for var I := 0 to Index do
+  begin
+    var W := ChipWidth(I);
+    if (X>0) and (X+W>ClientWidth-S(14)) then begin X := 0; Inc(Y,S(40)); end;
+    if I=Index then Exit(Mirror(Bounds(X,Y-FScroll,W,S(32))));
+    Inc(X,W+S(8));
+  end;
+  Result := TRect.Empty;
+end;
+
+function TSeriesBoard.GridTop: Integer;
+begin
+  Result := 0;
+  if Length(FSeasonNames)>0 then
+    Result := SeasonRect(High(FSeasonNames)).Bottom+FScroll+S(16);
+end;
+
+function TSeriesBoard.Columns: Integer;
+begin
+  Result := Max(1,(ClientWidth-S(14)+S(10)) div (S(168)+S(10)));
+end;
+
+function TSeriesBoard.EpisodeRect(Index: Integer): TRect;
+begin
+  var Cols := Columns;
+  var W := (ClientWidth-S(14)-(Cols-1)*S(10)) div Cols;
+  Result := Mirror(Bounds((Index mod Cols)*(W+S(10)),GridTop+(Index div Cols)*S(62)-FScroll,W,S(52)));
+end;
+
+function TSeriesBoard.ContentHeight: Integer;
+begin
+  Result := GridTop+((Length(FEpisodeNames)+Columns-1) div Columns)*S(62);
+end;
+
+function TSeriesBoard.ThumbRect: TRect;
+begin
+  Result := TRect.Empty;
+  var Whole := ContentHeight;
+  if (Whole<=ClientHeight) or (ClientHeight<S(30)) then Exit;
+  var H := Max(S(28),MulDiv(ClientHeight,ClientHeight,Whole));
+  Result := Mirror(Bounds(ClientWidth-S(7),MulDiv(ClientHeight-H,FScroll,Whole-ClientHeight),S(5),H));
+end;
+
+function TSeriesBoard.SpotAt(X, Y: Integer): Integer;
+begin
+  for var I := 0 to High(FSeasonNames) do if PtInRect(SeasonRect(I),Point(X,Y)) then Exit(-2-I);
+  for var I := 0 to High(FEpisodeNames) do if PtInRect(EpisodeRect(I),Point(X,Y)) then Exit(I);
+  Result := -1;
+end;
+
+procedure TSeriesBoard.ScrollTo(Value: Integer);
+begin
+  Value := EnsureRange(Value,0,Max(0,ContentHeight-ClientHeight));
+  if Value=FScroll then Exit;
+  FScroll := Value;
+  Invalidate;
+end;
+
+procedure TSeriesBoard.Resize;
+begin
+  inherited;
+  FScroll := EnsureRange(FScroll,0,Max(0,ContentHeight-ClientHeight));
+  Invalidate;
+end;
+
+procedure TSeriesBoard.WMEraseBkgnd(var Msg: TWMEraseBkgnd);
+begin
+  Msg.Result := 1;
+end;
+
+procedure TSeriesBoard.WMGetDlgCode(var Msg: TWMGetDlgCode);
+begin
+  Msg.Result := DLGC_WANTARROWS;
+end;
+
+procedure TSeriesBoard.CMMouseLeave(var Msg: TMessage);
+begin
+  inherited;
+  if FHot<>-1 then begin FHot := -1; Invalidate; end;
+end;
+
+procedure TSeriesBoard.Paint;
+
+  procedure Words(const Value: string; R: TRect; Ink: TColor; Bold, Center: Boolean);
+  begin
+    var C := FBuffer.Canvas;
+    C.Font.Name := PlayerUIFont;
+    C.Font.PixelsPerInch := CurrentPPI;
+    C.Font.Size := 9;
+    if Bold then C.Font.Style := [fsBold] else C.Font.Style := [];
+    C.Font.Color := Ink;
+    C.Brush.Style := bsClear;
+    var Flags: Cardinal := DT_SINGLELINE or DT_VCENTER or DT_NOPREFIX or DT_END_ELLIPSIS;
+    if Center then Flags := Flags or DT_CENTER else if PlayerIsArabic then Flags := Flags or DT_RIGHT;
+    if PlayerIsArabic then Flags := Flags or DT_RTLREADING;
+    DrawText(C.Handle,PChar(Value),Length(Value),R,Flags);
+  end;
+
+begin
+  FBuffer.SetSize(Max(1,ClientWidth),Max(1,ClientHeight));
+  FBuffer.Canvas.Brush.Style := bsSolid;
+  FBuffer.Canvas.Brush.Color := DP_COLOR_SURFACE;
+  FBuffer.Canvas.FillRect(ClientRect);
+  var G := TGPGraphics.Create(FBuffer.Canvas.Handle);
   try
-    Target.Handle := DC;
-    Target.Font.Assign(Font);
-    Target.Brush.Color := Color;
-    Target.FillRect(ClientRect);
-    var First := Max(0, TopIndex);
-    var RowHeight := Max(1, ItemHeight);
-    var Last := Min(Count-1, First+ClientHeight div RowHeight);
-    for var Index := First to Last do
+    G.SetSmoothingMode(SmoothingModeAntiAlias8x8);
+    for var I := 0 to High(FSeasonNames) do
     begin
-      var Top := (Index-First)*RowHeight;
-      PaintEpisodeRow(Target, Index, Rect(0, Top, ClientWidth, Top+RowHeight),
-        Index = ItemIndex);
+      var R := SeasonRect(I);
+      if (R.Bottom<0) or (R.Top>ClientHeight) then Continue;
+      var Fill := DP_COLOR_ELEVATED;
+      if I=FSeason then Fill := SelectedFill(Ord(FHot=-2-I))
+      else if FHot=-2-I then Fill := ButtonFill(False,1,0);
+      FillRoundedIPTV(G,R,S(20),Fill);
+      G.Flush(FlushIntentionSync);
+      Words(FSeasonNames[I],R,IfThen((I=FSeason) or (FHot=-2-I),DP_COLOR_TEXT,DP_COLOR_MUTED),I=FSeason,True);
     end;
-  finally
-    Target.Handle := 0;
-    Target.Free;
+    for var I := 0 to High(FEpisodeNames) do
+    begin
+      var R := EpisodeRect(I);
+      if (R.Bottom<0) or (R.Top>ClientHeight) then Continue;
+      var Fill := DP_COLOR_ELEVATED;
+      if I=FEpisode then Fill := SelectedFill(Ord(FHot=I)) else if FHot=I then Fill := ButtonFill(False,1,0);
+      FillRoundedIPTV(G,R,S(22),Fill);
+      var Disc := Bounds(R.Left+S(11),R.Top+S(11),S(30),S(30));
+      if PlayerIsArabic then Disc.SetLocation(R.Right-S(41),Disc.Top);
+      var Lit := (FHot=I) or (I=FEpisode);
+      FillRoundedIPTV(G,Disc,S(30),MixColor(Fill,DP_COLOR_TEXT,0.08));
+      DrawUiGlyph(G,ugPlaySolid,Disc.CenterPoint.X+S(1),Disc.CenterPoint.Y,S(13),
+        MakeGDIColor(IfThen(Lit,DP_COLOR_ACCENT,DP_COLOR_MUTED)));
+      G.Flush(FlushIntentionSync);
+      if PlayerIsArabic then Words(FEpisodeNames[I],Rect(R.Left+S(10),R.Top,Disc.Left-S(10),R.Bottom),DP_COLOR_TEXT,I=FEpisode,False)
+      else Words(FEpisodeNames[I],Rect(Disc.Right+S(10),R.Top,R.Right-S(10),R.Bottom),DP_COLOR_TEXT,I=FEpisode,False);
+    end;
+    if FComing<>nil then
+    begin
+      for var I := 0 to 3 do FComing.Bone(G,Mirror(Bounds(I*S(92),0,S(84),S(32))),S(10),Self);
+      var Cols := Columns;
+      var W := (ClientWidth-S(14)-(Cols-1)*S(10)) div Cols;
+      for var I := 0 to Cols*(ClientHeight div S(62)+1)-1 do
+      begin
+        var R := Mirror(Bounds((I mod Cols)*(W+S(10)),S(48)+(I div Cols)*S(62),W,S(52)));
+        if R.Bottom>ClientHeight then Break;
+        FillRoundedIPTV(G,R,S(22),DP_COLOR_ELEVATED);
+        FComing.Bone(G,FComing.Side(R,S(11),S(11),S(30),S(30)),S(15),Self);
+        FComing.Bone(G,FComing.Side(R,S(51),S(21),W*48 div 100,S(10)),S(5),Self);
+      end;
+    end
+    else if Length(FEpisodeNames)=0 then
+      Words(Translate('Nothing here'),Rect(0,GridTop,ClientWidth,GridTop+S(60)),DP_COLOR_MUTED,False,True);
+    var Thumb := ThumbRect;
+    if not Thumb.IsEmpty then FillRoundedIPTV(G,Thumb,S(5),MixColor(DP_COLOR_SURFACE,DP_COLOR_TEXT,IfThen(FGrab>=0,0.5,0.28)));
+  finally G.Free; end;
+  Canvas.Draw(0,0,FBuffer);
+end;
+
+procedure TSeriesBoard.MouseMove(Shift: TShiftState; X, Y: Integer);
+begin
+  inherited;
+  if FGrab>=0 then
+  begin
+    ScrollTo(MulDiv(Y-FGrab,ContentHeight-ClientHeight,Max(1,ClientHeight-ThumbRect.Height)));
+    Exit;
+  end;
+  var Spot := SpotAt(X,Y);
+  if Spot<>FHot then begin FHot := Spot; Invalidate; end;
+  Cursor := IfThen(Spot=-1,crDefault,crHandPoint);
+end;
+
+procedure TSeriesBoard.MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+begin
+  inherited;
+  if Button<>mbLeft then Exit;
+  if CanFocus then SetFocus;
+  var Thumb := ThumbRect;
+  if not Thumb.IsEmpty then
+  begin
+    var Wide := Thumb;
+    InflateRect(Wide,S(5),0);
+    if PtInRect(Wide,Point(X,Y)) then begin FGrab := Y-Thumb.Top; Invalidate; Exit; end;
+  end;
+  var Spot := SpotAt(X,Y);
+  if Spot<=-2 then
+  begin
+    if FSeason=-2-Spot then Exit;
+    FSeason := -2-Spot;
+    if Assigned(FOnSeason) then FOnSeason(Self);
+  end
+  else if Spot>=0 then
+  begin
+    FEpisode := Spot;
+    Invalidate;
+    if Assigned(FOnPlay) then FOnPlay(Self);
   end;
 end;
 
-procedure TIPTVEpisodeList.PaintEpisodeRow(Target: TCanvas; Index: Integer; Bounds: TRect;
-  Selected: Boolean);
+procedure TSeriesBoard.MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
 begin
-  Target.Brush.Style := bsSolid;
-  Target.Brush.Color := Color;
-  Target.FillRect(Bounds);
-  if (Index < 0) or (Index >= Count) then Exit;
-  ReserveScrollGutter(Bounds);
-  InflateRect(Bounds, -MulDiv(3, CurrentPPI, 96), -MulDiv(2, CurrentPPI, 96));
-  if Selected or (Index = FHotIndex) then
-  begin
-    var Graphic := TGPGraphics.Create(Target.Handle);
-    try
-      Graphic.SetSmoothingMode(SmoothingModeAntiAlias);
-      var RowColor := DP_COLOR_SURFACE;
-      if Selected then RowColor := DP_COLOR_HOVER;
-      FillRoundedIPTV(Graphic, Bounds, MulDiv(10, CurrentPPI, 96), RowColor);
-    finally
-      Graphic.Free;
-    end;
+  inherited;
+  if FGrab>=0 then begin FGrab := -1; Invalidate; end;
+end;
+
+procedure TSeriesBoard.KeyDown(var Key: Word; Shift: TShiftState);
+begin
+  inherited;
+  var Near := IfThen(PlayerIsArabic,-1,1);
+  var Next := FEpisode;
+  case Key of
+    VK_RIGHT: Inc(Next,Near);
+    VK_LEFT: Dec(Next,Near);
+    VK_DOWN: Inc(Next,Columns);
+    VK_UP: Dec(Next,Columns);
+    VK_HOME: Next := 0;
+    VK_END: Next := High(FEpisodeNames);
+    VK_RETURN: begin Key := 0; if Assigned(FOnPlay) then FOnPlay(Self); Exit; end;
+  else Exit;
   end;
-  InflateRect(Bounds, -MulDiv(12, CurrentPPI, 96), 0);
-  Target.Brush.Style := bsClear;
-  Target.Font.Color := DP_COLOR_TEXT;
-  if Selected then Target.Font.Style := [fsBold] else Target.Font.Style := [];
-  var Flags := DT_SINGLELINE or DT_NOPREFIX or DT_VCENTER or DT_END_ELLIPSIS;
-  if PlayerIsArabic then Flags := Flags or DT_RIGHT or DT_RTLREADING;
-  var LabelText := Items[Index];
-  var DC := Target.Handle;
-  var Saved := SaveDC(DC);
-  try
-    SelectObject(DC, Target.Font.Handle);
-    SetTextColor(DC, ColorToRGB(DP_COLOR_TEXT));
-    SetBkMode(DC, TRANSPARENT);
-    DrawText(DC, PChar(LabelText), Length(LabelText), Bounds, Flags);
-  finally
-    if Saved <> 0 then RestoreDC(DC, Saved);
-  end;
+  Key := 0;
+  if (Next<0) or (Next>High(FEpisodeNames)) then Exit;
+  FEpisode := Next;
+  var R := EpisodeRect(Next);
+  if R.Top<0 then ScrollTo(FScroll+R.Top) else if R.Bottom>ClientHeight then ScrollTo(FScroll+R.Bottom-ClientHeight);
+  Invalidate;
+end;
+
+function TSeriesBoard.DoMouseWheel(Shift: TShiftState; WheelDelta: Integer; MousePos: TPoint): Boolean;
+begin
+  ScrollTo(FScroll-MulDiv(WheelDelta,S(93),120));
+  Result := True;
 end;
 
 type
   TSeriesEpisodePane = class(TModernCardPanel)
   private
     FSeasons: System.JSON.TJSONArray;
-    FSeason: TPlayerDropList;
-    FEpisodes: TIPTVEpisodeList;
+    FBoard: TSeriesBoard;
     FPlay: TPlayerTextButton;
     FOnPlay: TProc<Integer, Integer>;
     FPoster: TPaintBox;
     FPosterURL: string;
+    FNames: TArray<string>;
     procedure PaintPoster(Sender: TObject);
     procedure BackToCatalog(Sender: TObject);
     procedure RefreshEpisodes(Sender: TObject);
@@ -11604,6 +13723,13 @@ type
 
 constructor TSeriesEpisodePane.CreateForTitle(AOwner: TComponent;
   const Title: string; Seasons: System.JSON.TJSONArray; const PosterURL, Synopsis, Rating: string; const OnPlay: TProc<Integer, Integer>);
+
+  procedure Place(Control: TControl; X, Y, W, H: Integer);
+  begin
+    if PlayerIsArabic then X := ClientWidth - X - W;
+    Control.SetBounds(X, Y, W, H);
+  end;
+
 begin
   inherited Create(AOwner);
   FSeasons := Seasons;
@@ -11611,7 +13737,7 @@ begin
   FPosterURL := PosterURL;
   Parent := TWinControl(AOwner);
   CardColor := DP_COLOR_SURFACE;
-  BorderColor := DP_COLOR_BORDER;
+  BorderColor := DP_COLOR_SURFACE;
   CornerRadius := 12;
   Font.Name := PlayerUIFont;
   Font.Size := 10;
@@ -11619,13 +13745,30 @@ begin
   var Scale := CurrentPPI;
   var Bounds := TIPTVStudioSurface(AOwner).MainRect;
   SetBounds(Bounds.Left, Bounds.Top, Bounds.Width, Bounds.Height);
-  var Margin := MulDiv(20, Scale, 96);
+  var Gap := MulDiv(22, Scale, 96);
 
+  // Everything stands from the reading edge: the poster first, then the words.
   FPoster := TPaintBox.Create(Self);
   FPoster.Parent := Self;
-  FPoster.SetBounds(Margin, Margin, MulDiv(92, Scale, 96), MulDiv(126, Scale, 96));
   FPoster.OnPaint := PaintPoster;
-  var TextLeft := FPoster.Left + FPoster.Width + Margin;
+  var PosterW := MulDiv(124, Scale, 96);
+  var PosterH := MulDiv(182, Scale, 96);
+  var Near := PosterW + Gap;
+  var Room := ClientWidth - Near;
+  var Side: TAnchorKind := akLeft;
+  if PlayerIsArabic then Side := akRight;
+  Place(FPoster, 0, 0, PosterW, PosterH);
+  FPoster.Anchors := [Side, akTop];
+
+  var Back := TPlayerTextButton.Create(Self);
+  Back.Parent := Self;
+  Back.Caption := Translate('Back');
+  Back.OnClick := BackToCatalog;
+  var BackWidth := Max(MulDiv(76, Scale, 96), Back.NeededWidth);
+  Place(Back, ClientWidth - BackWidth, 0, BackWidth, MulDiv(34, Scale, 96));
+  Back.Anchors := [akTop];
+  if PlayerIsArabic then Back.Anchors := Back.Anchors + [akLeft] else Back.Anchors := Back.Anchors + [akRight];
+
   var Heading := TLabel.Create(Self);
   Heading.Parent := Self;
   Heading.AutoSize := False;
@@ -11638,95 +13781,109 @@ begin
   Heading.Font.Style := [fsBold];
   Heading.Font.Color := DP_COLOR_TEXT;
   Heading.Anchors := [akLeft, akTop, akRight];
-  Heading.SetBounds(TextLeft, Margin, ClientWidth - TextLeft - Margin, MulDiv(50, Scale, 96));
+  Place(Heading, Near, 0, Room - BackWidth - Gap, MulDiv(34, Scale, 96));
 
-  var Score := TLabel.Create(Self);
-  Score.Parent := Self;
-  Score.Caption := Rating;
-  if PlayerLightTheme then Score.Font.Color := RGB(130, 88, 10)
-  else Score.Font.Color := RGB(248, 201, 93);
-  Score.Font.Style := [fsBold];
-  Score.ParentBiDiMode := False;
-  Score.BiDiMode := bdLeftToRight;
-  if PlayerIsArabic then Score.Alignment := taRightJustify;
-  Score.AutoSize := False;
-  Score.SetBounds(TextLeft, MulDiv(72, Scale, 96), ClientWidth - TextLeft - Margin, MulDiv(24, Scale, 96));
+  // The score only when there is one, then how much there is to watch.
+  var Episodes := 0;
+  for var Index := 0 to Seasons.Count - 1 do
+  begin
+    var Name := '';
+    if Seasons.Items[Index] is System.JSON.TJSONObject then
+      Name := Trim(ProviderJSONText(System.JSON.TJSONObject(Seasons.Items[Index]), 'name'));
+    if Name = '' then Name := Format('%s %d', [Translate('Season'), Index + 1])
+    else if StartsText('Season ', Name) and (StrToIntDef(Trim(Copy(Name, 8, MaxInt)), -1) >= 0) then
+      Name := Translate('Season') + ' ' + Trim(Copy(Name, 8, MaxInt));
+    FNames := FNames + [Name];
+    var Numbers := Seasons.Items[Index].FindValue('series');
+    if Numbers is System.JSON.TJSONArray then Inc(Episodes, System.JSON.TJSONArray(Numbers).Count);
+  end;
+  var Facts := Format('%s: %d   ·   %s: %d', [Translate('Seasons'), Seasons.Count, Translate('Episodes'), Episodes]);
+  var FactsAt := Near;
+  if Rating <> '' then
+  begin
+    var Score := TLabel.Create(Self);
+    Score.Parent := Self;
+    Score.Caption := #$2605 + ' ' + Rating;
+    if PlayerLightTheme then Score.Font.Color := RGB(130, 88, 10)
+    else Score.Font.Color := RGB(248, 201, 93);
+    Score.Font.Style := [fsBold];
+    Score.ParentBiDiMode := False;
+    Score.BiDiMode := bdLeftToRight;
+    var ScoreWidth := Score.Width;
+    Place(Score, Near, MulDiv(40, Scale, 96), ScoreWidth, MulDiv(22, Scale, 96));
+    Score.Anchors := [Side, akTop];
+    Inc(FactsAt, ScoreWidth + MulDiv(14, Scale, 96));
+  end;
+  var Amount := TLabel.Create(Self);
+  Amount.Parent := Self;
+  Amount.AutoSize := False;
+  Amount.Caption := Facts;
+  if Seasons.Count = 0 then Amount.Caption := Translate('Loading...');
+  Amount.Font.Color := DP_COLOR_MUTED;
+  Place(Amount, FactsAt, MulDiv(40, Scale, 96), ClientWidth - FactsAt, MulDiv(22, Scale, 96));
+  Amount.Anchors := [akLeft, akTop, akRight];
 
   var Description := TLabel.Create(Self);
   Description.Parent := Self;
   Description.AutoSize := False;
   Description.WordWrap := True;
-  Description.Font.Color := DP_COLOR_MUTED;
-  if Synopsis = '' then Description.Caption := Translate('Description unavailable')
+  Description.Font.Color := MixColor(DP_COLOR_MUTED, DP_COLOR_TEXT, 0.35);
+  if (Synopsis = '') and (Seasons.Count > 0) then Description.Caption := Translate('Description unavailable')
   else Description.Caption := Synopsis;
   Description.Hint := Synopsis;
   Description.ShowHint := Synopsis <> '';
   Description.Anchors := [akLeft, akTop, akRight];
-  Description.SetBounds(TextLeft, MulDiv(98, Scale, 96), ClientWidth - TextLeft - Margin, MulDiv(57, Scale, 96));
-
-  FSeason := TPlayerDropList.Create(Self);
-  FSeason.Parent := Self;
-  FSeason.SetBounds(Margin, MulDiv(165, Scale, 96), MulDiv(220, Scale, 96), MulDiv(36, Scale, 96));
-  for var Index := 0 to Seasons.Count - 1 do
-    FSeason.Items.Add(Seasons.Items[Index].GetValue<string>('name',
-      Format('%s %d', [Translate('Season'), Index + 1])));
-
-  var Frame := TModernCardPanel.Create(Self);
-  Frame.Parent := Self;
-  Frame.SetBounds(Margin, MulDiv(213, Scale, 96), ClientWidth - 2 * Margin, Max(MulDiv(70, Scale, 96), ClientHeight - MulDiv(275, Scale, 96)));
-  Frame.Anchors := [akLeft, akTop, akRight, akBottom];
-  Frame.CardColor := DP_COLOR_ELEVATED;
-  Frame.BorderColor := DP_COLOR_BORDER;
-  Frame.CornerRadius := 12;
-  FEpisodes := TIPTVEpisodeList.Create(Self);
-  FEpisodes.Parent := Frame;
-  FEpisodes.FHotIndex := -1;
-  FEpisodes.FUseOwnBackground := True;
-  FEpisodes.Color := Frame.CardColor;
-  FEpisodes.Style := lbOwnerDrawFixed;
-  FEpisodes.ItemHeight := MulDiv(38, Scale, 96);
-  var Inset := MulDiv(8, Scale, 96);
-  var Gutter := MulDiv(16, Scale, 96);
-  var ListLeft := Inset;
-  if PlayerIsArabic then Inc(ListLeft, Gutter);
-  FEpisodes.SetBounds(ListLeft, Inset, Frame.ClientWidth - 2 * Inset - Gutter,
-    Frame.ClientHeight - 2 * Inset);
-  FEpisodes.Anchors := [akLeft, akTop, akRight, akBottom];
-  FEpisodes.InstallScroll;
-  FEpisodes.FScroll.FUseParentCardColor := True;
-  FEpisodes.OnDblClick := PlaySelected;
+  Description.Canvas.Font := Description.Font;
+  Place(Description, Near, MulDiv(70, Scale, 96), Room, 3 * Description.Canvas.TextHeight('Ay') + 2);
 
   FPlay := TPlayerTextButton.Create(Self);
   FPlay.Parent := Self;
   FPlay.Caption := Translate('Play');
+  FPlay.UseGlyph(ugPlay);
   FPlay.IsAccent := True;
   FPlay.OnClick := PlaySelected;
-  var ButtonWidth := MulDiv(118, Scale, 96);
-  FPlay.SetBounds(ClientWidth - Margin - ButtonWidth, ClientHeight - MulDiv(52, Scale, 96),
-    ButtonWidth, MulDiv(36, Scale, 96));
-  FPlay.Anchors := [akRight, akBottom];
-  var Cancel := TPlayerTextButton.Create(Self);
-  Cancel.Parent := Self;
-  Cancel.Caption := Translate('Back');
-  Cancel.OnClick := BackToCatalog;
-  Cancel.SetBounds(FPlay.Left - Margin - ButtonWidth, FPlay.Top, ButtonWidth, FPlay.Height);
+  var PlayWidth := Max(MulDiv(118, Scale, 96), FPlay.NeededWidth);
+  Place(FPlay, Near, PosterH - MulDiv(38, Scale, 96), PlayWidth, MulDiv(38, Scale, 96));
+  FPlay.Anchors := [Side, akTop];
 
-  Cancel.Anchors := [akRight, akBottom];
-  FSeason.ItemIndex := 0;
-  FSeason.OnChange := RefreshEpisodes;
+  FBoard := TSeriesBoard.Create(Self);
+  FBoard.Parent := Self;
+  var Top := PosterH + Gap;
+  FBoard.SetBounds(0, Top, ClientWidth, Max(MulDiv(60, Scale, 96), ClientHeight - Top));
+  FBoard.Anchors := [akLeft, akTop, akRight, akBottom];
+  FBoard.FSeasonNames := FNames;
+  FBoard.FOnSeason := RefreshEpisodes;
+  FBoard.FOnPlay := PlaySelected;
+  if Seasons.Count = 0 then FBoard.FComing := TIPTVStudioSurface(AOwner);
   RefreshEpisodes(nil);
+end;
+
+// The title opens at once; its seasons follow when the source has answered.
+procedure TIPTVStudioSurface.OpenComingSeries(const Title, PosterURL, Synopsis, Rating: string);
+begin
+  var CameFrom := FPageTool;
+  if (FSeriesPane<>nil) and (FPageTool<0) then CameFrom := FBackTool;
+  CloseSeriesPane;
+  FBackTool := CameFrom;
+  FSeriesPane := TSeriesEpisodePane.CreateForTitle(Self,Title,System.JSON.TJSONArray.Create,PosterURL,Synopsis,Rating,nil);
+  FSeriesPane.BringToFront;
+  PositionInputs;
+  FHost.ScheduleArtwork;
 end;
 
 procedure TSeriesEpisodePane.PaintPoster(Sender: TObject);
 begin
   var G := TGPGraphics.Create(FPoster.Canvas.Handle);
   try
-    G.SetSmoothingMode(SmoothingModeAntiAlias);
-    FillRoundedIPTV(G, FPoster.ClientRect, MulDiv(10, CurrentPPI, 96), DP_COLOR_ELEVATED);
+    G.SetSmoothingMode(SmoothingModeAntiAlias); G.SetSmoothingMode(SmoothingModeAntiAlias8x8);
     var Host := TIPTVStudioSurface(Owner).FHost;
     var Image: TGPImage;
-    if (Host.FLogoCache = nil) or not Host.FLogoCache.TryGetValue(FPosterURL, Image) or
-       (Image = nil) then Exit;
+    var Ready := (Host.FLogoCache <> nil) and Host.FLogoCache.TryGetValue(FPosterURL, Image) and (Image <> nil);
+    // Under a picture the plate keeps clear of its edge.
+    var Plate := FPoster.ClientRect;
+    if Ready then InflateRect(Plate, -1, -1);
+    FillRoundedIPTV(G, Plate, MulDiv(10, CurrentPPI, 96), DP_COLOR_ELEVATED);
+    if not Ready then Exit;
     var Ratio := Min(FPoster.Width / Image.GetWidth, FPoster.Height / Image.GetHeight);
     var W := Round(Image.GetWidth * Ratio);
     var H := Round(Image.GetHeight * Ratio);
@@ -11750,33 +13907,41 @@ begin
 end;
 procedure TSeriesEpisodePane.RefreshEpisodes(Sender: TObject);
 begin
-  FEpisodes.Items.BeginUpdate;
-  try
-    FEpisodes.Items.Clear;
-    if FSeason.ItemIndex < 0 then Exit;
-    var Season := FSeasons.Items[FSeason.ItemIndex];
+  FBoard.FEpisodeNames := nil;
+  FBoard.FEpisode := 0;
+  FBoard.FHot := -1;
+  if (FBoard.FSeason >= 0) and (FBoard.FSeason < FSeasons.Count) and
+     (FSeasons.Items[FBoard.FSeason] is System.JSON.TJSONObject) then
+  begin
+    var Season := System.JSON.TJSONObject(FSeasons.Items[FBoard.FSeason]);
     var Data := Season.FindValue('series');
-    if (Data is System.JSON.TJSONArray) and (Season.GetValue<string>('cmd', '') <> '') then
+    if (Data is System.JSON.TJSONArray) and (ProviderJSONText(Season, 'cmd') <> '') then
       for var Episode in System.JSON.TJSONArray(Data) do
-        FEpisodes.Items.Add(Translate('Episode') + ' ' + Episode.Value);
-    if FEpisodes.Items.Count > 0 then FEpisodes.ItemIndex := 0;
-  finally
-    FEpisodes.Items.EndUpdate;
-    FEpisodes.UpdateScroll;
-    FPlay.Enabled := FEpisodes.Items.Count > 0;
+        FBoard.FEpisodeNames := FBoard.FEpisodeNames + [Translate('Episode') + ' ' + Episode.Value];
   end;
+  FBoard.FScroll := 0;
+  FBoard.Invalidate;
+  FPlay.Enabled := Length(FBoard.FEpisodeNames) > 0;
 end;
 
 procedure TSeriesEpisodePane.PlaySelected(Sender: TObject);
 begin
-  if (FEpisodes.ItemIndex >= 0) and Assigned(FOnPlay) then
-    FOnPlay(FSeason.ItemIndex, FEpisodes.ItemIndex);
+  if (FBoard.FEpisode >= 0) and (FBoard.FEpisode <= High(FBoard.FEpisodeNames)) and Assigned(FOnPlay) then
+    FOnPlay(FBoard.FSeason, FBoard.FEpisode);
 end;
 
 procedure TSeriesEpisodePane.BackToCatalog(Sender: TObject);
 begin
   Hide;
-  TIPTVStudioSurface(Owner).Invalidate;
+  var Surface := TIPTVStudioSurface(Owner);
+  if FBoard.FComing <> nil then Inc(Surface.FHost.FStalkerDetailIntent); // the answer is not wanted any more
+  Surface.Invalidate;
+  // Back to the page it was opened from.
+  var Tool := Surface.FBackTool;
+  if Tool<0 then Exit;
+  var Host := Surface.FHost;
+  var Alive := Host.FLogoWindowAlive;
+  TThread.ForceQueue(nil,TThreadProcedure(procedure begin if Alive() then Host.OpenPage(Tool); end));
 end;
 
 destructor TSeriesEpisodePane.Destroy;
@@ -11800,7 +13965,7 @@ begin
   var Title := Ch.Name;
   var PosterURL := Ch.LogoUrl;
   var Synopsis := Ch.Synopsis;
-  var Rating := Translate('Not available');
+  var Rating := '';
   if Ch.Rating > 0 then
     Rating := FormatFloat('0.0', Ch.Rating) + ' / 10' +
       IfThen(Ch.RatingSource <> '', '  ' + Ch.RatingSource, '');
@@ -11814,28 +13979,34 @@ begin
     begin
       if not WindowAlive() then Exit;
       if (Generation <> FPreviewGeneration) or (Detail <> FStalkerDetailIntent) or not Visible then Exit;
+      // Another section was opened meanwhile: nothing comes up over it.
+      if not Assigned(FStudioSurface) or (FStudioSurface.FSeriesPane=nil) then Exit;
       RefreshChannelPolicy;
       if not FChannelPolicy.MayAccessCached(PolicyCategory) then Exit;
       var Root := System.JSON.TJSONObject.ParseJSONValue(Content);
       try
         if (Root = nil) or not (Root.FindValue('js.data') is System.JSON.TJSONArray) then
         begin
+          FStudioSurface.CloseSeriesPane;
           PlayerMessage(Translate('The provider did not return playable episodes.'));
           Exit;
         end;
         var Seasons := System.JSON.TJSONArray(Root.FindValue('js.data'));
-        IndexSeriesEpisodes(Content,Title,TitleKey,PolicyCategory,CurrentSourceKey,FStalkerPortal,FStalkerMAC,FStalkerSourceStamp,ProviderSeriesKey,IsXtream);
+        IndexSeriesEpisodes(Content,Title,TitleKey,PolicyCategory,CurrentSourceKey,FStalkerPortal,FStalkerMAC,FStalkerSourceStamp,ProviderSeriesKey,IsXtream,PosterURL);
         if Seasons.Count = 0 then
         begin
+          FStudioSurface.CloseSeriesPane;
           PlayerMessage(Translate('The provider did not return playable episodes.'));
           Exit;
         end;
         if not Assigned(FStudioSurface) then Exit;
+        var CameFrom := FStudioSurface.FBackTool;
         FStudioSurface.CloseSeriesPane;
+        FStudioSurface.FBackTool := CameFrom;
         if Synopsis = '' then
         begin
-          Synopsis := Root.GetValue<string>('js.description', '');
-          if Synopsis = '' then Synopsis := Seasons.Items[0].GetValue<string>('description', '');
+          Synopsis := ProviderJSONText(Root,'js.description');
+          if Synopsis = '' then Synopsis := ProviderJSONText(Seasons.Items[0],'description');
         end;
         var Data := System.JSON.TJSONArray(Seasons.Clone);
         FStudioSurface.FSeriesPane := TSeriesEpisodePane.CreateForTitle(FStudioSurface, Title, Data, PosterURL, Synopsis, Rating,
@@ -11851,6 +14022,18 @@ begin
             SetLength(EpisodeNumbers,Episodes.Count);
             for var I := 0 to Episodes.Count-1 do
               EpisodeNumbers[I] := Episodes.Items[I].Value;
+            // The same identity as IndexSeriesEpisodes gives it.
+            var Seen := Default(TLibraryEntry);
+            var SeenLink := '';
+            var SeasonID := ProviderJSONText(Season,'id',IntToStr(SeasonIndex));
+            var Number := EpisodeNumbers[EpisodeIndex];
+            Seen.SourceKey := CurrentSourceKey; Seen.Kind := 'Episode'; Seen.CategoryKey := PolicyCategory;
+            Seen.SeasonNumber := StrToIntDef(SeasonID,SeasonIndex+1);
+            Seen.EpisodeNumber := StrToIntDef(Number,EpisodeIndex+1);
+            Seen.Title := Copy(Title+' — S'+IntToStr(Seen.SeasonNumber)+' E'+Number,1,1024);
+            Seen.Group := Copy(Title,1,512);
+            Seen.Artwork := PosterURL;
+            if PosterURL<>'' then Seen.ArtworkCandidates := [PosterURL];
             if IsXtream then
             begin
               var Streams := Season.FindValue('stream_urls') as System.JSON.TJSONArray;
@@ -11860,6 +14043,10 @@ begin
                 Options.Add(':network-caching=1500');
                 var EpisodeIDs := Season.FindValue('episode_ids') as TJSONArray;
                 if not Assigned(EpisodeIDs) or (EpisodeIndex>=EpisodeIDs.Count) then Exit;
+                var EpisodeID := EpisodeIDs.Items[EpisodeIndex].Value;
+                Seen.ItemKey := ScopedItemKey(CurrentSourceKey,'Episode','xtream/series/'+TitleKey+'/'+EpisodeID,'');
+                Seen.ProviderID := 'xtream/episode/'+EpisodeID;
+                SeenLink := Streams.Items[EpisodeIndex].Value;
                 FrmMain.WatchPlaylistStream(Streams.Items[EpisodeIndex].Value,
                   Title + ' - ' + Translate('Episode') + ' ' + EpisodeNumbers[EpisodeIndex],
                   Options, ScopedItemKey(CurrentSourceKey,'Episode',
@@ -11868,24 +14055,101 @@ begin
                 Options.Free;
               end;
             end
-            else FrmMain.WatchStalkerSeason(FStalkerPortal,FStalkerMAC,
-              Season.GetValue<string>('cmd',''),Title,
+            else
+            begin
+              Seen.ItemKey := THashSHA2.GetHashString(FStalkerSourceStamp+'/'+TitleKey+'/'+SeasonID+'/'+Number);
+              Seen.ProviderID := 'stalker/episode/'+THashSHA2.GetHashString(TitleKey+#0+SeasonID+#0+Number);
+              SeenLink := 'stalker-cmd://'+TNetEncoding.URL.Encode('episode:'+Number+':'+ProviderJSONText(Season,'cmd'));
+              FrmMain.WatchStalkerSeason(FStalkerPortal,FStalkerMAC,
+              ProviderJSONText(Season,'cmd'),Title,
               FStalkerSourceStamp + '/' + TitleKey + '/' +
-                Season.GetValue<string>('id', IntToStr(SeasonIndex)),
+                ProviderJSONText(Season,'id',IntToStr(SeasonIndex)),
               EpisodeNumbers,EpisodeIndex,CurrentSourceKey,PolicyCategory);
+            end;
+            RememberPlayed(Seen,SeenLink,nil);
             if not KeepOpenDuringPlayback then Close;
           end);
         FStudioSurface.FSeriesPane.BringToFront;
+        FStudioSurface.PositionInputs;
         ScheduleArtwork;
       finally
         Root.Free;
       end;
     end;
+  if Assigned(FStudioSurface) then FStudioSurface.OpenComingSeries(Title,PosterURL,Synopsis,Rating);
   if IsXtream then
     LoadXtreamSeasons(FLastM3USource,
       TNetEncoding.URL.Decode(Copy(TitleKey, Length('xtream-series://') + 1, MaxInt)), ShowSeasons)
   else
     LoadStalkerSeasons(FStalkerPortal, FStalkerMAC, PortalType, TitleID, ShowSeasons);
+end;
+
+function TFrmIPTV.LiveByLink(const Link: string): TIPTVChannel;
+begin
+  Result := nil;
+  if Link<>'' then
+    for var Item in FChannels do
+      if (Item.StreamUrl=Link) and (ClassifyMediaKind(Item)='Live TV') then
+      begin
+        if ChannelPermitted(Item) then Result := Item;
+        Exit;
+      end;
+end;
+
+procedure TFrmIPTV.NoteLiveChannel(Ch: TIPTVChannel);
+begin
+  if ClassifyMediaKind(Ch)<>'Live TV' then Exit;
+  if not FStepping then
+  begin
+    FStepLinks := nil;
+    FStepIndex := -1;
+    SetLength(FStepLinks,FFilteredChannels.Count);
+    for var I := 0 to FFilteredChannels.Count-1 do
+    begin
+      var Item := FFilteredChannels[I];
+      if (Item=nil) or (Item=FIndexedPlaceholder) then Continue;
+      FStepLinks[I] := Item.StreamUrl;
+      if Item=Ch then FStepIndex := I;
+    end;
+    if FStepIndex<0 then FStepLinks := nil;
+  end;
+  FrmMain.NoteLiveChannel;
+end;
+
+function TFrmIPTV.StepChannel(Delta: Integer): Boolean;
+begin
+  Result := False;
+  var Count := Length(FStepLinks);
+  if FClosingForm or (Count<2) then Exit;
+  RefreshChannelPolicy;
+  var At := FStepIndex;
+  for var Tries := 1 to Min(Count-1,40) do
+  begin
+    At := (At+Delta+Count) mod Count;
+    var Ch := LiveByLink(FStepLinks[At]);
+    if Ch=nil then Continue;
+    FStepIndex := At;
+    if FStepTimer=nil then
+    begin
+      FStepTimer := TTimer.Create(Self);
+      FStepTimer.OnTimer := PlayStep;
+    end;
+    FStepTimer.Enabled := False;
+    FStepTimer.Interval := 450;
+    FStepTimer.Enabled := True;
+    FrmMain.ShowOSD(Ch.Name);
+    Exit(True);
+  end;
+end;
+
+procedure TFrmIPTV.PlayStep(Sender: TObject);
+begin
+  FStepTimer.Enabled := False;
+  if FClosingForm or (FStepIndex<0) or (FStepIndex>High(FStepLinks)) or not FrmMain.OnLiveChannel then Exit;
+  var Ch := LiveByLink(FStepLinks[FStepIndex]);
+  if Ch=nil then Exit;
+  FStepping := True;
+  try PlayChannel(Ch); finally FStepping := False; end;
 end;
 
 procedure TFrmIPTV.PlayChannel(Ch: TIPTVChannel);
@@ -12005,7 +14269,8 @@ begin
       FrmMain.WatchStalkerChannel(FStalkerPortal, FStalkerMAC,
         TNetEncoding.URL.Decode(Copy(Ch.StreamUrl, Length('stalker-cmd://') + 1, MaxInt)), Ch.Name, ResumeKey,
         FCatalogPreview and (ResumeKey = ''),CurrentSourceKey,ChannelCategoryKey(Ch));
-      if not KeepOpenDuringPlayback then Close;
+      NoteLiveChannel(Ch);
+    if Visible and not KeepOpenDuringPlayback then Close;
     end;
     Exit;
   end;
@@ -12022,7 +14287,8 @@ begin
       Opts.Free;
     end;
     FrmMain.ShowOSD('IPTV Live: ' + Ch.Name);
-    if not KeepOpenDuringPlayback then Close;
+    NoteLiveChannel(Ch);
+    if Visible and not KeepOpenDuringPlayback then Close;
   end;
 end;
 
@@ -12492,9 +14758,9 @@ begin
 
   G := TGPGraphics.Create(Canvas.Handle);
   try
-    G.SetSmoothingMode(SmoothingModeAntiAlias);
+    G.SetSmoothingMode(SmoothingModeAntiAlias); G.SetSmoothingMode(SmoothingModeAntiAlias8x8);
     if IsSel or ((List = FVisibleCategories) and (Index = FCategoryHotIndex)) then
-      FillRoundedIPTV(G, R, MulDiv(12, CurrentPPI, 96), DP_COLOR_HOVER);
+      FillRoundedIPTV(G, R, MulDiv(12, CurrentPPI, 96), IfThen(IsSel, SelectedFill, DP_COLOR_HOVER));
     if HasCount then
       FillRoundedIPTV(G, PillR, PillR.Height, DP_COLOR_ELEVATED);
   finally
@@ -12599,9 +14865,9 @@ begin
 
   var G := TGPGraphics.Create(Canvas.Handle);
   try
-    G.SetSmoothingMode(SmoothingModeAntiAlias);
+    G.SetSmoothingMode(SmoothingModeAntiAlias); G.SetSmoothingMode(SmoothingModeAntiAlias8x8);
     if Selected or (Index = FChannelHotIndex) then
-      FillRoundedIPTV(G, R, MulDiv(13, Scale, 96), DP_COLOR_HOVER)
+      FillRoundedIPTV(G, R, MulDiv(13, Scale, 96), IfThen(Selected, SelectedFill, DP_COLOR_HOVER))
     else
       FillRoundedIPTV(G, R, MulDiv(13, Scale, 96), DP_COLOR_ELEVATED);
     if Selected then
@@ -12842,10 +15108,27 @@ end;
 
 procedure TFrmIPTV.ArtworkPulseTick(Sender: TObject);
 begin
+  // Nothing moves while the wave rests, and a computer that needs long for a
+  // picture is asked for fewer of them: at most a quarter of its time.
+  var Now := GetTickCount64;
+  if (Now mod (ShimmerSweep+ShimmerRest)>ShimmerSweep+60) or (Now<FPulseAfter) then Exit;
+  if FStudioSurface<>nil then FPulseAfter := Now+Min(400,Round(FStudioSurface.FLastPaintMs*3));
   if FClosingForm or not Showing or not Assigned(FStudioSurface) or not FStudioSurface.Visible or
      FStudioSurface.FNav.Active or FStudioSurface.FReflow.Active or
      ((FStudioSurface.FSeriesPane<>nil) and FStudioSurface.FSeriesPane.Visible) then
-  begin FArtworkPulseTimer.Enabled := False; Exit; end;
+  begin
+    // A page beside the rail moves its own skeletons.
+    FArtworkPulseTimer.Enabled := (FBoneOwner<>nil) and (FBoneOwner<>FStudioSurface);
+    if FArtworkPulseTimer.Enabled then FBoneOwner.Invalidate;
+    FBoneOwner := nil;
+    Exit;
+  end;
+  if FBoneOwner<>nil then
+  begin
+    FBoneOwner := nil;
+    FStudioSurface.Invalidate; // drawn again, they say so again
+    Exit;
+  end;
   for var URL in FArtworkVisible.Keys do
     if ArtworkIsLoading(URL) then
     begin FStudioSurface.Invalidate; Exit; end;
@@ -12866,6 +15149,7 @@ begin
   if Assigned(FLogoCache) then FLogoCache.Clear;
   if Assigned(FLogoPending) then FLogoPending.Clear;
   if Assigned(FArtworkFailures) then FArtworkFailures.Clear;
+  if Assigned(FArtworkMiss) then FArtworkMiss.Clear;
   if Assigned(FArtworkVisible) then FArtworkVisible.Clear;
   if Assigned(FArtworkUse) then FArtworkUse.Clear;
   if Assigned(FArtworkRendered) then FArtworkRendered.Clear;
@@ -12880,11 +15164,11 @@ begin
 end;
 
 procedure TFrmIPTV.CacheDecodedArtwork(const URL: string; var Image: TGPImage);
-const MaxEntries = 64;
 var Bytes, OldBytes: Int64; OldKey: string; OldTick, Stamp: UInt64; OldImage: TGPImage;
 begin
   if Image=nil then Exit;
   var Budget:=IPTVDecodedArtworkBudget;
+  var MaxEntries:=IPTVDecodedEntryLimit;
   if FLogoCache.ContainsKey(URL) then begin FreeAndNil(Image); Exit; end;
   Bytes := Int64(Image.GetWidth)*Image.GetHeight*4;
   if (Bytes<=0) or (Bytes>Budget) then begin FreeAndNil(Image); Exit; end;
@@ -12967,6 +15251,154 @@ begin
   end;
 end;
 
+type
+  // Shared by the page and its helpers; the last one to leave takes it away.
+  TPrimeJob = class(TInterfacedObject, IInterface)
+  public
+    Guard: TCriticalSection;
+    Done: TEvent;
+    Files: TArray<string>;
+    Images: TArray<TGPImage>;
+    Missing: TArray<Boolean>;
+    Next, Finished: Integer;
+    Closed: Boolean;
+    constructor Create(const AFiles: TArray<string>);
+    destructor Destroy; override;
+    procedure Work;
+  end;
+
+constructor TPrimeJob.Create(const AFiles: TArray<string>);
+begin
+  inherited Create;
+  Guard := TCriticalSection.Create;
+  Done := TEvent.Create(nil,True,False,'');
+  Files := AFiles;
+  SetLength(Images,Length(Files));
+  SetLength(Missing,Length(Files));
+end;
+
+destructor TPrimeJob.Destroy;
+begin
+  for var Image in Images do Image.Free;
+  Done.Free;
+  Guard.Free;
+  inherited;
+end;
+
+procedure TPrimeJob.Work;
+begin
+  while not Closed do
+  begin
+    var I := TInterlocked.Increment(Next)-1;
+    if I>High(Files) then Exit;
+    var Image: TGPImage := nil;
+    var Absent := False;
+    try
+      Absent := not TFile.Exists(Files[I]) or (TFile.GetLastWriteTimeUtc(Files[I])<=TTimeZone.Local.ToUniversalTime(Now)-60);
+      if not Absent then
+      begin
+        var Data := TFile.ReadAllBytes(Files[I]);
+        if (Length(Data)>0) and (Length(Data)<=MaxArtworkBytes) then
+        begin
+          var Memory := TMemoryStream.Create;
+          var Stream: IStream := TStreamAdapter.Create(Memory,soOwned);
+          Memory.WriteBuffer(Data[0],Length(Data));
+          Memory.Position := 0;
+          var Info: TArtworkDecodeInfo;
+          Image := DecodeArtwork(Stream,Memory,Info);
+        end;
+      end;
+    except FreeAndNil(Image); end;
+    Guard.Enter;
+    try
+      Images[I] := Image;
+      Missing[I] := Absent;
+      Inc(Finished);
+      if Finished=Length(Files) then Done.SetEvent;
+    finally Guard.Leave; end;
+  end;
+end;
+
+// A page that opens takes its pictures from the disk before it is painted, so
+// what was seen before does not appear one by one again. What is not here, or
+// takes too long, comes the usual way.
+procedure TFrmIPTV.PrimeArtwork(const Wanted: TArray<string>);
+const Patience = 160;
+begin
+  if (Length(Wanted)=0) or FClosingForm or FArtworkSuspended or FLibraryScroll.FDragging then Exit;
+  if FLogoCache=nil then FLogoCache := TObjectDictionary<string,TGPImage>.Create([doOwnsValues]);
+  if FLogoPending=nil then FLogoPending := TDictionary<string,Boolean>.Create;
+  if FArtworkMiss=nil then FArtworkMiss := TDictionary<string,Boolean>.Create;
+  var URLs: TArray<string> := nil;
+  var Here := 0;
+  for var URL in Wanted do
+    if FLogoCache.ContainsKey(URL) then Inc(Here)
+    else if not FArtworkMiss.ContainsKey(URL) and ArtworkMayRequest(URL) and not StartsText('artwork-disk:',URL) then
+      URLs := URLs+[URL];
+  // A row that scrolls in is not worth a stop.
+  if (URLs=nil) or (Length(URLs)<Here) then Exit;
+  var Scope := FStalkerSourceStamp;
+  if Scope='' then Scope := THashSHA2.GetHashString(FRequestURL);
+  var Folder := '';
+  if GetEnvironmentVariable('VLC_ARTWORK_QA')='1' then Folder := GetEnvironmentVariable('VLC_ARTWORK_QA_CACHE');
+  if Folder='' then Folder := IPTVCacheDirectory('iptv-artwork-v4');
+  var Files: TArray<string> := nil;
+  for var URL in URLs do Files := Files+[TPath.Combine(Folder,THashSHA2.GetHashString(Scope+#0+URL)+'.img')];
+  var Job := TPrimeJob.Create(Files);
+  var Keep: IInterface := Job;
+  for var I := 1 to Min(Length(Files),EnsureRange(TThread.ProcessorCount,1,4)) do
+  begin
+    var Hold := Keep;
+    TThread.CreateAnonymousThread(procedure begin if Hold<>nil then Job.Work; end).Start;
+  end;
+  Job.Done.WaitFor(Patience);
+  Job.Closed := True;
+  Job.Guard.Enter;
+  try
+    for var I := 0 to High(URLs) do
+      if Job.Images[I]<>nil then
+      begin
+        FArtworkVisible.AddOrSetValue(URLs[I],True); // not to be put out by the next one
+        CacheDecodedArtwork(URLs[I],Job.Images[I]);
+      end
+      else if Job.Missing[I] then FArtworkMiss.AddOrSetValue(URLs[I],True);
+  finally Job.Guard.Leave; end;
+end;
+
+procedure TFrmIPTV.PrimeSurface;
+var Wanted: TArray<string>; Card, View: TRect; Offset: Integer;
+
+  procedure Want(Channel: TIPTVChannel);
+  begin
+    if (Channel<>nil) and (Channel.LogoUrl<>'') and not MatchStr(Channel.LogoUrl,Wanted) then Wanted := Wanted+[Channel.LogoUrl];
+  end;
+
+begin
+  Wanted := nil;
+  if FSection=0 then
+  begin
+    Want(FFeaturedChannel);
+    for var I := 0 to High(FStudioSurface.FShelf) do
+      if (FStudioSurface.FShelf[I]<FChannels.Count) and not FStudioSurface.ShelfCard(I).IsEmpty then
+        Want(FChannels[FStudioSurface.FShelf[I]]);
+  end;
+  var First := Max(0,FStudioSurface.FFirstItem);
+  if FLibraryGrid.Visible then
+    for var I := First to Min(FFilteredChannels.Count-1,First+79) do
+    begin
+      if not FStudioSurface.InspectArtworkCard(I,Card,View,Offset) then Break;
+      if Card.Top>View.Bottom then Break;
+      if (Card.Bottom>View.Top) then Want(FFilteredChannels[I]);
+    end
+  else if FSection<>0 then
+    for var I := First to Min(FFilteredChannels.Count-1,First+79) do
+    begin
+      if FStudioSurface.ListRowRect(I).Top>FStudioSurface.GridRect.Bottom then Break;
+      Want(FFilteredChannels[I]);
+    end;
+  PrimeArtwork(Wanted);
+end;
+
 procedure TFrmIPTV.ResumeArtwork(Sender: TObject);
 var View, Card, Intersection: TRect; First, Last, Offset, Cols, H, LastVisible: Integer;
     URL: string; Failure: TStalkerPageBackoff; Due, Tick: UInt64;
@@ -12979,6 +15411,32 @@ begin
   if (FStudioSurface.FSeriesPane is TSeriesEpisodePane) and FStudioSurface.FSeriesPane.Visible then
   begin
     EnsureChannelLogoAsync(TSeriesEpisodePane(FStudioSurface.FSeriesPane).FPosterURL);
+    Exit;
+  end;
+  if FStudioSurface.FSeriesPane is TLibraryPane then
+  begin
+    FArtworkVisible.Clear;
+    Wanted := TList<string>.Create;
+    try
+      TLibraryPane(FStudioSurface.FSeriesPane).VisibleArt(Wanted);
+      for URL in Wanted do
+      begin
+        FArtworkVisible.AddOrSetValue(URL,True);
+        if Assigned(FLogoCache) and FLogoCache.ContainsKey(URL) then FArtworkUse.AddOrSetValue(URL,GetTickCount64)
+        else if ArtworkMayRequest(URL) and (FArtworkWorkers<IPTVArtworkWorkerLimit) then EnsureChannelLogoAsync(URL);
+      end;
+      // A picture that failed gets its next turn while the page is open.
+      Tick := GetTickCount64; Due := High(UInt64);
+      if Assigned(FArtworkFailures) then
+        for URL in Wanted do
+          if (not Assigned(FLogoCache) or not FLogoCache.ContainsKey(URL)) and
+             FArtworkFailures.TryGetValue(URL,Failure) and (Failure.RetryAt>Tick) then Due := Min(Due,Failure.RetryAt);
+      if Due<High(UInt64) then
+      begin
+        ScheduleArtwork;
+        FArtworkResume.Interval := Integer(EnsureRange(Int64(Due-Tick),75,60000));
+      end;
+    finally Wanted.Free; end;
     Exit;
   end;
   if FStudioSurface.FNav.Active or FStudioSurface.FReflow.Active then
@@ -13043,7 +15501,7 @@ begin
 end;
 procedure TrimArtworkDiskCache(const Directory: string; Expiration: TDateTime;
   const Alive:TFunc<Boolean>);
-const Budget:Int64=256*1024*1024; CandidateLimit=4096;
+const Budget:Int64=512*1024*1024; CandidateLimit=4096;
 type TEntry=record Name:string; Stamp:TDateTime; Bytes:Int64; end;
 var Files:TList<TEntry>; Total:Int64; Entry:TEntry; Search:TSearchRec;
     Started:UInt64; Complete:Boolean;
@@ -13135,6 +15593,14 @@ begin
   Image.Free;
 end;
 
+var ArtworkDownloads: Integer = 0;
+
+function TakeDownload: Boolean;
+begin
+  Result := TInterlocked.Increment(ArtworkDownloads)<=2;
+  if not Result then TInterlocked.Decrement(ArtworkDownloads);
+end;
+
 procedure TFrmIPTV.EnsureChannelLogoAsync(const AUrl: string);
 begin
   if not ArtworkMayRequest(AUrl) then Exit;
@@ -13155,6 +15621,9 @@ begin
   if FArtworkFailures.TryGetValue(AUrl, PreviousFailure) and
      (GetTickCount64 < PreviousFailure.RetryAt) then Exit;
   if FArtworkWorkers>=IPTVArtworkWorkerLimit then Exit;
+  // A slow server never keeps back the pictures that are already here.
+  if FArtworkMiss=nil then FArtworkMiss := TDictionary<string,Boolean>.Create;
+  if FArtworkMiss.ContainsKey(AUrl) and (ArtworkDownloads>=2) then Exit;
 
   if (FArtworkTrace = nil) and (GetEnvironmentVariable('VLC_ARTWORK_QA') = '1') then
   begin
@@ -13208,7 +15677,7 @@ begin
       var NetworkDecodeAttempt := False;
       var CacheWriteOK := False;
       var CacheDirectory: string;
-      var DiskOnly:=False; var Expiration:TDateTime:=0;
+      var DiskOnly:=False; var Expiration:TDateTime:=0; var Lane:=False;
       try
       if not WindowAlive() then Exit;
       if GetEnvironmentVariable('VLC_ARTWORK_QA') = '1' then
@@ -13222,7 +15691,7 @@ begin
       var CacheKey := THashSHA2.GetHashString(ImageScope+#0+AUrl);
       if DiskOnly then CacheKey := Copy(AUrl, Length('artwork-disk://') + 1, MaxInt);
       var CacheFile := TPath.Combine(CacheDirectory, CacheKey + '.img');
-      Expiration := TTimeZone.Local.ToUniversalTime(Now) - 7;
+      Expiration := TTimeZone.Local.ToUniversalTime(Now) - 60;
       try
         if TFile.Exists(CacheFile) and
            (TFile.GetLastWriteTimeUtc(CacheFile) > Expiration) then
@@ -13260,6 +15729,11 @@ begin
       if Img <> nil then Outcome := 'CacheHit';
       if DiskOnly and (Img = nil) then Outcome := 'DiskCacheMiss';
       if (Img = nil) and not DiskOnly then
+      begin
+        Lane := TakeDownload;
+        if not Lane then Outcome := 'Waiting';
+      end;
+      if Lane then
       begin
         NetworkAttempt := True;
         HTTP := THTTPClient.Create;
@@ -13376,6 +15850,7 @@ begin
         Outcome := 'WorkerError';
         FreeAndNil(Img);
       end;
+      if Lane then TInterlocked.Decrement(ArtworkDownloads);
       Resp:=nil;
       SA:=nil;
       if not WindowAlive() then begin Img.Free; Exit; end;
@@ -13402,6 +15877,14 @@ begin
               FArtworkFailures.Remove(AUrl);
               CacheDecodedArtwork(AUrl,Img);
               WasDecoded := FLogoCache.ContainsKey(AUrl);
+              FArtworkMiss.Remove(AUrl);
+            end
+            else if Outcome='Waiting' then
+            begin
+              FArtworkMiss.AddOrSetValue(AUrl,True);
+              FLogoPending.Remove(AUrl);
+              ScheduleArtwork;
+              Exit;
             end
             else
             begin
@@ -13443,7 +15926,9 @@ begin
             begin
               var Pane := TSeriesEpisodePane(FStudioSurface.FSeriesPane);
               if Pane.FPosterURL = AUrl then Pane.FPoster.Invalidate;
-            end;
+            end
+            else if Assigned(FStudioSurface) and (FStudioSurface.FSeriesPane is TLibraryPane) then
+              FStudioSurface.FSeriesPane.Invalidate;
             ScheduleArtwork;
             if FArtworkTrace <> nil then
               FArtworkTrace.AddOrSetValue(AUrl, Format(
@@ -13505,6 +15990,8 @@ end;
 
 {$I IPTVActions.inc}
 {$I IPTVCoreActions.inc}
+{$I IPTVAccountPane.inc}
+{$I IPTVLibraryPane.inc}
 {$I IPTVLibraryExtras.inc}
 {$I IPTVGuideRuntime.inc}
 {$I PremiumIPTVLibraryActions.inc}

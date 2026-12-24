@@ -8,15 +8,23 @@ unit PlayerListSkin;
 
 interface
 
-uses Vcl.StdCtrls;
+uses System.SysUtils, System.Types, Vcl.StdCtrls, IconSets;
 
 procedure StylePlayerList(List: TListBox; const EmptyText: string = '');
+type
+  TRowGlyph = reference to function(Index: Integer): TUiGlyph;
+  TRowNote = reference to function(Index: Integer): string;
+// Roomier rows with an icon each and a quiet note at their far end.
+procedure DressPlayerList(List: TListBox; const Glyph: TRowGlyph; const Note: TRowNote = nil; RowHeight: Integer = 40);
+// Where the whole card of a styled list goes.
+procedure PlacePlayerList(List: TListBox; const Bounds: TRect);
+procedure ShowPlayerList(List: TListBox; Value: Boolean);
 
 implementation
 
-uses System.SysUtils, System.Classes, System.Types, System.Math, Winapi.Windows, Winapi.Messages,
+uses System.Classes, System.Math, Winapi.Windows, Winapi.Messages,
   Winapi.GDIPAPI, Winapi.GDIPOBJ, Vcl.Controls, Vcl.Graphics, Vcl.ExtCtrls, Vcl.Forms,
-  CurvedControls, PlayerLanguage;
+  CurvedControls, PlayerLanguage, PremiumParts;
 
 type
   TControlAccess = class(TWinControl);
@@ -46,6 +54,8 @@ type
     FHover: Integer;
     FTracking: Boolean;
     FEmptyText: string;
+    FGlyph: TRowGlyph;
+    FNote: TRowNote;
     procedure PaintEmpty;
     procedure ListProc(var Msg: TMessage);
     procedure DrawItem(Control: TWinControl; Index: Integer; Rect: TRect; State: TOwnerDrawState);
@@ -89,7 +99,7 @@ begin
   else if FHover then Canvas.Brush.Color := DP_COLOR_MUTED
   else Canvas.Brush.Color := DP_COLOR_SCROLL;
   var X := (ClientWidth - W) div 2;
-  Canvas.RoundRect(X, Top, X + W + 1, Top + Thumb, W, W);
+  SmoothRound(Canvas, X, Top, X + W, Top + Thumb, W);
   Canvas.Pen.Style := psSolid;
 end;
 
@@ -145,8 +155,9 @@ begin
   FCard.Parent := List.Parent;
   FCard.StyleElements := [];
   FCard.CardColor := DP_COLOR_ELEVATED;
-  FCard.BorderColor := DP_COLOR_BORDER;
-  FCard.CornerRadius := 8;
+  FCard.BorderColor := DP_COLOR_ELEVATED;
+  if PlayerLightTheme then FCard.BorderColor := MixColor(DP_COLOR_ELEVATED, DP_COLOR_BORDER, 0.4);
+  FCard.CornerRadius := 12;
   FCard.BoundsRect := Bounds;
   FCard.Anchors := Anchors;
   TControlAccess(FCard).TabOrder := List.TabOrder;
@@ -335,9 +346,10 @@ begin
   if Selected or (Index = FHover) then
   begin
     Ink.Brush.Color := DP_COLOR_HOVER;
-    Ink.Pen.Color := DP_COLOR_HOVER;
-    var Radius := Scale(FList, 6);
-    Ink.RoundRect(Pill.Left, Pill.Top, Pill.Right, Pill.Bottom, Radius, Radius);
+    if Selected then Ink.Brush.Color := SelectedFill(Ord(Index = FHover));
+    Ink.Pen.Color := Ink.Brush.Color;
+    var Radius := Scale(FList, 8);
+    SmoothRound(Ink, Pill.Left, Pill.Top, Pill.Right, Pill.Bottom, Radius);
   end;
   if Selected then
   begin
@@ -349,7 +361,7 @@ begin
     if PlayerIsArabic then BarX := Pill.Right - Scale(FList, 6) - BarW;
     Ink.Brush.Color := DP_COLOR_ACCENT;
     Ink.Pen.Color := DP_COLOR_ACCENT;
-    Ink.RoundRect(BarX, BarTop, BarX + BarW, BarTop + BarH, BarW, BarW);
+    SmoothRound(Ink, BarX, BarTop, BarX + BarW, BarTop + BarH, BarW);
   end;
 
   var Text := FList.Items[Index];
@@ -357,7 +369,32 @@ begin
   if IsFolder then SetLength(Text, Length(Text) - 1);
   var TextRect := Pill;
   InflateRect(TextRect, -Scale(FList, 16), 0);
-  if IsFolder then
+  if Assigned(FGlyph) then
+  begin
+    var Middle := TextRect.Left + Scale(FList, 10);
+    if PlayerIsArabic then Middle := TextRect.Right - Scale(FList, 10);
+    var Soft := DP_COLOR_MUTED;
+    if Selected then Soft := DP_COLOR_ACCENT;
+    var G := SmoothGraphics(Ink.Handle);
+    try DrawUiGlyph(G, FGlyph(Index), Middle, (Pill.Top + Pill.Bottom) / 2, 19 * FList.CurrentPPI / 96, MakeGDIColor(Soft));
+    finally G.Free; end;
+    if PlayerIsArabic then Dec(TextRect.Right, Scale(FList, 32)) else Inc(TextRect.Left, Scale(FList, 32));
+  end;
+  if Assigned(FNote) then
+  begin
+    var Words := FNote(Index);
+    if Words <> '' then
+    begin
+      Ink.Font.Assign(FList.Font);
+      Ink.Font.Size := 8;
+      var Wide := Ink.TextWidth(Words) + Scale(FList, 4);
+      var Far := TextRect;
+      if PlayerIsArabic then begin Far.Right := Far.Left + Wide; Inc(TextRect.Left, Wide + Scale(FList, 12)); end
+      else begin Far.Left := Far.Right - Wide; Dec(TextRect.Right, Wide + Scale(FList, 12)); end;
+      DrawWords(Ink, Words, Far, 8, DP_COLOR_MUTED, IfThen(PlayerIsArabic, DT_LEFT, DT_RIGHT), False, True);
+    end;
+  end;
+  if IsFolder and not Assigned(FGlyph) then
   begin
     // Small outline folder glyph, muted like menu secondary text.
     var S := Scale(FList, 16);
@@ -368,7 +405,7 @@ begin
     var Pen := TGPPen.Create(MakeGDIColor(DP_COLOR_MUTED), Max(1.2, 1.35 * FList.CurrentPPI / 96));
     var Path := TGPGraphicsPath.Create;
     try
-      G.SetSmoothingMode(SmoothingModeAntiAlias);
+      G.SetSmoothingMode(SmoothingModeAntiAlias); G.SetSmoothingMode(SmoothingModeAntiAlias8x8);
       Pen.SetLineJoin(LineJoinRound);
       var U := S / 16;
       // Folder outline with a tab, in the muted ink of menu secondary text.
@@ -437,6 +474,36 @@ begin
   if (List = nil) or (List.ClassType <> TListBox) or (List.Parent = nil) or
     (List.FindComponent('PlayerListSkin') <> nil) then Exit;
   TPlayerListSkin.Attach(List).FEmptyText := EmptyText;
+end;
+
+function SkinOf(List: TListBox): TPlayerListSkin;
+begin Result := List.FindComponent('PlayerListSkin') as TPlayerListSkin; end;
+
+procedure DressPlayerList(List: TListBox; const Glyph: TRowGlyph; const Note: TRowNote; RowHeight: Integer);
+begin
+  StylePlayerList(List);
+  var Skin := SkinOf(List);
+  if Skin = nil then Exit;
+  Skin.FGlyph := Glyph;
+  Skin.FNote := Note;
+  List.ItemHeight := Scale(List, RowHeight);
+  Skin.Layout;
+end;
+
+procedure PlacePlayerList(List: TListBox; const Bounds: TRect);
+begin
+  var Skin := SkinOf(List);
+  if Skin = nil then begin List.BoundsRect := Bounds; Exit; end;
+  if Skin.FCard.BoundsRect = Bounds then Exit;
+  Skin.FCard.BoundsRect := Bounds;
+  Skin.Layout;
+end;
+
+procedure ShowPlayerList(List: TListBox; Value: Boolean);
+begin
+  var Skin := SkinOf(List);
+  if Skin = nil then List.Visible := Value
+  else begin Skin.FCard.Visible := Value; if Value then Skin.Layout; end;
 end;
 
 end.

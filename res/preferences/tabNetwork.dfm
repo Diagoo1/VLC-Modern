@@ -5,70 +5,45 @@ object tabNetwork: TTabSheet
     Left = 12
     Top = 10
     Width = 546
-    Height = 120
-    Caption = ' Stream Buffer & Caching (Prevents Stutter) '
+    Height = 150
+    Caption = 'Reserve against stutter'
     TabOrder = 0
-    object lblNetCache: TLabel
+  end
+  object grpLiveTV: TGroupBox
+    Left = 12
+    Top = 170
+    Width = 546
+    Height = 150
+    Caption = 'Live TV'
+    TabOrder = 1
+    object chkKeepIPTVOpen: TPlayerCheckBox
       Left = 18
       Top = 26
-      Width = 152
-      Height = 15
-      Caption = 'Network Cache Buffer (ms):'
-    end
-    object lblLiveEdge: TLabel
-      Left = 280
-      Top = 26
-      Width = 105
-      Height = 15
-      Caption = 'Live Stream Mode:'
-    end
-    object cboNetCache: TPlayerDropList
-      Left = 18
-      Top = 46
-      Width = 220
-      Height = 30
-      ItemIndex = 1
+      Width = 350
+      Height = 20
+      Caption = 'Keep IPTV open while playing'
       TabOrder = 0
-      Items.Strings = (
-        '1000 ms (Low Latency)'
-        '2000 ms (Standard Smooth)'
-        '3500 ms (High Quality)'
-        '5000 ms (Heavy / Unstable Connection)')
-    end
-    object cboLiveEdge: TPlayerDropList
-      Left = 280
-      Top = 46
-      Width = 220
-      Height = 30
-      ItemIndex = 0
-      TabOrder = 1
-      Items.Strings = (
-        'Optimal Live Edge'
-        'Catchup Buffering'
-        'DVR Time-Shifted')
     end
     object chkHlsHardware: TPlayerCheckBox
       Left = 18
-      Top = 84
+      Top = 50
       Width = 350
       Height = 20
-      Caption = 'Enable GPU Hardware Decoding for IPTV Streams'
-      Checked = True
-      State = cbChecked
-      TabOrder = 2
+      Caption = 'Decode channels on the graphics card'
+      TabOrder = 1
     end
   end
   object grpUserAgent: TGroupBox
     Left = 12
-    Top = 140
+    Top = 330
     Width = 546
-    Height = 141
-    Caption = ' Custom User-Agent & Headers '
-    TabOrder = 1
+    Height = 150
+    Caption = 'Name shown to servers'
+    TabOrder = 2
     object lblUserAgent: TLabel
       Left = 18
       Top = 26
-      Width = 148
+      Width = 200
       Height = 15
       Caption = 'HTTP User-Agent Identifier:'
     end
@@ -76,7 +51,7 @@ object tabNetwork: TTabSheet
       AllowCustomInput = True
       Left = 18
       Top = 46
-      Width = 350
+      Width = 220
       Height = 30
       ItemIndex = 0
       TabOrder = 0
@@ -87,23 +62,29 @@ object tabNetwork: TTabSheet
         'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'
         'AppleCoreMedia/1.0.0')
     end
-    object chkPassReferer: TPlayerCheckBox
+  end
+  object grpServices: TGroupBox
+    Left = 12
+    Top = 490
+    Width = 546
+    Height = 150
+    Caption = 'Share what I play'
+    TabOrder = 3
+    object chkListenBrainz: TPlayerCheckBox
       Left = 18
-      Top = 78
+      Top = 26
       Width = 350
       Height = 20
-      Caption = 'Send HTTP Referer Header on stream request'
-      Checked = True
-      State = cbChecked
-      TabOrder = 1
+      Caption = 'Music on ListenBrainz'
+      TabOrder = 0
     end
-    object chkKeepIPTVOpen: TPlayerCheckBox
+    object chkDiscord: TPlayerCheckBox
       Left = 18
-      Top = 108
-      Width = 480
-      Height = 22
-      Caption = 'Keep IPTV open while playing'
-      TabOrder = 2
+      Top = 50
+      Width = 350
+      Height = 20
+      Caption = 'My status on Discord'
+      TabOrder = 1
     end
   end
 end

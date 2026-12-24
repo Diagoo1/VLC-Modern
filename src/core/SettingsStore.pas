@@ -53,6 +53,8 @@ implementation
 uses System.SysUtils, System.StrUtils, System.IOUtils, System.NetEncoding,
   Winapi.Windows, IPTVSecrets, PlayerPaths;
 
+var SecretsChecked: TStringList; // stores whose old secrets are protected by now
+
 type
   TPortableSettingsIni = class(TIniFile)
   public
@@ -159,7 +161,19 @@ begin
   FProtectIPTV := SameText(ChangeFileExt(ExtractFileName(LegacyFile),''),'VLCModern_IPTV');
   // Accounts saved by older builds may still be plain text in sections that are only read later
   // (profiles, fallback portal). Encrypt every existing secret once, verified, when the store opens.
-  ProtectStoredSecrets;
+  // Once for each store in a run: everything written later is protected as it
+  // is written, and undoing every secret at each opening held the window.
+  if FProtectIPTV then
+  begin
+    TMonitor.Enter(SecretsChecked);
+    try
+      if SecretsChecked.IndexOf(StorePath)<0 then
+      begin
+        ProtectStoredSecrets;
+        SecretsChecked.Add(StorePath);
+      end;
+    finally TMonitor.Exit(SecretsChecked); end;
+  end;
   // Explicit portable mode is isolated. It must not read/import another user's
   // registry profile or an arbitrary legacy file outside the portable data root.
   if FPortable then Exit;
@@ -359,4 +373,8 @@ begin
   finally Keys.Free; Sections.Free; Lines.Free; Previous.Free; Memory.Free; end;
 end;
 
+initialization
+  SecretsChecked := TStringList.Create;
+finalization
+  FreeAndNil(SecretsChecked);
 end.

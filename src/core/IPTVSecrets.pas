@@ -14,7 +14,7 @@ procedure SecureZeroMemory(Buffer: Pointer; Count: NativeUInt);
 
 implementation
 
-uses Winapi.Windows, System.NetEncoding;
+uses Winapi.Windows, System.NetEncoding, System.Hash, System.Generics.Collections;
 
 {$O-}
 procedure SecureZeroMemory(Buffer: Pointer; Count: NativeUInt);
@@ -31,6 +31,8 @@ end;
 {$O+}
 
 const SecretPrefix = 'dpapi-v2:'; MaxSecretBytes = 64 * 1024;
+
+var Made: TDictionary<string,string>;
 
 type
   TCryptBlob = record
@@ -82,9 +84,19 @@ begin
     UnprotectIPTVSecret(Value);
     Exit(Value);
   end;
+  // Windows may take tens of milliseconds for each call: what was protected in
+  // this run is reused. Only the protected text and a hash are remembered.
+  var Mark := THashSHA2.GetHashString(Value);
+  TMonitor.Enter(Made);
+  try if Made.TryGetValue(Mark,Result) then Exit; finally TMonitor.Exit(Made); end;
   var Bytes := TEncoding.UTF8.GetBytes(Value);
   try Result := SecretPrefix+TNetEncoding.Base64.EncodeBytesToString(Transform(Bytes,True));
   finally if Length(Bytes)>0 then SecureZeroMemory(@Bytes[0],Length(Bytes)); end;
+  TMonitor.Enter(Made);
+  try
+    if Made.Count>=64 then Made.Clear;
+    Made.AddOrSetValue(Mark,Result);
+  finally TMonitor.Exit(Made); end;
 end;
 
 function UnprotectIPTVSecret(const Value:string):string;
@@ -97,4 +109,8 @@ begin
   finally if Length(Clear)>0 then SecureZeroMemory(@Clear[0],Length(Clear)); end;
 end;
 
+initialization
+  Made := TDictionary<string,string>.Create;
+finalization
+  FreeAndNil(Made);
 end.

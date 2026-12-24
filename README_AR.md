@@ -10,12 +10,12 @@
 <p><a href="README.md"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/lang-en-off.png" alt="English" height="32"></a><a href="README_AR.md"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/lang-ar-on.png" alt="العربية" height="32"></a></p>
 
 <p>
-  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.22/VLC-Modern-v1.0.22-Setup-Full-Windows.exe"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-setup-ar.png" alt="مثبّت Full" height="58"></a>
-  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.22/VLC-Modern-v1.0.22-Portable-Full-Windows.zip"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-portable-ar.png" alt="محمولة Full" height="58"></a>
+  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.1.0/VLC-Modern-v1.1.0-Setup-Full-Windows.exe"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-setup-ar.png" alt="مثبّت Full" height="58"></a>
+  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.1.0/VLC-Modern-v1.1.0-Portable-Full-Windows.zip"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-portable-ar.png" alt="محمولة Full" height="58"></a>
 </p>
 <p>
-  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.22/VLC-Modern-v1.0.22-Setup-Lite-Windows.exe"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-setup-lite-ar.png" alt="مثبّت Lite" height="58"></a>
-  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.0.22/VLC-Modern-v1.0.22-Portable-Lite-Windows.zip"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-portable-lite-ar.png" alt="محمولة Lite" height="58"></a>
+  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.1.0/VLC-Modern-v1.1.0-Setup-Lite-Windows.exe"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-setup-lite-ar.png" alt="مثبّت Lite" height="58"></a>
+  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.1.0/VLC-Modern-v1.1.0-Portable-Lite-Windows.zip"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-portable-lite-ar.png" alt="محمولة Lite" height="58"></a>
 </p>
 <p>
   <img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/windows-ar.png" alt="ويندوز 7 SP1 فأحدث" height="32">
@@ -29,7 +29,7 @@
 
 </div>
 
-<p align="center"><img src="docs/screenshots/player-ar-dark.png" alt="المشغّل" width="860"></p>
+<p align="center"><img src="docs/screenshots/cover.jpg" alt="VLC Modern" width="900"></p>
 
 <div dir="rtl">
 
@@ -38,15 +38,18 @@
 | | |
 |---|---|
 | ▶️ **كل ملفاتك** | فيديو وصوت، وقائمة تشغيل جانبية، وتحكم في السرعة، وتقديم إطارًا بإطار. |
-| 📺 **البث المباشر** | Xtream Codes وStalker وM3U، مع الأفلام والمسلسلات والمفضلة ودليل البرامج. |
+| ⏩ **يكمّل من مكانك** | يستأنف الفيلم، ويتخطى مقدمة المسلسل ونهايته. |
+| 📺 **مكتبة IPTV** | Xtream Codes وStalker وM3U: قنوات وأفلام ومسلسلات بالبوسترات والتقييم والمواسم والمفضلة. |
 | 🌐 **روابط الإنترنت** | روابط البث وYouTube وغيرها، وحفظ الفيديو. |
-| 💬 **الترجمة** | اختيار المسار، ومزامنة، وتعديل سطر، وتحويل معدل الإطارات. |
-| 🎚️ **الصوت والصورة** | إكولايزر وفلاتر صوت وضبط صورة وتحويل HDR إلى SDR. |
+| 💬 **الترجمة** | الخط والحجم وتعديل السطر، وتوقيت تشوفه وتسحبه. |
+| 🎚️ **الصوت** | معادل بعشر نطاقات، وإعدادات جاهزة، ومستوى صوت ثابت. |
+| 🎨 **الصورة** | ستة مظاهر جاهزة بمقارنة قبل وبعد، وتحويل HDR إلى SDR. |
+| 🎛️ **شريط التحكم على ذوقك** | تختار شكله وأيقوناته وأزراره. |
 | 🖼️ **معاينة قبل الانتقال** | أشِر على شريط التقدّم لترى اللقطة. |
 | 🪟 **المشغّل المصغّر وشريط المهام** | نافذة صغيرة دائمًا فوق، وأزرار تشغيل في معاينة شريط المهام. |
 | ✂️ **قص وتحويل** | تحويل الوسائط، وقص MP4 بدقة باستخدام FFmpeg. |
 | 🌓 **داكن وفاتح** | داكن أو فاتح أو حسب النظام. |
-| 🌍 **عربي وإنجليزي** | واجهة كاملة من اليمين لليسار بخط سدرة. |
+| 🌍 **14 لغة** | وواجهة عربية كاملة من اليمين لليسار بخط سدرة. |
 | 🔄 **تحديث من البرنامج** | المحمولة تنزّل الملفات المتغيرة فقط وتتحقق من كل ملف. |
 
 ## اختر نسختك
@@ -63,30 +66,44 @@ FFmpeg وأدوات YouTube تنزيلات اختيارية من **الإعدا�
 للتأكد من سلامة الملف قارنه بـ `SHA256SUMS` في صفحة الإصدار:
 
 ```powershell
-Get-FileHash .\VLC-Modern-v1.0.22-Setup-Full-Windows.exe -Algorithm SHA256
+Get-FileHash .\VLC-Modern-v1.1.0-Setup-Full-Windows.exe -Algorithm SHA256
 ```
 
 ## جولة بالصور
 
 | | |
 |---|---|
-| <img src="docs/screenshots/iptv-ar-live-dark.png" alt="البث المباشر" width="100%"> | <img src="docs/screenshots/iptv-ar-grid-dark.png" alt="الأفلام والمسلسلات" width="100%"> |
-| **البث المباشر** | **الأفلام والمسلسلات** |
-| <img src="docs/screenshots/chapters-ar-dark.png" alt="علامات الفصول" width="100%"> | <img src="docs/screenshots/subtitle-tools-ar-dark.png" alt="أدوات الترجمة" width="100%"> |
-| **علامات الفصول** | **أدوات الترجمة** |
-| <img src="docs/screenshots/floating-ar-dark.png" alt="المشغّل المصغّر" width="100%"> | <img src="docs/screenshots/taskbar-ar-dark.png" alt="شريط المهام" width="100%"> |
-| **المشغّل المصغّر** | **شريط المهام** |
-| <img src="docs/screenshots/audio-ar-dark.png" alt="بطاقة الموسيقى" width="100%"> | <img src="docs/screenshots/player-ar-light.png" alt="الوضع الفاتح" width="100%"> |
-| **بطاقة الموسيقى** | **الوضع الفاتح** |
+| <img src="docs/screenshots/player-ar.jpg" alt="المشغّل" width="100%"> | <img src="docs/screenshots/player-light-ar.jpg" alt="الوضع الفاتح" width="100%"> |
+| **المشغّل** | **الوضع الفاتح** |
+| <img src="docs/screenshots/iptv-movies-ar.jpg" alt="الأفلام" width="100%"> | <img src="docs/screenshots/iptv-series-ar.jpg" alt="المسلسلات" width="100%"> |
+| **الأفلام** | **المواسم والحلقات** |
+| <img src="docs/screenshots/settings-picture-ar.jpg" alt="ضبط الصورة" width="100%"> | <img src="docs/screenshots/settings-timing-ar.jpg" alt="توقيت الصوت والترجمة" width="100%"> |
+| **ضبط الصورة** | **توقيت الصوت والترجمة** |
 
 <p align="center"><a href="docs/SCREENSHOTS.md"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/screens-ar.png" alt="كل الصور" height="58"></a></p>
 
-## الجديد في 1.0.22
-- 15 شكل للشريط السفلي، ولون البرنامج على ذوقك، و8 شاشات موسيقى بتتحرك مع الصوت.
-- الأفلام بتفتح وتكمّل أسرع بكتير، وصور المعاينة بتجيب المشهد الصح أسرع.
-- البرنامج بيقفل فورًا، والقنوات المباشرة بتفضل تعيد الاتصال بعد الانقطاع المتكرر.
+## الجديد في 1.1
+- تصميم جديد لكل نوافذ البرنامج، داكن وفاتح، وبـ14 لغة.
+- مكتبة IPTV مبنية من الأول: رئيسية وقنوات وأفلام ومسلسلات.
+- إعدادات بتوريك النتيجة: مظاهر الصورة والتوقيت والشبكة وغيرها.
+- فتح أسرع، والفيلم بيكمل أسرع من مكان ما وقفت.
 
 **[كل الإصدارات ←](https://github.com/Diagoo1/VLC-Modern/releases)**
+
+## ترتيب المشروع
+
+| المجلد | اللي فيه |
+|---|---|
+| `src/core` | التشغيل والبث وIPTV والتخزين |
+| `src/forms` | النوافذ |
+| `src/ui` | الأدوات والرسم |
+| `lang` | الواجهة بـ14 لغة |
+| `res` | الأيقونات والخطوط وموارد النوافذ |
+| `native` | مكتبات مساعدة صغيرة بلغة C |
+| `clients/web` | التحكم من المتصفح |
+| `tools` | سكربتات البناء والتحزيم والمحرك |
+| `installer` | مثبّت ويندوز |
+| `third_party` | رخص مجموعات الأيقونات |
 
 ## البناء من السورس
 

@@ -2,191 +2,105 @@ unit CustomizeForm;
 
 interface
 
-uses PlayerChrome, SettingsStore,
-  Winapi.Windows, Winapi.Messages, System.SysUtils, System.Classes, System.IniFiles,
-  Vcl.Graphics, Vcl.Controls, Vcl.Forms, Vcl.Dialogs, Vcl.StdCtrls, Vcl.ExtCtrls,
-  CurvedControls, ComboMenus;
+uses System.SysUtils, System.Classes, Vcl.Graphics, Vcl.Controls, SheetWindow, CurvedControls, PremiumParts;
 
 type
-  TFrmCustomize = class(TPlayerWindow)
-    grpTopBar: TGroupBox;
-    chkShowMenuBar: TPlayerCheckBox;
-    chkShowLiveTVBtn: TPlayerCheckBox;
-    grpBottomDock: TGroupBox;
-    chkShowSeekBar: TPlayerCheckBox;
-    chkShowTime: TPlayerCheckBox;
-    chkShowVolume: TPlayerCheckBox;
-    chkShowSpeedBtn: TPlayerCheckBox;
-    chkShowEqualizerBtn: TPlayerCheckBox;
-    chkShowPlaylistBtn: TPlayerCheckBox;
-    chkShowFullscreenBtn: TPlayerCheckBox;
-    chkShowAdvControls: TPlayerCheckBox;
-    lblDockHeight: TLabel;
-    cboDockHeight: TPlayerDropList;
-    grpThemeAccent: TGroupBox;
-    lblAccentColor: TLabel;
-    cboAccentColor: TPlayerDropList;
-    lblCornerRadius: TLabel;
-    cboCornerRadius: TPlayerDropList;
-    pnlBottom: TPanel;
-    btnReset: TPlayerTextButton;
-    btnApply: TPlayerTextButton;
-    btnOK: TPlayerTextButton;
-    btnCancel: TPlayerTextButton;
-
-    procedure FormCreate(Sender: TObject);
-    procedure btnResetClick(Sender: TObject);
-    procedure btnApplyClick(Sender: TObject);
-    procedure btnOKClick(Sender: TObject);
-    procedure btnCancelClick(Sender: TObject);
+  TFrmCustomize = class(TSheetWindow)
   private
-    FDesignWidth: Integer;
-    procedure LayoutCustomize(Sender: TObject);
-    function GetIniPath: string;
+    FCards: TArray<TPageCard>;
+    FReset: TPlayerTextButton;
+    FLoading: Boolean;
     procedure LoadSettings;
-    procedure SaveSettings;
+    procedure Switched(Sender: TObject);
+    procedure ResetClick(Sender: TObject);
+  protected
+    function Arrange: Integer; override;
+    procedure DrawSheet(Canvas: TCanvas); override;
   public
-    procedure AfterConstruction; override;
+    constructor Create(AOwner: TComponent); override;
   end;
-
-var
-  FrmCustomize: TFrmCustomize;
 
 implementation
 
-uses PlayerDialogs, MainForm, PlayerLanguage;
+uses IconSets, SettingsStore, MainForm, PlayerLanguage;
 
-{$R *.dfm}
+type
+  TPart = record Key, Title, Note: string; Glyph: TUiGlyph; end;
 
-procedure TFrmCustomize.AfterConstruction;
+const
+  Parts: array[0..7] of TPart = (
+    (Key: 'ShowMenuBar'; Title: 'Menu bar'; Note: 'Media, Playback, Audio...'; Glyph: ugMenu),
+    (Key: 'ShowLiveTVBtn'; Title: 'Live TV button'; Note: 'Beside the menus.'; Glyph: ugTV),
+    (Key: 'ShowSeekBar'; Title: 'Seek bar'; Note: 'Where the film is.'; Glyph: ugPlay),
+    (Key: 'ShowTime'; Title: 'Time'; Note: 'Played and whole length.'; Glyph: ugClock),
+    (Key: 'ShowSpeedBtn'; Title: 'Speed button'; Note: 'Slower or faster.'; Glyph: ugJump),
+    (Key: 'ShowEqualizerBtn'; Title: 'Equalizer button'; Note: 'Opens the sound settings.'; Glyph: ugEqualizer),
+    (Key: 'ShowPlaylistBtn'; Title: 'Playlist button'; Note: 'Opens the playlist.'; Glyph: ugList),
+    (Key: 'ShowFullscreenBtn'; Title: 'Full screen button'; Note: 'The film on the whole screen.'; Glyph: ugFullscreen));
+
+constructor TFrmCustomize.Create(AOwner: TComponent);
 begin
-  inherited;
-  BorderStyle := bsSizeable;
-  Constraints.MinWidth := Width;
-  Constraints.MinHeight := Height;
-  ApplyPlayerAppearance(Self, True);
-  FDesignWidth := ClientWidth;
-  for var Group in [grpTopBar, grpBottomDock, grpThemeAccent] do
-    Group.Anchors := [akLeft, akTop, akRight];
-  btnReset.Anchors := [akLeft, akTop];
-  if PlayerIsArabic then btnReset.Anchors := [akRight, akTop];
-  OnResize := LayoutCustomize;
-  LayoutCustomize(nil);
-end;
-
-procedure TFrmCustomize.LayoutCustomize(Sender: TObject);
-begin
-  var Extra := (ClientWidth - FDesignWidth) div 2;
-  var W := MulDiv(220, CurrentPPI, 96) + Extra;
-  cboAccentColor.Width := W;
-  cboCornerRadius.Width := W;
-  if PlayerIsArabic then
+  CreateSheet(AOwner, 'Customize Interface', 620);
+  var Switches: TArray<TControl> := nil;
+  for var Part in Parts do
   begin
-    cboAccentColor.Left := grpThemeAccent.ClientWidth - W - MulDiv(20, CurrentPPI, 96);
-    cboCornerRadius.Left := grpThemeAccent.ClientWidth div 2 - W - MulDiv(12, CurrentPPI, 96);
-    btnReset.Caption := Translate('Reset settings');
-  end
-  else
-    cboCornerRadius.Left := grpThemeAccent.ClientWidth div 2 + MulDiv(12, CurrentPPI, 96);
-end;
-
-function TFrmCustomize.GetIniPath: string;
-begin
-  Result := ExtractFilePath(ParamStr(0)) + 'VLCModern.ini';
-end;
-
-procedure TFrmCustomize.FormCreate(Sender: TObject);
-begin
+    var Card := NewCard(Part.Glyph, Translate(Part.Title), Translate(Part.Note));
+    Card.Switch := TPlayerCheckBox.Create(Self);
+    Card.Switch.Parent := FSheet;
+    Card.Switch.Caption := '';
+    Card.Switch.OnClick := Switched;
+    FCards := FCards + [Card];
+    Switches := Switches + [Card.Switch];
+  end;
+  FReset := NewButton('Reset settings', ResetClick);
+  FReset.UseGlyph(ugReset);
   LoadSettings;
+  Dress(Switches);
+end;
+
+function TFrmCustomize.Arrange: Integer;
+begin
+  var Wide := (FWide - 2 * SheetEdge - SheetGap) div 2;
+  for var I := 0 to High(FCards) do
+  begin
+    var X := SheetEdge + (I mod 2) * (Wide + SheetGap);
+    var Y := StripHigh + (I div 2) * (62 + SheetGap);
+    Place(FCards[I], X, Y, Wide, 62);
+    Place(FCards[I].Switch, X + Wide - 54, Y + 16, 40, 30);
+  end;
+  Strip([FReset]);
+  Result := StripHigh + 4 * (62 + SheetGap) - SheetGap + SheetEdge;
+end;
+
+procedure TFrmCustomize.DrawSheet(Canvas: TCanvas);
+begin
+  DrawStrip(Canvas, Translate('Every change shows in the player at once.'));
 end;
 
 procedure TFrmCustomize.LoadSettings;
-var
-  Ini: TAppSettings;
 begin
-  Ini := TAppSettings.Create(GetIniPath);
+  FLoading := True;
+  var Store := TAppSettings.Create(ExtractFilePath(ParamStr(0)) + 'VLCModern.ini');
   try
-    chkShowMenuBar.Checked := Ini.ReadBool('Interface', 'ShowMenuBar', True);
-    chkShowLiveTVBtn.Checked := Ini.ReadBool('Interface', 'ShowLiveTVBtn', True);
-
-    chkShowSeekBar.Checked := Ini.ReadBool('Interface', 'ShowSeekBar', True);
-    chkShowTime.Checked := Ini.ReadBool('Interface', 'ShowTime', True);
-    chkShowVolume.Checked := Ini.ReadBool('Interface', 'ShowVolume', True);
-    chkShowSpeedBtn.Checked := Ini.ReadBool('Interface', 'ShowSpeedBtn', True);
-    chkShowEqualizerBtn.Checked := Ini.ReadBool('Interface', 'ShowEqualizerBtn', True);
-    chkShowPlaylistBtn.Checked := Ini.ReadBool('Interface', 'ShowPlaylistBtn', True);
-    chkShowFullscreenBtn.Checked := Ini.ReadBool('Interface', 'ShowFullscreenBtn', True);
-    chkShowAdvControls.Checked := Ini.ReadBool('Interface', 'ShowAdvControls', True);
-    cboDockHeight.ItemIndex := Ini.ReadInteger('Interface', 'DockHeightIndex', 1);
-
-    cboAccentColor.ItemIndex := Ini.ReadInteger('Interface', 'AccentColorIndex', 0);
-    cboCornerRadius.ItemIndex := Ini.ReadInteger('Interface', 'CornerRadiusIndex', 0);
-  finally
-    Ini.Free;
-  end;
+    for var I := 0 to High(Parts) do FCards[I].Switch.Checked := Store.ReadBool('Interface', Parts[I].Key, True);
+  finally Store.Free; FLoading := False; end;
 end;
 
-procedure TFrmCustomize.SaveSettings;
-var
-  Ini: TAppSettings;
+procedure TFrmCustomize.Switched(Sender: TObject);
 begin
-  Ini := TAppSettings.Create(GetIniPath);
+  if FLoading then Exit;
+  var Store := TAppSettings.Create(ExtractFilePath(ParamStr(0)) + 'VLCModern.ini');
   try
-    Ini.WriteBool('Interface', 'ShowMenuBar', chkShowMenuBar.Checked);
-    Ini.WriteBool('Interface', 'ShowLiveTVBtn', chkShowLiveTVBtn.Checked);
-
-    Ini.WriteBool('Interface', 'ShowSeekBar', chkShowSeekBar.Checked);
-    Ini.WriteBool('Interface', 'ShowTime', chkShowTime.Checked);
-    Ini.WriteBool('Interface', 'ShowVolume', chkShowVolume.Checked);
-    Ini.WriteBool('Interface', 'ShowSpeedBtn', chkShowSpeedBtn.Checked);
-    Ini.WriteBool('Interface', 'ShowEqualizerBtn', chkShowEqualizerBtn.Checked);
-    Ini.WriteBool('Interface', 'ShowPlaylistBtn', chkShowPlaylistBtn.Checked);
-    Ini.WriteBool('Interface', 'ShowFullscreenBtn', chkShowFullscreenBtn.Checked);
-    Ini.WriteBool('Interface', 'ShowAdvControls', chkShowAdvControls.Checked);
-    Ini.WriteInteger('Interface', 'DockHeightIndex', cboDockHeight.ItemIndex);
-
-    Ini.WriteInteger('Interface', 'AccentColorIndex', cboAccentColor.ItemIndex);
-    Ini.WriteInteger('Interface', 'CornerRadiusIndex', cboCornerRadius.ItemIndex);
-  finally
-    Ini.Free;
-  end;
-
-  if Assigned(FrmMain) then
-    FrmMain.ApplyInterfaceCustomization;
+    for var I := 0 to High(Parts) do Store.WriteBool('Interface', Parts[I].Key, FCards[I].Switch.Checked);
+  finally Store.Free; end;
+  if Assigned(FrmMain) then FrmMain.ApplyInterfaceCustomization;
 end;
 
-procedure TFrmCustomize.btnApplyClick(Sender: TObject);
+procedure TFrmCustomize.ResetClick(Sender: TObject);
 begin
-  SaveSettings;
-end;
-
-procedure TFrmCustomize.btnOKClick(Sender: TObject);
-begin
-  SaveSettings;
-  ModalResult := mrOk;
-end;
-
-procedure TFrmCustomize.btnCancelClick(Sender: TObject);
-begin
-  ModalResult := mrCancel;
-end;
-
-procedure TFrmCustomize.btnResetClick(Sender: TObject);
-begin
-  chkShowMenuBar.Checked := True;
-  chkShowLiveTVBtn.Checked := True;
-  chkShowSeekBar.Checked := True;
-  chkShowTime.Checked := True;
-  chkShowVolume.Checked := True;
-  chkShowSpeedBtn.Checked := True;
-  chkShowEqualizerBtn.Checked := True;
-  chkShowPlaylistBtn.Checked := True;
-  chkShowFullscreenBtn.Checked := True;
-  chkShowAdvControls.Checked := True;
-  cboDockHeight.ItemIndex := 1;
-  cboAccentColor.ItemIndex := 0;
-  cboCornerRadius.ItemIndex := 0;
-  PlayerMessage('Default settings restored. Select Apply or OK to save.');
+  FLoading := True;
+  try for var Card in FCards do Card.Switch.Checked := True; finally FLoading := False; end;
+  Switched(nil);
 end;
 
 end.

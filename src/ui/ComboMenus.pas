@@ -5,6 +5,7 @@ uses System.Classes, Winapi.Messages, Vcl.Controls, Vcl.ExtCtrls, Vcl.Menus, Vcl
 type
   TPlayerDropList = class(TCustomControl)
   private
+    FOnCard: Boolean;
     FItems: TStringList;
     FItemIndex: Integer;
     FMenu: TMenuItem;
@@ -37,6 +38,8 @@ type
     procedure DoEnter; override;
     procedure DoExit; override;
   public
+    // Stands on a raised card: the field is the darker of the two.
+    property OnCard: Boolean read FOnCard write FOnCard;
     constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
     property Text: string read GetText write SetText;
@@ -437,12 +440,17 @@ procedure TPlayerDropList.Paint;
 begin
   var R := ClientRect;
   Canvas.Brush.Color := DP_COLOR_SURFACE;
+  if FOnCard then
+  begin
+    Canvas.Brush.Color := DP_COLOR_ELEVATED;
+    if FEditor <> nil then FEditor.Color := DP_COLOR_SURFACE;
+  end;
   Canvas.FillRect(R);
   if (Width < 4) or (Height < 4) then Exit;
   var G := TGPGraphics.Create(Canvas.Handle);
   var Path := TGPGraphicsPath.Create;
   try
-    G.SetSmoothingMode(SmoothingModeAntiAlias);
+    G.SetSmoothingMode(SmoothingModeAntiAlias); G.SetSmoothingMode(SmoothingModeAntiAlias8x8);
     var Diameter := MulDiv(10, CurrentPPI, 96);
     if Diameter > Height - 2 then Diameter := Height - 2;
     if Diameter > Width - 2 then Diameter := Width - 2;
@@ -454,6 +462,7 @@ begin
     Path.AddArc(1, BottomEdge-Diameter, Diameter, Diameter, 90, 90);
     Path.CloseFigure;
     var FillColor := DP_COLOR_ELEVATED;
+    if FOnCard then FillColor := DP_COLOR_SURFACE;
     var BorderColor := DP_COLOR_BORDER;
     if Focused or ((FEditor <> nil) and FEditor.Focused) or
        (Assigned(FMenu) and PlayerMenuShows(FMenu)) then BorderColor := DP_COLOR_SCROLL;
@@ -465,7 +474,10 @@ begin
       Pen.SetColor(MakeGDIColor(DP_COLOR_TEXT));
       Pen.SetWidth(CurrentPPI / 96);
       Pen.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
-      G.TranslateTransform(Width - MulDiv(15, CurrentPPI, 96), Height / 2);
+      var ArrowX := Width - MulDiv(15, CurrentPPI, 96);
+      // Arabic: the text starts on the right, the arrow closes the field on the left.
+      if UseRightToLeftReading and (FEditor = nil) then ArrowX := Width - ArrowX;
+      G.TranslateTransform(ArrowX, Height / 2);
       G.RotateTransform(FArrowAngle);
       var Scale := CurrentPPI / 96;
       G.DrawLine(Pen, -4*Scale, -2*Scale, 0, 2*Scale);
@@ -486,7 +498,11 @@ begin
   SetBkMode(Canvas.Handle, TRANSPARENT);
   R := Rect(MulDiv(10, CurrentPPI, 96), 0, Width - MulDiv(26, CurrentPPI, 96), Height);
   var Flags: Cardinal := DT_SINGLELINE or DT_VCENTER or DT_END_ELLIPSIS or DT_NOPREFIX;
-  if UseRightToLeftReading then Flags := Flags or DT_RIGHT or DT_RTLREADING;
+  if UseRightToLeftReading then
+  begin
+    Flags := Flags or DT_RIGHT or ReadingOrder(Value);
+    R := Rect(Width - R.Right, 0, Width - R.Left, Height);
+  end;
   DrawText(Canvas.Handle, PChar(Value), Length(Value), R, Flags);
 end;
 

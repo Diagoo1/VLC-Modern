@@ -1,24 +1,32 @@
 object tabVideo: TTabSheet
   Caption = 'Video'
   ImageIndex = 2
-  object grpHardware: TGroupBox
+  object grpFraming: TGroupBox
     Left = 12
     Top = 10
     Width = 546
-    Height = 120
-    Caption = ' Hardware Acceleration & Decoders '
+    Height = 150
+    Caption = 'Framing and zoom'
     TabOrder = 0
+  end
+  object grpHardware: TGroupBox
+    Left = 12
+    Top = 170
+    Width = 546
+    Height = 150
+    Caption = 'Decoding'
+    TabOrder = 1
     object lblHwAccel: TLabel
       Left = 18
       Top = 26
-      Width = 176
+      Width = 200
       Height = 15
       Caption = 'Hardware-Accelerated Decoding:'
     end
     object cboHwAccel: TPlayerDropList
       Left = 18
       Top = 46
-      Width = 320
+      Width = 220
       Height = 30
       ItemIndex = 0
       TabOrder = 0
@@ -30,35 +38,26 @@ object tabVideo: TTabSheet
     end
     object chkZeroCopy: TPlayerCheckBox
       Left = 18
-      Top = 82
-      Width = 400
+      Top = 106
+      Width = 350
       Height = 20
       Caption = 'Allow decoder direct rendering'
-      Checked = True
-      State = cbChecked
       TabOrder = 1
     end
   end
   object grpVideoOut: TGroupBox
     Left = 12
-    Top = 140
+    Top = 330
     Width = 546
-    Height = 120
-    Caption = ' Video Output & Deinterlacing '
-    TabOrder = 1
+    Height = 150
+    Caption = 'Output'
+    TabOrder = 2
     object lblVout: TLabel
       Left = 18
       Top = 26
-      Width = 125
+      Width = 200
       Height = 15
       Caption = 'Video Output Module:'
-    end
-    object lblDeinterlace: TLabel
-      Left = 280
-      Top = 26
-      Width = 117
-      Height = 15
-      Caption = 'Deinterlacing Filter:'
     end
     object cboVout: TPlayerDropList
       Left = 18
@@ -74,9 +73,16 @@ object tabVideo: TTabSheet
         'Windows GDI'
         'OpenGL')
     end
+    object lblDeinterlace: TLabel
+      Left = 18
+      Top = 106
+      Width = 200
+      Height = 15
+      Caption = 'Deinterlacing Filter:'
+    end
     object cboDeinterlace: TPlayerDropList
-      Left = 280
-      Top = 46
+      Left = 18
+      Top = 126
       Width = 220
       Height = 30
       ItemIndex = 1
@@ -87,16 +93,6 @@ object tabVideo: TTabSheet
         'On - Yadif 2x (Best Quality)'
         'On - Bob'
         'On - Linear')
-    end
-    object chkAspectAuto: TPlayerCheckBox
-      Left = 18
-      Top = 84
-      Width = 350
-      Height = 20
-      Caption = 'Automatically honor native video aspect ratio'
-      Checked = True
-      State = cbChecked
-      TabOrder = 2
     end
   end
 end

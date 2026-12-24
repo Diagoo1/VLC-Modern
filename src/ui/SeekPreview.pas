@@ -66,7 +66,7 @@ begin
   Path := TGPGraphicsPath.Create;
   Texture := TGPTextureBrush.Create(Bitmap, WrapModeClamp);
   try
-    G.SetSmoothingMode(SmoothingModeAntiAlias);
+    G.SetSmoothingMode(SmoothingModeAntiAlias); G.SetSmoothingMode(SmoothingModeAntiAlias8x8);
     G.SetPixelOffsetMode(PixelOffsetModeHighQuality);
     Texture.ScaleTransform(Width / Picture.Bitmap.Width, Height / Picture.Bitmap.Height);
     D := 16;

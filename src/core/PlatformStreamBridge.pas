@@ -12,6 +12,12 @@ unit PlatformStreamBridge;
 // - Serves only its own random path, only GET/HEAD, only Host 127.0.0.1:<port>.
 // - Release never waits on the network: worker threads share a ref-counted core,
 //   are told to stop, and finish on their own.
+//
+// Films of a TV portal use the same listener in another way (StartFilmBridge).
+// Such servers answer the link of a film with a redirect to an address that
+// works ONCE. LibVLC keeps that address and asks it again for every seek, gets
+// an error, and stands still. Here every request starts from the link itself,
+// one connection at a time, and a dropped connection goes on at the same byte.
 
 interface
 
@@ -21,6 +27,10 @@ type
   IPlatformStreamBridge = interface
     ['{5E0C8C55-0B57-4E60-9B0B-3E2D7D1C9A41}']
     function URL: string;
+    // The link of a film no longer answers (it ran out): a new one is needed.
+    function LinkFailed: Boolean;
+    // How often the server ended a film's connection before its time.
+    function Drops: Integer;
   end;
 
 // True when the URL is a finite googlevideo media file the bridge should carry.
@@ -29,16 +39,19 @@ function PlatformStreamNeedsBridge(const MediaURL, Protocol: string; IsLive: Boo
   const Cookie: string = ''): Boolean;
 function StartPlatformStreamBridge(const MediaURL, UserAgent, Referrer: string;
   out Bridge: IPlatformStreamBridge; const Cookie: string = ''): Boolean;
+// The caller decides that the address is a film: a finite HTTP file.
+function StartFilmBridge(const MediaURL, UserAgent, Referrer: string; out Bridge: IPlatformStreamBridge): Boolean;
 
 implementation
 
-uses Winapi.Windows, Winapi.WinSock2, System.Classes, System.Threading, System.SyncObjs, System.Math,
+uses Winapi.Windows, Winapi.WinHTTP, Winapi.WinSock2, System.Classes, System.Threading, System.SyncObjs, System.Math,
   System.StrUtils, System.RegularExpressions, System.Net.URLClient, System.Net.HttpClient,
   System.Generics.Collections;
 
 const
   FirstChunk = 512 * 1024;        // fast first bytes after a start or a seek
   NextChunk = 4 * 1024 * 1024;    // then large bounded requests (not throttled)
+  HeadRoom = 1024 * 1024;
   MaxTotal = Int64(64) * 1024 * 1024 * 1024;
 
 type
@@ -57,12 +70,24 @@ type
     Guard: TCriticalSection;
     Clients: TList<TSocket>;
     Length_: Int64; // -1 until the first upstream reply
+    Film: Boolean;
+    Session, Active: HINTERNET; // the one connection a film may use
+    HeadKind: string;
+    Head: TBytes; // the beginning of a film: the player comes back to it while opening
+    Failed, Cut: Integer;
+    ActiveTurn: Integer; // whose connection it is
+    Turn: Integer; // the newest request; an older one gives up its connection
     constructor Create;
     destructor Destroy; override;
     function Stopped: Boolean;
     procedure Fetch(Offset: Int64; Count: Integer; out Data: TBytes);
     procedure Serve(S: TSocket);
     procedure SendAll(S: TSocket; P: PByte; Count: Integer);
+    procedure SendText(S: TSocket; const Text: string);
+    procedure CloseActive(Mine: HINTERNET = nil; MyTurn: Integer = 0);
+    function OpenFilm(Position: Int64; MyTurn: Integer; out Request, Connection: HINTERNET;
+      out Status: Integer; out Total: Int64; out Kind: string): Boolean;
+    procedure ServeFilm(S: TSocket; First, Last: Int64; RangeSeen, IsHead: Boolean);
   end;
 
   TBridgeThread = class(TThread)
@@ -84,6 +109,8 @@ type
     constructor Create(Core: TBridgeCore);
     destructor Destroy; override;
     function URL: string;
+    function LinkFailed: Boolean;
+    function Drops: Integer;
   end;
 
   TChunkSink = class(TMemoryStream)
@@ -187,6 +214,8 @@ end;
 destructor TBridgeCore.Destroy;
 begin
   if Listen <> INVALID_SOCKET then closesocket(Listen);
+  CloseActive;
+  if Session <> nil then WinHttpCloseHandle(Session);
   Clients.Free;
   Guard.Free;
   inherited;
@@ -284,6 +313,246 @@ begin
   end;
 end;
 
+procedure TBridgeCore.SendText(S: TSocket; const Text: string);
+begin
+  var U := UTF8String(Text);
+  SendAll(S, PByte(PAnsiChar(U)), Length(U));
+end;
+
+// Whoever takes the handle out of Active closes it, so it is closed once.
+// Closing it also ends a read that waits in another thread.
+// Windows gives the number of a closed handle to the next one: an old request
+// that ends late must not close the new one, so the turn is compared too.
+procedure TBridgeCore.CloseActive(Mine: HINTERNET; MyTurn: Integer);
+begin
+  var Handle: HINTERNET := nil;
+  Guard.Enter;
+  try
+    if (Mine = nil) or ((Active = Mine) and (ActiveTurn = MyTurn)) then begin Handle := Active; Active := nil; end;
+  finally Guard.Leave; end;
+  if Handle <> nil then WinHttpCloseHandle(Handle);
+end;
+
+function HeaderText(Request: HINTERNET; What: DWORD): string;
+begin
+  Result := '';
+  var Size: DWORD := 0;
+  WinHttpQueryHeaders(Request, What, nil, nil, Size, nil);
+  if (GetLastError <> ERROR_INSUFFICIENT_BUFFER) or (Size > 65536) then Exit;
+  SetLength(Result, Size div SizeOf(Char));
+  if WinHttpQueryHeaders(Request, What, nil, PChar(Result), Size, nil) then SetLength(Result, Size div SizeOf(Char))
+  else Result := '';
+end;
+
+// Asks for everything from Position on, always beginning at the link itself.
+function TBridgeCore.OpenFilm(Position: Int64; MyTurn: Integer; out Request, Connection: HINTERNET;
+  out Status: Integer; out Total: Int64; out Kind: string): Boolean;
+begin
+  Result := False;
+  Request := nil; Connection := nil; Status := 0; Total := -1; Kind := '';
+  var Address := Source;
+  for var Hop := 0 to 5 do
+  begin
+    var Parts: TURLComponents;
+    FillChar(Parts, SizeOf(Parts), 0);
+    Parts.dwStructSize := SizeOf(Parts);
+    Parts.dwHostNameLength := DWORD(-1); Parts.dwUrlPathLength := DWORD(-1); Parts.dwExtraInfoLength := DWORD(-1);
+    if not WinHttpCrackUrl(PChar(Address), Length(Address), 0, Parts) then Exit;
+    var Host: string; SetString(Host, Parts.lpszHostName, Parts.dwHostNameLength);
+    var Path: string; SetString(Path, Parts.lpszUrlPath, Parts.dwUrlPathLength + Parts.dwExtraInfoLength);
+    if Pos('#', Path) > 0 then SetLength(Path, Pos('#', Path) - 1);
+    if not Path.StartsWith('/') then Path := '/' + Path;
+    var Secure := StartsText('https:', Address);
+    Connection := WinHttpConnect(Session, PChar(Host), Parts.nPort, 0);
+    if Connection = nil then Exit;
+    Request := WinHttpOpenRequest(Connection, 'GET', PChar(Path), nil, nil, nil,
+      WINHTTP_FLAG_ESCAPE_DISABLE or IfThen(Secure, Integer(WINHTTP_FLAG_SECURE), 0));
+    if Request = nil then begin WinHttpCloseHandle(Connection); Connection := nil; Exit; end;
+    Guard.Enter;
+    try
+      if Stopped or (Turn <> MyTurn) then
+      begin
+        WinHttpCloseHandle(Request); WinHttpCloseHandle(Connection);
+        Request := nil; Connection := nil;
+        Exit;
+      end;
+      Active := Request;
+      ActiveTurn := MyTurn;
+    finally Guard.Leave; end;
+    var Off: DWORD := WINHTTP_DISABLE_REDIRECTS;
+    WinHttpSetOption(Request, WINHTTP_OPTION_DISABLE_FEATURE, @Off, SizeOf(Off));
+    var Headers := 'Accept: */*'#13#10'Range: bytes=' + IntToStr(Position) + '-'#13#10;
+    if Referrer <> '' then Headers := Headers + 'Referer: ' + Referrer + #13#10;
+    var Next := '';
+    if WinHttpSendRequest(Request, PChar(Headers), Length(Headers), nil, 0, 0, 0) and
+      WinHttpReceiveResponse(Request, nil) then
+    begin
+      Status := StrToIntDef(HeaderText(Request, WINHTTP_QUERY_STATUS_CODE), 0);
+      if MatchText(IntToStr(Status), ['301', '302', '303', '307', '308']) then
+        Next := HeaderText(Request, WINHTTP_QUERY_LOCATION)
+      else
+      begin
+        Kind := HeaderText(Request, WINHTTP_QUERY_CONTENT_TYPE);
+        var Size := StrToInt64Def(HeaderText(Request, WINHTTP_QUERY_CONTENT_LENGTH), -1);
+        if Status = 206 then
+        begin
+          var M := TRegEx.Match(HeaderText(Request, WINHTTP_QUERY_CONTENT_RANGE), '\Abytes ([0-9]+)-[0-9]+/([0-9]+)\z');
+          Result := M.Success and (StrToInt64Def(M.Groups[1].Value, -1) = Position);
+          if Result then Total := StrToInt64Def(M.Groups[2].Value, -1);
+        end
+        else if Status = 200 then
+        begin
+          // No ranges here: only the beginning can be served.
+          Total := Size;
+          Result := Position = 0;
+        end;
+        if Result then Exit;
+      end;
+    end;
+    CloseActive(Request, MyTurn);
+    WinHttpCloseHandle(Connection);
+    Request := nil; Connection := nil;
+    if Next = '' then Exit;
+    if Next.StartsWith('//') then Next := Copy(Address, 1, Pos(':', Address)) + Next
+    else if Next.StartsWith('/') then Next := Copy(Address, 1, PosEx('/', Address + '/', Pos('://', Address) + 3) - 1) + Next;
+    if not StartsText('http://', Next) and not StartsText('https://', Next) then Exit;
+    Address := Next;
+  end;
+end;
+
+procedure TBridgeCore.ServeFilm(S: TSocket; First, Last: Int64; RangeSeen, IsHead: Boolean);
+
+  function ClientGone: Boolean;
+  begin
+    var Ready: TFDSet; FD_ZERO(Ready); _FD_SET(S, Ready);
+    var Now_: TTimeVal; Now_.tv_sec := 0; Now_.tv_usec := 0;
+    if select(0, @Ready, nil, nil, @Now_) <= 0 then Exit(False);
+    var One: AnsiChar;
+    Result := recv(S, One, 1, MSG_PEEK) <= 0;
+  end;
+
+var
+  Request, Connection: HINTERNET;
+  Status: Integer; Total: Int64; Kind: string;
+begin
+  var MyTurn := TInterlocked.Increment(Turn);
+  CloseActive;
+  var Position := First;
+  var Answered := False;
+  var Fails := 0;
+  var Buffer: TBytes; SetLength(Buffer, 128 * 1024);
+  // What is known already goes out at once; the server is asked for the rest.
+  if RangeSeen and not IsHead then
+  begin
+    var Known: TBytes := nil;
+    Guard.Enter;
+    try
+      if (Length_ > 0) and (First < Length(Head)) then
+      begin
+        Known := Copy(Head, Integer(First), MaxInt);
+        Total := Length_;
+      end;
+    finally Guard.Leave; end;
+    if Known <> nil then
+    begin
+      if (Last < 0) or (Last >= Total) then Last := Total - 1;
+      SendText(S, 'HTTP/1.1 206 Partial Content'#13#10'Accept-Ranges: bytes'#13#10'Content-Range: bytes ' +
+        IntToStr(First) + '-' + IntToStr(Last) + '/' + IntToStr(Total) + #13#10'Content-Length: ' +
+        IntToStr(Last - First + 1) + IfThen(HeadKind <> '', #13#10'Content-Type: ' + HeadKind) +
+        #13#10'Connection: close'#13#10'Cache-Control: no-store'#13#10#13#10);
+      Answered := True;
+      var Count := Integer(Min(Int64(Length(Known)), Last - First + 1));
+      SendAll(S, @Known[0], Count);
+      Inc(Position, Count);
+      if Position > Last then Exit;
+    end;
+  end;
+  while not Stopped and (Turn = MyTurn) and not ClientGone do
+  begin
+    var Began := GetTickCount64;
+    var Opened := OpenFilm(Position, MyTurn, Request, Connection, Status, Total, Kind);
+    BridgeLog(Format('%s film %d status %d in %d ms', [Token.Substring(0, 6), Position, Status, GetTickCount64 - Began]));
+    if Stopped or (Turn <> MyTurn) then
+    begin
+      if Opened then begin CloseActive(Request, MyTurn); WinHttpCloseHandle(Connection); end;
+      Exit;
+    end;
+    if Opened then
+    try
+      // A playlist names its parts relative to its own address: not for here.
+      if not Answered and ContainsText(Kind, 'mpegurl') then
+      begin
+        SendText(S, 'HTTP/1.1 302 Found'#13#10'Location: ' + Source + #13#10'Content-Length: 0'#13#10'Connection: close'#13#10#13#10);
+        Exit;
+      end;
+      Guard.Enter;
+      try
+        if Length_ < 0 then Length_ := Total
+        else if (Total >= 0) and (Length_ <> Total) then Exit; // another file
+      finally Guard.Leave; end;
+      if not Answered then
+      begin
+        if (Total >= 0) and ((Last < 0) or (Last >= Total)) then Last := Total - 1;
+        var Header := 'HTTP/1.1 200 OK';
+        if RangeSeen and (Status = 206) then
+          Header := 'HTTP/1.1 206 Partial Content'#13#10'Content-Range: bytes ' + IntToStr(First) + '-' +
+            IntToStr(Last) + '/' + IntToStr(Total);
+        if (Kind <> '') and ValidHeader(Kind) then Header := Header + #13#10'Content-Type: ' + Kind;
+        if Status = 206 then Header := Header + #13#10'Accept-Ranges: bytes';
+        if Total >= 0 then Header := Header + #13#10'Content-Length: ' + IntToStr(Last - First + 1);
+        SendText(S, Header + #13#10'Connection: close'#13#10'Cache-Control: no-store'#13#10#13#10);
+        Answered := True;
+        if IsHead then Exit;
+      end;
+      var From := Position;
+      while (Last < 0) or (Position <= Last) do
+      begin
+        var Got: DWORD := 0;
+        if not WinHttpReadData(Request, Buffer[0], Length(Buffer), @Got) or (Got = 0) then Break;
+        if (Last >= 0) and (Got > Last - Position + 1) then Got := Last - Position + 1;
+        if Status = 206 then
+        begin
+          Guard.Enter;
+          try
+            if (Position = Length(Head)) and (Position < HeadRoom) then
+            begin
+              SetLength(Head, Position + Got);
+              Move(Buffer[0], Head[Position], Got);
+              if ValidHeader(Kind) then HeadKind := Kind;
+            end;
+          finally Guard.Leave; end;
+        end;
+        SendAll(S, @Buffer[0], Got);
+        Inc(Position, Got);
+      end;
+      // Without a length the end is wherever the server ends.
+      if (Last < 0) or (Position > Last) then Exit;
+      if Position - From > 512 * 1024 then Fails := 0;
+    finally
+      CloseActive(Request, MyTurn);
+      WinHttpCloseHandle(Connection);
+    end;
+    Inc(Fails);
+    TInterlocked.Increment(Cut);
+    if not Answered and (Fails >= 4) then
+    begin
+      // The player asks by itself then, and reports what it gets.
+      if First = 0 then
+        SendText(S, 'HTTP/1.1 302 Found'#13#10'Location: ' + Source + #13#10'Content-Length: 0'#13#10'Connection: close'#13#10#13#10)
+      else
+      begin
+        TInterlocked.Exchange(Failed, 1);
+        SendText(S, 'HTTP/1.1 502 Bad Gateway'#13#10'Content-Length: 0'#13#10'Connection: close'#13#10#13#10);
+      end;
+      Exit;
+    end;
+    if Fails >= 8 then begin TInterlocked.Exchange(Failed, 1); Exit; end;
+    // The server may still count the connection just closed.
+    var Until_ := GetTickCount64 + UInt64(Min(3000, 150 shl Fails));
+    while not Stopped and (Turn = MyTurn) and (GetTickCount64 < Until_) and not ClientGone do Sleep(30);
+  end;
+end;
+
 procedure TBridgeCore.Serve(S: TSocket);
 var Buffer: array[0..2047] of AnsiChar; Raw: AnsiString;
 begin
@@ -324,6 +593,7 @@ begin
     if not M.Success or not TryStrToInt64(M.Groups[1].Value, First) then Exit;
     if (M.Groups[2].Value <> '') and not TryStrToInt64(M.Groups[2].Value, Last) then Exit;
   end;
+  if Film then begin ServeFilm(S, First, Last, RangeSeen, IsHead); Exit; end;
   // The first chunk also tells the total length.
   var Total: Int64;
   Guard.Enter; try Total := Length_; finally Guard.Leave; end;
@@ -444,6 +714,7 @@ begin
     end;
     for var C in FCore.Clients do shutdown(C, SD_BOTH);
   finally FCore.Guard.Leave; end;
+  FCore.CloseActive;
   FCoreRef := nil;
   inherited;
 end;
@@ -453,12 +724,20 @@ begin
   Result := 'http://127.0.0.1:' + IntToStr(FCore.Port) + '/' + FCore.Token + '/media';
 end;
 
-function StartPlatformStreamBridge(const MediaURL, UserAgent, Referrer: string;
-  out Bridge: IPlatformStreamBridge; const Cookie: string): Boolean;
+function TBridge.Drops: Integer;
+begin
+  Result := FCore.Cut;
+end;
+
+function TBridge.LinkFailed: Boolean;
+begin
+  Result := TInterlocked.CompareExchange(FCore.Failed, 0, 0) <> 0;
+end;
+
+function StartBridge(const MediaURL, UserAgent, Referrer, Cookie: string; Film: Boolean;
+  out Bridge: IPlatformStreamBridge): Boolean;
 begin
   Result := False; Bridge := nil;
-  if not AllowedHost(MediaURL) or not ValidHeader(UserAgent) or not ValidHeader(Referrer) or
-    not ValidHeader(Cookie) or ((Cookie <> '') and not TikTokHost(MediaURL)) then Exit;
   if TInterlocked.CompareExchange(WSAReady, 1, 0) = 0 then
   begin
     var WSA: TWSAData;
@@ -467,6 +746,15 @@ begin
   var Core := TBridgeCore.Create;
   var Keep: IBridgeCore := Core; // freed on any failure below
   Core.Source := MediaURL; Core.Agent := UserAgent; Core.Referrer := Referrer; Core.Cookie := Cookie;
+  Core.Film := Film;
+  if Film then
+  begin
+    Core.Session := WinHttpOpen(PChar(UserAgent), WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, nil, nil, 0);
+    if Core.Session = nil then Exit;
+    WinHttpSetTimeouts(Core.Session, 8000, 8000, 10000, 12000);
+    var Safe: DWORD := WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;
+    WinHttpSetOption(Core.Session, WINHTTP_OPTION_SECURE_PROTOCOLS, @Safe, SizeOf(Safe));
+  end;
   var Nonce: array[0..15] of Byte;
   if BCryptGenRandom(nil, @Nonce[0], SizeOf(Nonce), 2) < 0 then Exit;
   for var B in Nonce do Core.Token := Core.Token + LowerCase(IntToHex(B, 2));
@@ -485,6 +773,23 @@ begin
   TBridgeThread.Create(Core, INVALID_SOCKET);
   BridgeLog(Core.Token.Substring(0, 6) + ' started');
   Result := True;
+end;
+
+function StartPlatformStreamBridge(const MediaURL, UserAgent, Referrer: string;
+  out Bridge: IPlatformStreamBridge; const Cookie: string): Boolean;
+begin
+  Bridge := nil;
+  Result := AllowedHost(MediaURL) and ValidHeader(UserAgent) and ValidHeader(Referrer) and
+    ValidHeader(Cookie) and ((Cookie = '') or TikTokHost(MediaURL)) and
+    StartBridge(MediaURL, UserAgent, Referrer, Cookie, False, Bridge);
+end;
+
+function StartFilmBridge(const MediaURL, UserAgent, Referrer: string; out Bridge: IPlatformStreamBridge): Boolean;
+begin
+  Bridge := nil;
+  Result := TRegEx.IsMatch(MediaURL, '\A(?i:https?)://[^/@\s]+/\S*\z') and ValidHeader(MediaURL) and
+    ValidHeader(UserAgent) and ValidHeader(Referrer) and
+    StartBridge(MediaURL, UserAgent, Referrer, '', True, Bridge);
 end;
 
 initialization
