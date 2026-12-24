@@ -14,7 +14,9 @@ if rt.sha(store / new['plugins_asset']).lower() != new['plugins_sha256']: raise 
 pin_file = src / 'tools/media/libvlc-runtime.json'; pin = json.loads(pin_file.read_text(encoding='utf-8'))
 old = pin['current']['version']
 if pin['current'].get('dir') == slot: raise SystemExit('already the current engine')
-pin['rollback'], pin['current'] = pin['current'], new
+# a nightly is only tried out: the last real engine stays the one to go back to
+if not pin['current'].get('preview'): pin['rollback'] = pin['current']
+pin['current'] = new
 out = {pin_file: (json.dumps(pin, indent=2) + '\n').encode()}
 
 def edit(name, *rules):   # bytes: keeps each file's BOM and line endings

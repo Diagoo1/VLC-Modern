@@ -1,56 +1,79 @@
 #!/usr/bin/env python3
-"""Download an official VideoLAN Win32/Win64 VLC ZIP and verify it against the publisher .sha256.
-
-Usage: libvlc_fetch.py VERSION PLATFORM CACHE   (PLATFORM = win32 | win64)
-       libvlc_fetch.py latest                      -> newest published 3.0.x
-Never executes anything; prints JSON with path, size and verified SHA256.
-"""
-import hashlib, json, re, sys, urllib.request
+"""The three LibVLC lines VideoLAN publishes for 32-bit Windows, and verified downloads from them. Never executes anything.
+  libvlc_fetch.py find LINE|VERSION        -> JSON {line, version, build, ref, date, url, preview}
+  libvlc_fetch.py get  LINE|VERSION CACHE  -> the same + {path, sha256}; checked against VideoLAN's checksum file
+  release  newest published 3.0.x                       download.videolan.org
+  next     nightly of the 3.0.x branch (coming 3.0.x)   artifacts.videolan.org
+  v4       newest published 4.x, else nightly of master artifacts.videolan.org
+'build' names one exact package (3.0.24, 3.0.25-dev-73e31014); 'ref' is its tag or commit in github.com/videolan/vlc."""
+import hashlib, json, re, sys, urllib.error, urllib.request
 from pathlib import Path
 
-BASE = 'https://download.videolan.org/pub/videolan/vlc/{v}/{p}/vlc-{v}-{p}.zip'
+RELEASES = 'https://download.videolan.org/pub/videolan/vlc/'
+NIGHTLY = {'next': 'https://artifacts.videolan.org/vlc-3.0/nightly-win32/', 'v4': 'https://artifacts.videolan.org/vlc/nightly-win32-llvm/'}
 
 
-def get(url, dest=None, limit=200 * 1024 * 1024):
-    with urllib.request.urlopen(url, timeout=120) as r:
-        if dest is None:
-            return r.read(4096).decode('ascii', 'replace')
-        n = 0; h = hashlib.sha256()
-        with open(dest, 'wb') as f:
-            while b := r.read(1 << 20):
-                n += len(b)
-                if n > limit: raise ValueError('archive exceeds limit')
-                f.write(b); h.update(b)
-        return n, h.hexdigest()
+def get(url, limit=1 << 22):
+    with urllib.request.urlopen(url, timeout=60) as r:
+        data = r.read(limit + 1)
+    if len(data) > limit: raise SystemExit(f'{url} is larger than expected')
+    return data.decode('utf-8', 'replace')
 
 
-def latest():
-    with urllib.request.urlopen(BASE.split('{v}')[0], timeout=60) as r: page = r.read(1 << 20).decode('utf-8', 'replace')
-    found = {tuple(map(int, v.split('.'))) for v in re.findall(r'href="(3\.0\.\d+(?:\.\d+)?)/"', page)}
-    for v in sorted(found, reverse=True):   # a folder can exist before (or without) its Windows build
-        try: get(BASE.format(v='.'.join(map(str, v)), p='win32') + '.sha256'); return '.'.join(map(str, v))
+def published(version):
+    url = f'{RELEASES}{version}/win32/vlc-{version}-win32.zip'
+    try: digest = get(url + '.sha256').split()[0].lower()
+    except urllib.error.HTTPError as e:
+        if e.code == 404: return None   # the folder can exist before (or without) its Windows build
+        raise
+    return {'line': 'release' if version.startswith('3.') else 'v4', 'version': version, 'build': version, 'ref': version, 'date': None, 'preview': False,
+            'url': url, 'checksum': ['sha256', digest]}
+
+
+def newest_published(pattern):
+    found = {tuple(map(int, v.split('.'))) for v in re.findall(r'href="(\d+\.\d+\.\d+(?:\.\d+)?)/"', get(RELEASES)) if re.match(pattern, v)}
+    for v in sorted(found, reverse=True):
+        if r := published('.'.join(map(str, v))): return r
+
+
+def nightly(line):
+    base = NIGHTLY[line]
+    for day in sorted(set(re.findall(r'href="(\d{8}-\d{4})/"', get(base))), reverse=True)[:10]:
+        try: sums = get(f'{base}{day}/SHA512SUM')
         except urllib.error.HTTPError as e:
-            if e.code != 404: raise
-    raise SystemExit('no 3.0.x version found')
+            if e.code == 404: continue   # that night's build failed
+            raise
+        for digest, name in re.findall(r'^([0-9a-f]{128})\s+\*?(?:\./)?(\S+)$', sums, re.M):
+            if m := re.fullmatch(r'vlc-(\d+\.\d+\.\d+)(?:-\w+)?-win32-([0-9a-f]{7,40})\.zip', name):
+                return {'line': line, 'version': m[1], 'build': f'{m[1]}-dev-{m[2]}', 'ref': m[2], 'date': f'{day[:4]}-{day[4:6]}-{day[6:8]}', 'preview': True,
+                        'url': f'{base}{day}/{name}', 'checksum': ['sha512', digest]}
+    raise SystemExit(f'no Windows build found in {base}')
 
 
-def main():
-    if sys.argv[1] == 'latest': print(latest()); return
-    v, p, cache = sys.argv[1], sys.argv[2], Path(sys.argv[3])
-    cache.mkdir(parents=True, exist_ok=True)
-    url = BASE.format(v=v, p=p)
-    expected = get(url + '.sha256').split()[0].lower()
-    dest = cache / url.rsplit('/', 1)[1]
-    if dest.exists():
-        h = hashlib.sha256(dest.read_bytes()).hexdigest(); n = dest.stat().st_size
-    else:
-        part = dest.with_suffix('.part')
-        n, h = get(url, part)
-        if h != expected: part.unlink(); raise SystemExit(f'SHA256 mismatch for {url}')
+def find(what):
+    r = newest_published(r'3\.0\.') if what == 'release' else nightly('next') if what == 'next' else \
+        newest_published(r'4\.') or nightly('v4') if what == 'v4' else published(what) if re.fullmatch(r'[34]\.\d+\.\d+(\.\d+)?', what) else None
+    if not r: raise SystemExit(f'{what}: no such LibVLC line or published Windows version')
+    return r
+
+
+def download(r, cache):
+    kind, want = r['checksum']; cache.mkdir(parents=True, exist_ok=True); dest = cache / f"vlc-{r['build']}-win32.zip"
+    def digest(p):
+        with open(p, 'rb') as f: return hashlib.file_digest(f, kind).hexdigest()
+    if not dest.exists() or digest(dest) != want:
+        part = dest.with_suffix('.part'); n = 0
+        with urllib.request.urlopen(r['url'], timeout=120) as src, open(part, 'wb') as out:
+            while b := src.read(1 << 20):
+                n += len(b)
+                if n > 300 << 20: raise SystemExit('archive exceeds limit')
+                out.write(b)
+        if digest(part) != want: part.unlink(); raise SystemExit(f"{kind.upper()} mismatch for {r['url']}")
         part.replace(dest)
-    if h != expected: raise SystemExit('cached archive does not match publisher SHA256')
-    print(json.dumps({'url': url, 'path': str(dest), 'bytes': n, 'sha256': h, 'publisher_sha256': expected, 'verified': True}))
+    with open(dest, 'rb') as f: return dest, hashlib.file_digest(f, 'sha256').hexdigest()
 
 
 if __name__ == '__main__':
-    main()
+    r = find(sys.argv[2])
+    if sys.argv[1] == 'get': p, h = download(r, Path(sys.argv[3])); r |= {'path': str(p), 'sha256': h}
+    print(json.dumps(r))

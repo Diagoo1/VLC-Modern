@@ -38,7 +38,8 @@ $rows = Import-Csv $Matrix -Encoding UTF8
 $open = @($rows | Where-Object { $_.status -ne 'PASS' })
 $status = if ($open.Count -eq 0) { 'FINAL' } else { 'CANDIDATE' }
 $commit = (git -C $src rev-parse --short HEAD).Trim(); $dirty = [bool](git -C $src status --porcelain)
-$name = "VLCModern-Win32-$commit-LibVLC$($pin.version)-$status" + $(if ($dirty) { '-dirty' } else { '' })
+$name = "VLCModern-Win32-$commit-LibVLC$(if ($pin.build) { $pin.build } else { $pin.version })-$status" + $(if ($dirty) { '-dirty' } else { '' })
+$engine = if ($pin.build) { $pin.build } else { $pin.version }
 $stage = Join-Path $Out $name
 
 # A stage folder someone has run the app from holds user data (library database, recovery,
@@ -77,9 +78,9 @@ foreach ($name in 'LUCIDE_LICENSE', 'FLUENT_ICONS_LICENSE', 'MATERIAL_SYMBOLS_LI
 Copy-Item (Join-Path $src 'THIRD_PARTY_NOTICES.md') (Join-Path $stage 'licenses\THIRD_PARTY_NOTICES.md') -Force
 foreach ($n in 'LibVLC-COPYING.txt', 'RUNTIME_PROVENANCE.json') { $p = Join-Path $runtimeDir $n; if (Test-Path $p) { Copy-Item $p (Join-Path $stage "licenses\$n") -Force } }
 @"
-LibVLC $($pin.version) runtime shipped with VLC Modern.
+LibVLC $engine runtime shipped with VLC Modern.
 Source: $($pin.source)
-Unmodified files: https://download.videolan.org/pub/videolan/vlc/$($pin.version)/vlc-$($pin.version).tar.xz
+Unmodified files: $(if ($pin.source_code) { $pin.source_code } else { "https://download.videolan.org/pub/videolan/vlc/$($pin.version)/vlc-$($pin.version).tar.xz" })
 Files built by VLC Modern: $(if ($pin.modified) { $pin.modified -join ', ' } else { 'none' }) (LGPL-2.1-or-later).
 Their source, patches and build recipe: VLC Modern source tree tools/media/libvlc-patches and tools/media/libvlc-build.
 "@ | Set-Content (Join-Path $stage 'licenses\LIBVLC-SOURCE.txt') -Encoding UTF8
@@ -93,6 +94,6 @@ $zip = "$stage.zip"; if (Test-Path $zip) { Remove-Item $zip -Force }
 Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -CompressionLevel Optimal
 $zipHash = (Get-FileHash $zip).Hash; "$zipHash  $(Split-Path $zip -Leaf)" | Set-Content "$zip.sha256" -Encoding ASCII
 # Keep only this build of the same runtime slot (no accumulation)
-Get-ChildItem $Out -Filter "VLCModern-Win32-*-LibVLC$($pin.version)-*" | Where-Object { $_.FullName -notlike "$stage*" } | ForEach-Object {
+Get-ChildItem $Out -Filter "VLCModern-Win32-*-LibVLC$engine-*" | Where-Object { $_.FullName -notlike "$stage*" } | ForEach-Object {
   if ($_.PSIsContainer -and (Test-StageInUse $_.FullName)) { Write-Warning "kept $($_.Name): it holds user data (app was run from it)" } else { Remove-Item $_.FullName -Recurse -Force } }
 [ordered]@{ status = $status; open_gates = $open.Count; stage = $stage; zip = $zip; zip_sha256 = $zipHash; files = $files.Count } | ConvertTo-Json

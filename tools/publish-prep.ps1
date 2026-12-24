@@ -25,6 +25,7 @@ if (-not $Stage) {
   if (-not $Stage) { throw "No release stage for HEAD $commit; run tools\release.ps1 first" }
 }
 $stageManifest = Get-Content (Join-Path $Stage 'BUILD_MANIFEST.json') -Raw | ConvertFrom-Json
+if ($stageManifest.runtime.preview) { throw "LibVLC $($stageManifest.runtime.build) is a nightly: adopt a published version before making a release" }
 $info = (Get-Item (Join-Path $Stage 'VLCModern.exe')).VersionInfo
 $ver = "$($info.FileMajorPart).$($info.FileMinorPart).$($info.FileBuildPart)"
 if ($ver -eq '0.0.0' -or $info.FilePrivatePart -ne 0) { throw 'VLCModern.exe has no release version' }

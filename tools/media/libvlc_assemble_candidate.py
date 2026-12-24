@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Assemble the engine package: the official VideoLAN Win32 ZIP, plus our VP8/VP9 plugin only if theirs has no codec.
-Usage: libvlc_assemble_candidate.py OFFICIAL_ZIP VPX_PLUGIN DEST VERSION CURRENT_RUNTIME
+Usage: libvlc_assemble_candidate.py PACKAGE_JSON VPX_PLUGIN DEST CURRENT_RUNTIME   (PACKAGE_JSON: output of libvlc_fetch.py get)
 Stops if our plugin does not fit the new core (then rebuild it: tools/media/libvlc-build/README.md) or a file needs
 more than Windows 7. DEST is rebuilt on every run (it is only the intermediate package)."""
 import hashlib, json, os, re, shutil, struct, subprocess, sys, zipfile
@@ -22,7 +22,9 @@ def system_imports(root):
             if not dll.startswith('libvlc'): out |= {f'{dll}!{n}' for n in names}
     return out
 
-off_zip, ours, dest, ver, current = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4], Path(sys.argv[5])
+info, ours, dest, current = json.loads(Path(sys.argv[1]).read_text(encoding='utf-8-sig')), Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4])
+off_zip, ver = Path(info['path']), info['build']
+if sha(off_zip) != info['sha256']: raise SystemExit(f'{off_zip} changed since it was verified')
 if dest.exists():
     if any(dest.iterdir()) and not (dest / 'libvlc.dll').is_file(): raise SystemExit(f'{dest} is not an engine package')
     shutil.rmtree(dest)
@@ -49,18 +51,21 @@ for p in [dest / 'libvlc.dll', core, *(dest / 'plugins').rglob('*.dll')]:
     m, v = header(p)
     if m != 0x14C or v > (6, 1): raise SystemExit(f'{p.name}: machine {m:#x}, needs Windows {v}')
 fresh = sorted(system_imports(dest) - system_imports(current))
-print(f'Windows functions not used by the current engine: {len(fresh)}', *fresh, sep='\n  ')
+newer = sorted({p.name for p in (dest / 'plugins').rglob('*.dll') if any(d.startswith('api-ms-win-') for d in pe.imports(str(p)))})
+if newer: print('plugins that may not load on Windows 7:', *newer)
+print(f'Windows functions not used by the current engine: {len(fresh)}', *fresh, sep='\n  ' if len(fresh) < 40 else ' ')
 
 # plugins.dat records plugin times; ZIP keeps 2-second steps, so an odd time would make every cache entry stale.
 for p in (dest / 'plugins').rglob('*.dll'):
     t = int(p.stat().st_mtime) // 2 * 2; os.utime(p, (t, t))
-r = subprocess.run([str(dest / 'vlc-cache-gen.exe'), str(dest / 'plugins')], cwd=dest, capture_output=True, timeout=300)
+print('building the plugin index (the first time, the antivirus reads every new file: some minutes)', flush=True)
+r = subprocess.run([str(dest / 'vlc-cache-gen.exe'), str(dest / 'plugins')], cwd=dest, capture_output=True, timeout=1200)
 if r.returncode or not (dest / 'plugins/plugins.dat').is_file(): raise SystemExit('vlc-cache-gen failed: ' + r.stderr.decode(errors='replace')[-400:])
 
 (dest / MARK).write_text(json.dumps({
-    'publisher': 'VideoLAN (official package)' + (' + VP8/VP9 plugin built by VLC Modern' if overlays else ''), 'version': ver, 'architecture': 'x86',
-    'official_archive': off_zip.name, 'official_archive_sha256': sha(off_zip),
-    'corresponding_source': f'https://download.videolan.org/pub/videolan/vlc/{ver}/vlc-{ver}.tar.xz',
+    'publisher': 'VideoLAN (official package)' + (' + VP8/VP9 plugin built by VLC Modern' if overlays else ''), 'version': info['version'], 'build': ver, 'preview': info['preview'], 'architecture': 'x86',
+    'official_archive': off_zip.name, 'official_archive_sha256': info['sha256'], 'official_url': info['url'],
+    'corresponding_source': f"https://github.com/videolan/vlc/tree/{info['ref']}" if info['preview'] else f'https://download.videolan.org/pub/videolan/vlc/{ver}/vlc-{ver}.tar.xz',
     'overlays': overlays, 'overlay_source': 'vlc-3.0.24.tar.xz + libvpx 1.16.0, recipe tools/media/libvlc-build' if overlays else None,
     'plugins_dat_regenerated_with': 'vlc-cache-gen.exe of the same official package',
     'license': 'LGPLv2.1+ (LibVLC), BSD (libvpx), see COPYING.txt', 'minimum_windows': '6.1.7601'}, indent=2) + '\n', encoding='utf-8')

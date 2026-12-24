@@ -1,55 +1,91 @@
-# LibVLC engine update (Win32). Takes the official VideoLAN package, keeps every file as published and adds only our
-# VP8/VP9 plugin while VideoLAN ships an empty one. No compiler and no WSL. Never publishes.
-#   .\tools\engine_update.ps1                        # newest 3.0.x: fetch, check, test, stage a candidate
-#   .\tools\engine_update.ps1 -Version 3.0.25        # a given version
-#   .\tools\engine_update.ps1 -Version 3.0.25 -Adopt # make it 'current' (previous -> 'rollback') and update every pin
+# LibVLC engine update (Win32) for the three lines VideoLAN publishes. Uses the official package as it is and adds only our
+# VP8/VP9 plugin when theirs is empty. No compiler and no WSL. Never publishes.
+#   .\tools\engine_update.ps1                        # where the three lines stand and whether the program fits each (seconds)
+#   .\tools\engine_update.ps1 -Line release          # newest published 3.0.x: download, check, test, stage a candidate
+#   .\tools\engine_update.ps1 -Line next             # the coming 3.0.x (nightly), to test early
+#   .\tools\engine_update.ps1 -Line v4               # LibVLC 4: the same, plus the list of what must be ported
+#   ... -Adopt                                       # make it 'current' (previous -> 'rollback') and update every pin
+# -Version 3.0.23 takes one published version. A nightly can be adopted for testing; publish-prep.ps1 refuses to release it.
 # After -Adopt: test the program (docs/ai/LIBVLC_ENGINE_GATES.json), commit, tools\release.ps1, tools\publish-prep.ps1.
 [CmdletBinding()]
 param(
-  [ValidatePattern('^3\.0\.\d+(\.\d+)?$')][string]$Version,
-  [string]$Root = 'D:\VLCModern\Build',                   # working files: <Root>\libvlc-<Version>
+  [ValidateSet('release', 'next', 'v4')][string]$Line,
+  [ValidatePattern('^[34]\.\d+\.\d+(\.\d+)?$')][string]$Version,
+  [string]$Root = 'D:\VLCModern\Build',                   # working files: <Root>\libvlc-<build>
   [string]$RuntimeStore = 'D:\VLCModern\Build\runtime',   # pinned runtimes (current/rollback)
   [string]$VpxPlugin,                                     # default: the pinned plugin inside the current runtime
   [switch]$Adopt
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'env.ps1')
-$src = Split-Path $PSScriptRoot -Parent; $media = Join-Path $src 'tools\media'
+$src = Split-Path $PSScriptRoot -Parent; $media = Join-Path $src 'tools\media'; $headers = Join-Path $Root 'libvlc-headers'
 function Step($m) { Write-Host "== $m" }
-function Tool([string]$Name) { python -I (Join-Path $media $Name) @args; if ($LASTEXITCODE) { throw "$Name failed" } }
+function Tool([string]$Name, [int[]]$Accept = 0) { python -I (Join-Path $media $Name) @args; if ($LASTEXITCODE -notin $Accept) { throw "$Name failed" } }
 
-$pinFile = Join-Path $media 'libvlc-runtime.json'
-$pin = Get-Content $pinFile -Raw | ConvertFrom-Json; $current = $pin.current
-if (-not $Version) { $Version = Tool 'libvlc_fetch.py' latest }
-Write-Host "current engine $($current.version), requested $Version"
+$pin = Get-Content (Join-Path $media 'libvlc-runtime.json') -Raw | ConvertFrom-Json; $current = $pin.current
+$currentBuild = if ($current.build) { $current.build } else { $current.version }
 $currentDir = Join-Path $RuntimeStore $(if ($current.dir) { $current.dir } else { "libvlc-$($current.version)-x86" })
-if ($Version -eq $current.version) { Write-Host 'This version is already the current engine: nothing to do.'; return }
+Write-Host "current engine: LibVLC $currentBuild"
 
-$work = Join-Path $Root "libvlc-$Version"; $cache = Join-Path $work 'cache'
-$slot = "libvlc-$Version-x86"; $rt = Join-Path $RuntimeStore $slot; $done = Join-Path $RuntimeStore "$slot.json"
+if (-not $Line -and -not $Version) {
+  $rows = foreach ($l in 'release', 'next', 'v4') {
+    $p = Tool 'libvlc_fetch.py' 0 find $l | ConvertFrom-Json
+    $r = Tool 'libvlc_report.py' (0, 3) $src $p.ref $headers --brief | ConvertFrom-Json
+    [pscustomobject]@{ Line = $l; Build = $p.build; Kind = $(if ($p.preview) { "nightly $($p.date)" } else { 'published' })
+      Program = $(if ($r.fits) { 'fits' } else { "porting needed: $($r.issues) points, $($r.not_in_guide + $r.guide_out_of_date) without a current guide" })
+      Next = $(if ($p.build -eq $currentBuild) { 'in use' } elseif (-not $r.fits) { "report: -Line $l" } elseif ($p.preview) { "test early: -Line $l" } else { "update: -Line $l" }) }
+  }
+  $rows | Format-Table -AutoSize | Out-String -Width 200 | Write-Host
+  return
+}
+
+$want = if ($Version) { $Version } else { $Line }
+$found = Tool 'libvlc_fetch.py' 0 find $want | ConvertFrom-Json; $build = $found.build
+Write-Host "requested: LibVLC $build$(if ($found.preview) { " (nightly $($found.date))" })"
+if ($build -eq $currentBuild) { Write-Host 'This is already the current engine: nothing to do.'; return }
+
+$work = Join-Path $Root "libvlc-$build"
+$slot = "libvlc-$build-x86"; $rt = Join-Path $RuntimeStore $slot; $done = Join-Path $RuntimeStore "$slot.json"
 
 if (Test-Path $rt) {
   # A staged runtime is never overwritten: it must still be exactly what was tested.
-  Tool 'runtime_tree.py' verify $rt $done staged | Out-Null
+  Tool 'runtime_tree.py' 0 verify $rt $done staged | Out-Null
   Step "already staged and unchanged: $rt"
 } else {
-  Step 'fetch, verify, compare, bindings'
-  & (Join-Path $media 'libvlc_update.ps1') -Version $Version -Work $work -OldVersion $current.version -Current $currentDir
+  if ($Adopt) {   # known in seconds, before the download
+    $r = Tool 'libvlc_report.py' (0, 3) $src $found.ref $headers --brief | ConvertFrom-Json
+    if (-not $r.fits) { throw "not adopted: the program must be ported to LibVLC $build first ($($r.issues) points). Run the same command without -Adopt for the report" }
+  }
+  Step 'download and verify'
+  $info = Join-Path $work 'package.json'; $pkg = Join-Path $work 'package'
+  $got = Tool 'libvlc_fetch.py' 0 get $want (Join-Path $work 'cache'); $file = $got | ConvertFrom-Json
+  # The nightly folder moves on every day: go on with exactly what was downloaded.
+  if ($file.build -ne $build) { throw "VideoLAN published $($file.build) meanwhile: run again" }
+  [IO.File]::WriteAllText($info, $got)
 
   Step 'assemble'
   if (-not $VpxPlugin) { $VpxPlugin = Join-Path $currentDir 'plugins\codec\libvpx_plugin.dll' }
-  $pkg = Join-Path $work 'package'
-  Tool 'libvlc_assemble_candidate.py' (Join-Path $cache "vlc-$Version-win32.zip") $VpxPlugin $pkg $Version $currentDir
+  Tool 'libvlc_assemble_candidate.py' 0 $info $VpxPlugin $pkg $currentDir
 
   Step 'VP8/VP9 encode and decode test'
-  Tool 'libvlc_vpx_test.py' $pkg (Join-Path $work 'vpx-test')
+  Tool 'libvlc_vpx_test.py' 0 $pkg (Join-Path $work 'vpx-test')
+
+  Step 'does the program fit it'
+  $report = Join-Path $work 'report.txt'
+  Tool 'libvlc_report.py' (0, 3) $src $found.ref $headers --package $pkg --current $currentDir --json (Join-Path $work 'report.json') | Tee-Object -FilePath $report
+  if ($LASTEXITCODE -eq 3) {
+    Write-Host "Engine $build works by itself, but the program must be ported first. Nothing was staged or changed.`nReport: $report"
+    if ($Adopt) { throw 'not adopted: the program does not fit this engine yet' }
+    $global:LASTEXITCODE = 0; return
+  }
 
   Step 'stage runtime'
-  Tool 'libvlc_stage.py' $pkg $RuntimeStore $slot
+  Tool 'libvlc_stage.py' 0 $pkg $RuntimeStore $slot
 }
 
 if ($Adopt) {
   Step 'adopt'
-  Tool 'libvlc_adopt.py' $src $RuntimeStore $slot
+  Tool 'libvlc_adopt.py' 0 $src $RuntimeStore $slot
+  if ($found.preview) { Write-Warning 'This engine is a nightly: for testing only, publish-prep.ps1 will not make a release from it.' }
   Write-Host 'Adopted. Next: rebuild, test the program, commit, then tools\release.ps1 (previous engine: -Runtime rollback).'
-} else { Write-Host "Candidate staged: $rt`nNext: .\tools\engine_update.ps1 -Version $Version -Adopt" }
+} else { Write-Host "Candidate staged: $rt`nNext: the same command with -Adopt" }

@@ -1,6 +1,7 @@
 {
   "schema": 1,
   "note": "LibVLC runtime shipped next to VLCModern.exe (libvlc.dll, libvlccore.dll, plugins). Verify/install with tools/media/runtime_tree.py. Rollback = previous slot, kept at D:\\VLCModern\\Build\\runtime.",
+  "bindings": "3.0.24",
   "current": {
     "version": "3.0.24",
     "dir": "libvlc-3.0.24-official-x86",

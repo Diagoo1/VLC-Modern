@@ -1,0 +1,365 @@
+{
+ "note": "How to move the program from the LibVLC 3 functions to LibVLC 4. Read by libvlc_report.py: 'use' names the LibVLC 4 functions (checked against its headers on every run), 'do' says what changes in our code. LibVLC 4 is not finished: the report says when an entry no longer matches.",
+ "libvlc_media_player_get_time": {
+  "do": "LibVLC 4 counts in microseconds, we count in milliseconds, and the call itself looks the same. Convert once inside LibVLC.pas, never at the callers."
+ },
+ "libvlc_media_player_get_length": {
+  "do": "LibVLC 4 counts in microseconds, we count in milliseconds, and the call itself looks the same. Convert once inside LibVLC.pas, never at the callers."
+ },
+ "libvlc_media_get_duration": {
+  "do": "LibVLC 4 counts in microseconds, we count in milliseconds, and the call itself looks the same. Convert once inside LibVLC.pas, never at the callers."
+ },
+ "libvlc_media_player_set_time": {
+  "do": "LibVLC 4 counts in microseconds, we count in milliseconds, and the call itself looks the same. Convert once inside LibVLC.pas, never at the callers. Pass fast = False for exact seeking."
+ },
+ "libvlc_media_player_get_position": {
+  "do": "Returns Double instead of Single."
+ },
+ "libvlc_media_player_set_position": {
+  "do": "Takes Double and a fast flag; pass False for exact seeking."
+ },
+ "libvlc_media_player_stop": {
+  "use": [
+   "libvlc_media_player_stop_async"
+  ],
+  "do": "Stopping no longer waits. Wrap it: call stop_async, then wait (with a limit) for state Stopped before changing media or releasing the player."
+ },
+ "libvlc_state_t": {
+  "do": "The numbers moved. Translate the LibVLC 4 state to our own enumeration inside LibVLC.pas; Stopping (5) counts as still active."
+ },
+ "libvlc_Playing": {
+  "do": "The numbers moved. Translate the LibVLC 4 state to our own enumeration inside LibVLC.pas; Stopping (5) counts as still active."
+ },
+ "libvlc_Paused": {
+  "do": "The numbers moved. Translate the LibVLC 4 state to our own enumeration inside LibVLC.pas; Stopping (5) counts as still active."
+ },
+ "libvlc_Stopped": {
+  "do": "The numbers moved. Translate the LibVLC 4 state to our own enumeration inside LibVLC.pas; Stopping (5) counts as still active."
+ },
+ "libvlc_Error": {
+  "do": "The numbers moved. Translate the LibVLC 4 state to our own enumeration inside LibVLC.pas; Stopping (5) counts as still active."
+ },
+ "libvlc_Ended": {
+  "use": [
+   "libvlc_media_player_new"
+  ],
+  "do": "There is no Ended state: the end of a film is reported by on_media_stopping with its reason. Keep our Ended and set it from that callback (repeat, next file and \"watched\" depend on it)."
+ },
+ "libvlc_Buffering": {
+  "use": [
+   "libvlc_media_player_new"
+  ],
+  "do": "There is no Buffering state: use the on_buffering_changed percentage of the player callbacks."
+ },
+ "libvlc_media_player_new": {
+  "do": "Takes a callback table and a pointer; nil is allowed. Create the table once: it replaces every player event and must outlive the player."
+ },
+ "libvlc_media_player_new_from_media": {
+  "do": "Takes the instance first, then the media, the callback table (nil allowed) and a pointer."
+ },
+ "libvlc_event_attach": {
+  "use": [
+   "libvlc_media_player_new",
+   "libvlc_renderer_discoverer_new"
+  ],
+  "do": "Events are gone. Player events come from the callback table given to the player, cast devices from the one given to the renderer discoverer."
+ },
+ "libvlc_event_detach": {
+  "use": [
+   "libvlc_media_player_new",
+   "libvlc_renderer_discoverer_new"
+  ],
+  "do": "Events are gone. Player events come from the callback table given to the player, cast devices from the one given to the renderer discoverer."
+ },
+ "libvlc_media_new_path": {
+  "do": "No instance parameter any more."
+ },
+ "libvlc_media_new_location": {
+  "do": "No instance parameter any more."
+ },
+ "libvlc_media_new_callbacks": {
+  "do": "The four callbacks move into a versioned table (version = 0) that must outlive the media; no instance parameter."
+ },
+ "libvlc_media_parse": {
+  "use": [
+   "libvlc_parser_new",
+   "libvlc_parser_task_new_parse",
+   "libvlc_parser_submit"
+  ],
+  "do": "Unused by us, but declared as required: remove the declaration, or use a parser object with an on_parsed callback."
+ },
+ "libvlc_media_parse_with_options": {
+  "use": [
+   "libvlc_parser_new",
+   "libvlc_parser_task_new_parse",
+   "libvlc_parser_submit"
+  ],
+  "do": "Unused by us, but declared as required: remove the declaration, or use a parser object with an on_parsed callback."
+ },
+ "libvlc_media_save_meta": {
+  "do": "Takes the instance first."
+ },
+ "libvlc_media_player_is_playing": {
+  "do": "Returns a one-byte C bool: declare the result as Boolean, not Integer, or random upper bytes are read."
+ },
+ "libvlc_media_player_is_seekable": {
+  "do": "Returns a one-byte C bool: declare the result as Boolean, not Integer, or random upper bytes are read."
+ },
+ "libvlc_media_get_stats": {
+  "do": "The counters are 64-bit, late pictures are counted separately, and the sent-data fields are gone. Declare a second record and copy it to ours. The result is a one-byte bool."
+ },
+ "libvlc_media_stats_t": {
+  "do": "The counters are 64-bit, late pictures are counted separately, and the sent-data fields are gone. Declare a second record and copy it to ours. The result is a one-byte bool."
+ },
+ "libvlc_audio_get_track_count": {
+  "use": [
+   "libvlc_media_player_get_tracklist",
+   "libvlc_media_tracklist_count",
+   "libvlc_media_tracklist_at",
+   "libvlc_media_tracklist_delete"
+  ],
+  "do": "One track list per type (audio, video, text) replaces the linked list. There is no \"Disable\" item in it: add ours."
+ },
+ "libvlc_audio_get_track_description": {
+  "use": [
+   "libvlc_media_player_get_tracklist",
+   "libvlc_media_tracklist_count",
+   "libvlc_media_tracklist_at",
+   "libvlc_media_tracklist_delete"
+  ],
+  "do": "One track list per type (audio, video, text) replaces the linked list. There is no \"Disable\" item in it: add ours."
+ },
+ "libvlc_video_get_spu_count": {
+  "use": [
+   "libvlc_media_player_get_tracklist",
+   "libvlc_media_tracklist_count",
+   "libvlc_media_tracklist_at",
+   "libvlc_media_tracklist_delete"
+  ],
+  "do": "One track list per type (audio, video, text) replaces the linked list. There is no \"Disable\" item in it: add ours."
+ },
+ "libvlc_video_get_spu_description": {
+  "use": [
+   "libvlc_media_player_get_tracklist",
+   "libvlc_media_tracklist_count",
+   "libvlc_media_tracklist_at",
+   "libvlc_media_tracklist_delete"
+  ],
+  "do": "One track list per type (audio, video, text) replaces the linked list. There is no \"Disable\" item in it: add ours."
+ },
+ "libvlc_track_description_list_release": {
+  "use": [
+   "libvlc_media_player_get_tracklist",
+   "libvlc_media_tracklist_count",
+   "libvlc_media_tracklist_at",
+   "libvlc_media_tracklist_delete"
+  ],
+  "do": "One track list per type (audio, video, text) replaces the linked list. There is no \"Disable\" item in it: add ours."
+ },
+ "libvlc_track_description_t": {
+  "use": [
+   "libvlc_media_player_get_tracklist",
+   "libvlc_media_tracklist_count",
+   "libvlc_media_tracklist_at",
+   "libvlc_media_tracklist_delete"
+  ],
+  "do": "One track list per type (audio, video, text) replaces the linked list. There is no \"Disable\" item in it: add ours."
+ },
+ "libvlc_audio_get_track": {
+  "use": [
+   "libvlc_media_player_get_selected_track",
+   "libvlc_media_track_release"
+  ],
+  "do": "Ask for the selected track of the type. Tracks are named by psz_id text, not a number: saved track choices need the text and a fallback for old settings."
+ },
+ "libvlc_video_get_spu": {
+  "use": [
+   "libvlc_media_player_get_selected_track",
+   "libvlc_media_track_release"
+  ],
+  "do": "Ask for the selected track of the type. Tracks are named by psz_id text, not a number: saved track choices need the text and a fallback for old settings."
+ },
+ "libvlc_video_get_track": {
+  "use": [
+   "libvlc_media_player_get_selected_track",
+   "libvlc_media_track_release"
+  ],
+  "do": "Ask for the selected track of the type. Tracks are named by psz_id text, not a number: saved track choices need the text and a fallback for old settings."
+ },
+ "libvlc_audio_set_track": {
+  "use": [
+   "libvlc_media_player_select_track",
+   "libvlc_media_player_select_tracks_by_ids",
+   "libvlc_media_player_unselect_track_type"
+  ],
+  "do": "Select by track object or psz_id; -1 (off) becomes unselect by type."
+ },
+ "libvlc_video_set_spu": {
+  "use": [
+   "libvlc_media_player_select_track",
+   "libvlc_media_player_select_tracks_by_ids",
+   "libvlc_media_player_unselect_track_type"
+  ],
+  "do": "Select by track object or psz_id; -1 (off) becomes unselect by type."
+ },
+ "libvlc_media_tracks_get": {
+  "use": [
+   "libvlc_media_get_tracklist",
+   "libvlc_media_tracklist_count",
+   "libvlc_media_tracklist_at",
+   "libvlc_media_tracklist_delete"
+  ],
+  "do": "A track list per type replaces the array."
+ },
+ "libvlc_media_tracks_release": {
+  "use": [
+   "libvlc_media_get_tracklist",
+   "libvlc_media_tracklist_count",
+   "libvlc_media_tracklist_at",
+   "libvlc_media_tracklist_delete"
+  ],
+  "do": "A track list per type replaces the array."
+ },
+ "libvlc_media_track_t": {
+  "do": "New fields at the end (psz_id, id_stable, name, selected; multiview for video). Our records are read-only prefixes: check the offsets and add psz_id, psz_name and selected."
+ },
+ "libvlc_video_track_t": {
+  "do": "New fields at the end (psz_id, id_stable, name, selected; multiview for video). Our records are read-only prefixes: check the offsets and add psz_id, psz_name and selected."
+ },
+ "libvlc_media_player_get_fps": {
+  "use": [
+   "libvlc_media_player_get_selected_track"
+  ],
+  "do": "Take the frame rate from the selected video track (i_frame_rate_num / i_frame_rate_den)."
+ },
+ "libvlc_video_set_crop_geometry": {
+  "use": [
+   "libvlc_video_set_crop_ratio",
+   "libvlc_video_set_crop_window",
+   "libvlc_video_set_crop_border"
+  ],
+  "do": "Text such as \"16:9\" is replaced by numbers. 0:0 removes the crop; there is no getter, remember our own choice."
+ },
+ "libvlc_video_get_crop_geometry": {
+  "use": [
+   "libvlc_video_set_crop_ratio",
+   "libvlc_video_set_crop_window",
+   "libvlc_video_set_crop_border"
+  ],
+  "do": "Text such as \"16:9\" is replaced by numbers. 0:0 removes the crop; there is no getter, remember our own choice."
+ },
+ "libvlc_video_set_deinterlace": {
+  "do": "New second parameter: -1 automatic, 0 off, 1 on. nil no longer means off."
+ },
+ "libvlc_video_set_subtitle_file": {
+  "use": [
+   "libvlc_media_player_add_slave"
+  ],
+  "do": "Already covered by our add_slave path: remove the declaration and pass a file address."
+ },
+ "libvlc_audio_get_channel": {
+  "use": [
+   "libvlc_audio_get_stereomode",
+   "libvlc_audio_set_stereomode",
+   "libvlc_audio_get_mixmode",
+   "libvlc_audio_set_mixmode"
+  ],
+  "do": "Split in two: stereo mode (left, right, reversed, mono) and mix mode (stereo, headphones, 5.1)."
+ },
+ "libvlc_audio_set_channel": {
+  "use": [
+   "libvlc_audio_get_stereomode",
+   "libvlc_audio_set_stereomode",
+   "libvlc_audio_get_mixmode",
+   "libvlc_audio_set_mixmode"
+  ],
+  "do": "Split in two: stereo mode (left, right, reversed, mono) and mix mode (stereo, headphones, 5.1)."
+ },
+ "libvlc_AudioChannel_Error": {
+  "use": [
+   "libvlc_audio_set_stereomode"
+  ],
+  "do": "Values 1 to 5 stay the same under libvlc_AudioStereoMode_*; 0 means not set, 7 is mono."
+ },
+ "libvlc_AudioChannel_Stereo": {
+  "use": [
+   "libvlc_audio_set_stereomode"
+  ],
+  "do": "Values 1 to 5 stay the same under libvlc_AudioStereoMode_*; 0 means not set, 7 is mono."
+ },
+ "libvlc_AudioChannel_RStereo": {
+  "use": [
+   "libvlc_audio_set_stereomode"
+  ],
+  "do": "Values 1 to 5 stay the same under libvlc_AudioStereoMode_*; 0 means not set, 7 is mono."
+ },
+ "libvlc_AudioChannel_Left": {
+  "use": [
+   "libvlc_audio_set_stereomode"
+  ],
+  "do": "Values 1 to 5 stay the same under libvlc_AudioStereoMode_*; 0 means not set, 7 is mono."
+ },
+ "libvlc_AudioChannel_Right": {
+  "use": [
+   "libvlc_audio_set_stereomode"
+  ],
+  "do": "Values 1 to 5 stay the same under libvlc_AudioStereoMode_*; 0 means not set, 7 is mono."
+ },
+ "libvlc_AudioChannel_Dolbys": {
+  "use": [
+   "libvlc_audio_set_stereomode"
+  ],
+  "do": "Values 1 to 5 stay the same under libvlc_AudioStereoMode_*; 0 means not set, 7 is mono."
+ },
+ "libvlc_audio_output_device_set": {
+  "use": [
+   "libvlc_audio_output_set"
+  ],
+  "do": "The middle parameter (module) is gone; choose the module separately."
+ },
+ "libvlc_renderer_discoverer_new": {
+  "do": "Takes a callback table (on_item_added, on_item_removed) and a pointer; the table is required."
+ },
+ "libvlc_renderer_discoverer_event_manager": {
+  "use": [
+   "libvlc_renderer_discoverer_new"
+  ],
+  "do": "Replaced by the callback table given when the discoverer is made."
+ },
+ "libvlc_RendererDiscovererItemAdded": {
+  "use": [
+   "libvlc_renderer_discoverer_new"
+  ],
+  "do": "Replaced by the callback table given when the discoverer is made."
+ },
+ "libvlc_RendererDiscovererItemDeleted": {
+  "use": [
+   "libvlc_renderer_discoverer_new"
+  ],
+  "do": "Replaced by the callback table given when the discoverer is made."
+ },
+ "libvlc_renderer_discoverer_release": {
+  "use": [
+   "libvlc_renderer_discoverer_destroy"
+  ],
+  "do": "Renamed."
+ },
+ "libvlc_renderer_item_hold": {
+  "use": [
+   "libvlc_renderer_item_retain"
+  ],
+  "do": "Renamed."
+ },
+ "libvlc_chapter_description_t": {
+  "do": "Same layout, but offset and duration are in microseconds. LibVLC 4 counts in microseconds, we count in milliseconds, and the call itself looks the same. Convert once inside LibVLC.pas, never at the callers."
+ },
+ "var_SetChecked": {
+  "do": "Private function used to change audio effects while playing (karaoke and similar). The player object may differ in LibVLC 4: test it, else set the audio filter before playback and restart the audio."
+ },
+ "libcache_block_plugin.dll": {
+  "do": "Gone: remove it from the Lite list."
+ },
+ "libdirectsound_plugin.dll": {
+  "do": "Gone: remove it from the Lite list. Windows 7 and later use mmdevice; map a saved \"directsound\" output to automatic."
+ }
+}

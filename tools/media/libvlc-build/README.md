@@ -1,22 +1,39 @@
-# LibVLC engine: update and VP8/VP9 plugin recipe (Win32 x86, Win7 SP1)
+# LibVLC engine: updates and VP8/VP9 plugin recipe (Win32 x86, Win7 SP1)
 
-## Update the engine (no compiler, no WSL)
+## The three lines
+| Line | What it is | Use |
+| --- | --- | --- |
+| `release` | newest published 3.0.x | what we ship |
+| `next` | nightly of the 3.0.x branch, the coming 3.0.x | try early; cannot be released |
+| `v4` | LibVLC 4 (nightly until 4.x is published) | needs porting: the report lists every point |
+
 ```powershell
-.\tools\engine_update.ps1                          # newest 3.0.x from VideoLAN: checked, tested and staged
-.\tools\engine_update.ps1 -Version 3.0.25 -Adopt   # make it the current engine and update every pin
+.\tools\engine_update.ps1                         # state of the three lines, in seconds
+.\tools\engine_update.ps1 -Line release           # download, check, test and stage
+.\tools\engine_update.ps1 -Line release -Adopt    # make it the current engine and update every pin
 ```
-1. Downloads the official Win32 ZIP and checks VideoLAN's SHA-256.
-2. Compares it with the current engine; stops if a function the program calls is missing.
-3. Uses every official file as published. Only if VideoLAN's VP8/VP9 plugin is empty (3.0.24 is), adds ours after checking
+Each run:
+1. Downloads the official Win32 ZIP and checks VideoLAN's checksum (SHA-256, nightlies SHA-512).
+2. Uses every official file as published. Only if VideoLAN's VP8/VP9 plugin is empty (3.0.24 is), adds ours after checking
    that it fits the new core. Stops if a file needs more than Windows 7.
-4. Encodes and decodes a VP8 and a VP9 clip with the result.
-5. Stages `<RuntimeStore>\libvlc-<ver>-x86` and its Lite plugin package. A staged runtime is never overwritten.
-6. `-Adopt`: the current engine becomes `rollback`; `libvlc-runtime.json`, the pins in `src/core/RuntimeComponents.pas` and the
-   version texts change together, or not at all.
+3. Encodes and decodes a VP8 and a VP9 clip with the result.
+4. Compares what the program uses with the new version (`libvlc_report.py`): missing functions, changed parameters or results,
+   changed units (LibVLC 4 counts time in microseconds), records, state numbers, option names, Lite plugins.
+5. If the program fits: stages `<RuntimeStore>\libvlc-<build>-x86` and its Lite plugin package, never overwriting one.
+   If not: writes `report.txt` and changes nothing; `-Adopt` is refused.
+6. `-Adopt`: the current engine becomes `rollback` (a nightly never does); `libvlc-runtime.json`, the pins in
+   `src/core/RuntimeComponents.pas` and the version texts change together, or not at all.
 
 Then: build, test the program (`docs/ai/LIBVLC_ENGINE_GATES.json`), commit, `tools\release.ps1`, `tools\publish-prep.ps1`.
 publish-prep adds the Lite plugin package when it is not online yet: upload it to `components-v1` before the release.
 Previous engine: `tools\release.ps1 -Runtime rollback`.
+
+## Moving to LibVLC 4
+`tools/media/libvlc-guide.json` says, for each function, record and value we use, what replaces it and what to change. Every run
+checks the guide against that day's LibVLC 4: "NOT IN THE GUIDE" or "guide names a function this version does not have" means
+VideoLAN changed something since. The work is in `src/core/LibVLC.pas` plus the player events. When it is ported, set `bindings`
+in `libvlc-runtime.json` to the version its declarations follow and let `LibVLCVersionSupported` accept 4: the report then
+measures against that, and `-Line v4 -Adopt` works like any other update.
 
 `libvlccore.dll` has been the official file since 2026-12-08. The old patch in `tools/media/libvlc-patches` broke seek previews; it is
 kept only as the source of the 3.0.20 rollback runtime and is never applied by the update.

@@ -20,9 +20,9 @@ with zipfile.ZipFile(asset, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:
     for p in sorted((part / 'plugins').rglob('*')):
         if p.is_file(): z.write(p, p.relative_to(part / 'plugins').as_posix())
 mod = sorted(prov['overlays'])
-info = {'version': prov['version'], 'dir': slot, **d, 'modified': mod,
+info = {'version': prov['version'], 'build': prov['build'], 'preview': prov['preview'], 'dir': slot, **d, 'modified': mod,
         'source': f"official {prov['official_archive']} sha256 {prov['official_archive_sha256']}" + (' + libvpx_plugin (libvpx 1.16.0)' if mod else '') + ' + regenerated plugins.dat',
-        'plugins_asset': asset.name, 'plugins_bytes': asset.stat().st_size, 'plugins_sha256': rt.sha(asset).lower(),
+        'source_code': prov['corresponding_source'], 'plugins_asset': asset.name, 'plugins_bytes': asset.stat().st_size, 'plugins_sha256': rt.sha(asset).lower(),
         'recipe': 'tools/engine_update.ps1', 'license': 'LGPL-2.1-or-later'}
 (store / f'{slot}.json').write_text(json.dumps({'staged': info}, indent=2) + '\n', encoding='utf-8')
 part.rename(dest); print(json.dumps(info, indent=1))
