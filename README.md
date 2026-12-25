@@ -10,12 +10,12 @@ Video, music, live TV and subtitles in one player, powered by LibVLC.
 <p><a href="README.md"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/lang-en-on.png" alt="English" height="32"></a><a href="README_AR.md"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/lang-ar-off.png" alt="العربية" height="32"></a></p>
 
 <p>
-  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.1.0/VLC-Modern-v1.1.0-Setup-Full-Windows.exe"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-setup-en.png" alt="Setup Full" height="58"></a>
-  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.1.0/VLC-Modern-v1.1.0-Portable-Full-Windows.zip"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-portable-en.png" alt="Portable Full" height="58"></a>
+  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.1.1/VLC-Modern-v1.1.1-Setup-Full-Windows.exe"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-setup-en.png" alt="Setup Full" height="58"></a>
+  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.1.1/VLC-Modern-v1.1.1-Portable-Full-Windows.zip"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-portable-en.png" alt="Portable Full" height="58"></a>
 </p>
 <p>
-  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.1.0/VLC-Modern-v1.1.0-Setup-Lite-Windows.exe"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-setup-lite-en.png" alt="Setup Lite" height="58"></a>
-  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.1.0/VLC-Modern-v1.1.0-Portable-Lite-Windows.zip"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-portable-lite-en.png" alt="Portable Lite" height="58"></a>
+  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.1.1/VLC-Modern-v1.1.1-Setup-Lite-Windows.exe"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-setup-lite-en.png" alt="Setup Lite" height="58"></a>
+  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.1.1/VLC-Modern-v1.1.1-Portable-Lite-Windows.zip"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-portable-lite-en.png" alt="Portable Lite" height="58"></a>
 </p>
 <p>
   <img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/windows-en.png" alt="Windows 7 SP1 or newer" height="32">
@@ -64,7 +64,7 @@ FFmpeg and the YouTube helpers are optional downloads in **Settings → Componen
 To check a download, compare it with `SHA256SUMS` on the release page:
 
 ```powershell
-Get-FileHash .\VLC-Modern-v1.1.0-Setup-Full-Windows.exe -Algorithm SHA256
+Get-FileHash .\VLC-Modern-v1.1.1-Setup-Full-Windows.exe -Algorithm SHA256
 ```
 
 ## Screenshots

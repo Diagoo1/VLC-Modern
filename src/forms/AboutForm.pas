@@ -2,7 +2,7 @@
 
 interface
 
-uses PlayerChrome, System.Classes, Vcl.Forms, Vcl.Controls, Vcl.StdCtrls, Winapi.Messages, Vcl.ExtCtrls, System.Threading, CurvedControls;
+uses PlayerChrome, System.Classes, Vcl.Forms, Vcl.Controls, Vcl.StdCtrls, Winapi.Messages, Vcl.ExtCtrls, System.Types, System.Threading, CurvedControls, PremiumParts;
 
 type
   TFrmAbout = class(TPlayerWindow)
@@ -12,13 +12,15 @@ type
     FUpdateHost: TForm;
     FUpdateTimer: TTimer;
     FUpdateButton: TPlayerTextButton;
-    FUpdateStatus, FUpdatePercent: TLabel;
+    FUpdateStatus: TLabel;
+    FUpdateBar: TUpdateBar;
+    FStatusRest: TRect; // the status on its own, without the bar under it
     FUpdateProgressFrame: TControl;
-    FUpdateTrack, FUpdateFill: TShape;
     FUpdateFile, FUpdateTag: string;
     FUpdateBytes: Int64;
     FUpdateProgress: TArray<Integer>;
     FPortableUpdate: Boolean;
+    procedure ShowDownload;
     procedure StartUpdateDownload(const URL, Digest: string);
     procedure StartPortableUpdate(const URL: string; Size: Int64);
     procedure CanCloseDuringUpdate(Sender: TObject; var CanClose: Boolean);
@@ -34,7 +36,7 @@ type
   public
     procedure BeginUpdateCheck;
     procedure AttachUpdateControls(Host: TForm; Button: TPlayerTextButton;
-      Status: TLabel; Track, Fill: TShape; ProgressFrame: TControl; PercentLabel: TLabel);
+      Status: TLabel; Bar: TUpdateBar; ProgressFrame: TControl);
   end;
 
 procedure StartScheduledUpdateChecks(Owner: TForm);
@@ -45,9 +47,9 @@ function InstalledEdition: string;
 implementation
 
 uses Winapi.Windows, Winapi.ShellAPI, Winapi.ActiveX, Winapi.GDIPAPI, Winapi.GDIPOBJ,
-  System.Types, System.SysUtils, System.JSON, System.Net.HttpClient, System.Hash,
+  System.SysUtils, System.JSON, System.Net.HttpClient, System.Hash,
   System.IOUtils, System.Win.Registry, System.SyncObjs, Vcl.Graphics,
-  System.Math, IconSets, PremiumParts, LibVLC, PlayerDialogs, MainForm, PlayerLanguage, SettingsStore, System.DateUtils, PortableUpdate;
+  System.Math, IconSets, LibVLC, PlayerDialogs, MainForm, PlayerLanguage, SettingsStore, System.DateUtils, PortableUpdate;
 
 {$R *.dfm}
 
@@ -258,6 +260,18 @@ begin
   DrawWords(Canvas, '@Diagoo1', Place(148, DeveloperTop + 80, 260, 22), 10, DP_COLOR_MUTED, Near, False, True);
 end;
 
+// Where releases are listed and kept. Test builds only: VLCQA_UPDATE_HOST names a
+// local server that stands in for both.
+function UpdateAddress(const Address: string): string;
+begin
+  Result := Address;
+  {$IFDEF QA_HOOK}
+  var Local := GetEnvironmentVariable('VLCQA_UPDATE_HOST');
+  if Local <> '' then
+    Result := Local + Copy(Address, Pos('/', Address, 9), MaxInt);
+  {$ENDIF}
+end;
+
 function FetchLatestRelease: IFuture<string>;
 begin
   Result := TTask.Future<string>(
@@ -273,7 +287,7 @@ begin
           Client.ConnectionTimeout := 5000;
           Client.ResponseTimeout := 5000;
           Client.UserAgent := 'VLC-Modern';
-          Response := Client.Get('https://api.github.com/repos/Diagoo1/VLC-Modern/releases/latest');
+          Response := Client.Get(UpdateAddress('https://api.github.com/repos/Diagoo1/VLC-Modern/releases/latest'));
           if Response.StatusCode = 200 then Result := Response.ContentAsString;
         finally
           Client.Free;
@@ -288,21 +302,31 @@ procedure TFrmAbout.CheckUpdate(Sender: TObject);
 begin
   if FUpdate <> nil then Exit;
   FUpdateButton.Enabled := False;
+  {$IFDEF QA_HOOK}
+  // The bar of a download that stands still at this percentage.
+  if GetEnvironmentVariable('VLCQA_UPDATE_BAR') <> '' then
+  begin
+    FUpdateTag := 'v1.1.1';
+    FUpdateProgress := [StrToIntDef(GetEnvironmentVariable('VLCQA_UPDATE_BAR'), 0)];
+    ShowDownload;
+    FUpdate := TTask.Future<string>(function: string begin Sleep(60000); Result := ''; end);
+    FUpdateTimer.Enabled := True;
+    Exit;
+  end;
+  {$ENDIF}
   FUpdateStatus.Caption := Translate('Checking GitHub for updates...');
   FUpdate := FetchLatestRelease;
   FUpdateTimer.Enabled := True;
 end;
 
 procedure TFrmAbout.AttachUpdateControls(Host: TForm; Button: TPlayerTextButton;
-  Status: TLabel; Track, Fill: TShape; ProgressFrame: TControl; PercentLabel: TLabel);
+  Status: TLabel; Bar: TUpdateBar; ProgressFrame: TControl);
 begin
   FUpdateHost := Host;
   FUpdateButton := Button;
   FUpdateStatus := Status;
-  FUpdateTrack := Track;
-  FUpdateFill := Fill;
+  FUpdateBar := Bar;
   FUpdateProgressFrame := ProgressFrame;
-  FUpdatePercent := PercentLabel;
   Button.OnClick := CheckUpdate;
   Host.OnCloseQuery := CanCloseDuringUpdate;
 end;
@@ -485,6 +509,9 @@ var
   Name, Location: string;
 begin
   Result := '';
+  {$IFDEF QA_HOOK}
+  if GetEnvironmentVariable('VLCQA_EDITION') <> '' then Exit(GetEnvironmentVariable('VLCQA_EDITION'));
+  {$ENDIF}
   Registry := TRegistry.Create(KEY_READ or KEY_WOW64_32KEY);
   try
     Registry.RootKey := HKEY_LOCAL_MACHINE;
@@ -506,6 +533,23 @@ begin
   CanClose := FUpdateFile = '';
 end;
 
+procedure TFrmAbout.ShowDownload;
+begin
+  FUpdateBar.Percent := 0;
+  FUpdateBar.Visible := True;
+  if Assigned(FUpdateProgressFrame) then
+  begin
+    FUpdateStatus.Caption := Format(Translate('Downloading update %s'), [FUpdateTag]);
+    FUpdateProgressFrame.Visible := True;
+  end
+  else
+  begin
+    FStatusRest := FUpdateStatus.BoundsRect;
+    FUpdateStatus.Height := FUpdateBar.Top - FUpdateStatus.Top;
+    FUpdateStatus.Caption := Format(Translate('Downloading update %s' + #$2026 + ' %d%%'), [FUpdateTag, 0]);
+  end;
+end;
+
 procedure TFrmAbout.StartUpdateDownload(const URL, Digest: string);
 var
   DownloadPath: string;
@@ -524,16 +568,7 @@ begin
   SetLength(Progress, 1);
   FUpdateProgress := Progress;
   FUpdateFile := DownloadPath;
-  FUpdateTrack.Visible := True;
-  FUpdateFill.Visible := True;
-  FUpdateFill.Width := 0;
-  if Assigned(FUpdateProgressFrame) then
-  begin
-    FUpdateStatus.Caption := Format(Translate('Downloading update %s'), [FUpdateTag]);
-    FUpdatePercent.Caption := '0%';
-    FUpdateProgressFrame.Visible := True;
-  end
-  else FUpdateStatus.Caption := Format(Translate('Downloading update %s' + #$2026 + ' %d%%'), [FUpdateTag, 0]);
+  ShowDownload;
   FUpdate := TTask.Future<string>(
     function: string
     var
@@ -557,7 +592,7 @@ begin
             end;
           Stream := TFileStream.Create(DownloadPath, fmCreate);
           try
-            Response := Client.Get(URL, Stream);
+            Response := Client.Get(UpdateAddress(URL), Stream);
             if (Response.StatusCode <> 200) or (Stream.Size <> ExpectedSize) then
               raise EInOutError.Create('Unexpected update response');
           finally
@@ -588,21 +623,12 @@ begin
   FUpdateProgress := Progress;
   FPortableUpdate := True;
   FUpdateFile := Application.ExeName;
-  FUpdateTrack.Visible := True;
-  FUpdateFill.Visible := True;
-  FUpdateFill.Width := 0;
-  if Assigned(FUpdateProgressFrame) then
-  begin
-    FUpdateStatus.Caption := Format(Translate('Downloading update %s'), [FUpdateTag]);
-    FUpdatePercent.Caption := '0%';
-    FUpdateProgressFrame.Visible := True;
-  end
-  else FUpdateStatus.Caption := Format(Translate('Downloading update %s' + #$2026 + ' %d%%'), [FUpdateTag, 0]);
+  ShowDownload;
   FUpdate := TTask.Future<string>(
     function: string
     begin
       try
-        RunPortableUpdate(AppDir, URL, Size,
+        RunPortableUpdate(AppDir, UpdateAddress(URL), Size,
           procedure(Percent: Integer)
           begin
             TInterlocked.Exchange(Progress[0], Percent);
@@ -631,9 +657,9 @@ begin
     if Length(FUpdateProgress) > 0 then
     begin
       Percent := TInterlocked.CompareExchange(FUpdateProgress[0], 0, 0);
-      FUpdateFill.Width := FUpdateTrack.Width * Percent div 100;
-      if Assigned(FUpdatePercent) then FUpdatePercent.Caption := IntToStr(Percent) + '%'
-      else FUpdateStatus.Caption := Format(Translate('Downloading update %s' + #$2026 + ' %d%%'), [FUpdateTag, Percent]);
+      if (Percent = FUpdateBar.Percent) then Exit;
+      FUpdateBar.Percent := Percent;
+      if FUpdateProgressFrame = nil then FUpdateStatus.Caption := Format(Translate('Downloading update %s' + #$2026 + ' %d%%'), [FUpdateTag, Percent]);
     end;
     Exit;
   end;
@@ -646,9 +672,9 @@ begin
   begin
     FUpdateFile := '';
     FUpdateProgress := nil;
-    FUpdateTrack.Visible := False;
-    FUpdateFill.Visible := False;
-    if Assigned(FUpdateProgressFrame) then FUpdateProgressFrame.Visible := False;
+    FUpdateBar.Visible := False;
+    if Assigned(FUpdateProgressFrame) then FUpdateProgressFrame.Visible := False
+    else FUpdateStatus.BoundsRect := FStatusRest;
     if Payload = '' then
     begin
       FPortableUpdate := False;
@@ -671,6 +697,16 @@ begin
     end;
     // /RELAUNCH=1: Setup starts the updated player again as the signed-in user.
     Arguments := '/SILENT /SUPPRESSMSGBOXES /NORESTART /RELAUNCH=1 /DIR="' + ExtractFileDir(Application.ExeName) + '"';
+    {$IFDEF QA_HOOK}
+    // The verified installer is kept for the test instead of being started.
+    if GetEnvironmentVariable('VLCQA_EDITION') <> '' then
+    begin
+      TFile.Copy(Payload, GetEnvironmentVariable('VLCQA_UPDATE_FILE'), True);
+      System.SysUtils.DeleteFile(Payload);
+      FUpdateStatus.Caption := Arguments;
+      Exit;
+    end;
+    {$ENDIF}
     if ShellExecute(Handle, 'runas', PChar(Payload), PChar(Arguments), nil, SW_SHOWNORMAL) <= 32 then
     begin
       System.SysUtils.DeleteFile(Payload);
@@ -830,21 +866,10 @@ begin
     FUpdateStatus.BiDiMode := bdRightToLeftReadingOnly;
   end;
   FUpdateStatus.BoundsRect := Sheet.Place(Edge + 50, UpdateTop + 8, 336, 40);
-  FUpdateTrack := TShape.Create(Self);
-  FUpdateTrack.Parent := Sheet;
-  FUpdateTrack.BoundsRect := Sheet.Place(Edge + 50, UpdateTop + 46, 336, 4);
-  FUpdateTrack.Shape := stRoundRect;
-  FUpdateTrack.Pen.Style := psClear;
-  FUpdateTrack.Brush.Color := DP_COLOR_BORDER;
-  FUpdateTrack.Visible := False;
-  FUpdateFill := TShape.Create(Self);
-  FUpdateFill.Parent := Sheet;
-  FUpdateFill.BoundsRect := FUpdateTrack.BoundsRect;
-  FUpdateFill.Width := 0;
-  FUpdateFill.Shape := stRoundRect;
-  FUpdateFill.Pen.Style := psClear;
-  FUpdateFill.Brush.Color := DP_COLOR_ACCENT;
-  FUpdateFill.Visible := False;
+  FUpdateBar := TUpdateBar.Create(Self);
+  FUpdateBar.Parent := Sheet;
+  FUpdateBar.BoundsRect := Sheet.Place(Edge + 50, UpdateTop + 34, 336, 10);
+  FUpdateBar.Visible := False;
   KeyPreview := True;
   OnKeyDown := CloseOnEscape;
 

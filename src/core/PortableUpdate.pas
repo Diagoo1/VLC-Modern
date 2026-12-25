@@ -55,6 +55,8 @@ const
 
 type
   TRangeReader = reference to function(Start, Count: Int64): TBytes;
+  // One place for the reader to tell how much of its present range has come.
+  TReceived = TArray<TProc<Int64>>;
 
   TZipEntry = record
     Name: string;
@@ -235,7 +237,7 @@ begin
 end;
 
 function RunUpdate(const AppDir: string; const Read: TRangeReader; ZipSize: Int64;
-  const Progress: TPortableUpdateProgress): TPortableUpdateResult;
+  const Progress: TPortableUpdateProgress; const Received: TReceived): TPortableUpdateResult;
 var Entries: TArray<TZipEntry>; Prefix, NewText, Edition, OldEdition, Stamp, Stage, Backup: string;
   ByName: TDictionary<string, TZipEntry>; NewFiles, OldFiles: TArray<TManifestFile>;
   Needed: TList<TManifestFile>; Obsolete: TList<string>; NewPaths: TDictionary<string, Boolean>;
@@ -311,6 +313,10 @@ begin
     try
       // 1. Fetch and verify every changed file into the stage.
       Done := 0;
+      // The program file is nearly the whole download: the bar moves within a file too.
+      if Assigned(Progress) and (Total > 0) then
+        Received[0] := procedure(Bytes: Int64)
+          begin Progress(Integer((Done + Min(Bytes, E.CompSize)) * 95 div Total)); end;
       for F in Needed do
       begin
         E := ByName[LowerCase(F.Path)];
@@ -369,6 +375,7 @@ begin
       Result.Removed := Obsolete.Count;
       if Assigned(Progress) then Progress(100);
     finally
+      Received[0] := nil;
       if TDirectory.Exists(Stage) then try TDirectory.Delete(Stage, True); except end;
     end;
   finally
@@ -383,10 +390,17 @@ begin
   Client := THTTPClient.Create;
   Full := nil;
   PortableUpdateBytesFetched := 0;
+  var Received: TReceived;
+  SetLength(Received, 1);
   try
     Client.ConnectionTimeout := 10000;
     Client.ResponseTimeout := 30000;
     Client.UserAgent := 'VLC-Modern';
+    Client.ReceiveDataCallback :=
+      procedure(const Sender: TObject; ContentLength, ReadCount: Int64; var Abort: Boolean)
+      begin
+        if Assigned(Received[0]) then Received[0](ReadCount);
+      end;
     var Read: TRangeReader :=
       function(Start, Count: Int64): TBytes
       var Body: TBytesStream; Response: IHTTPResponse;
@@ -423,7 +437,7 @@ begin
           else raise Exception.CreateFmt('Package download failed (HTTP %d).', [Response.StatusCode]);
         finally Body.Free; end;
       end;
-    Result := RunUpdate(AppDir, Read, ZipSize, Progress);
+    Result := RunUpdate(AppDir, Read, ZipSize, Progress, Received);
   finally
     Full.Free;
     Client.Free;
@@ -444,7 +458,7 @@ begin
         Stream.Position := Start;
         if Count > 0 then Stream.ReadBuffer(Result[0], Count);
       end;
-    Result := RunUpdate(AppDir, Read, Stream.Size, Progress);
+    Result := RunUpdate(AppDir, Read, Stream.Size, Progress, [nil]);
   finally Stream.Free; end;
 end;
 

@@ -18,12 +18,18 @@ unit PlatformStreamBridge;
 // works ONCE. LibVLC keeps that address and asks it again for every seek, gets
 // an error, and stands still. Here every request starts from the link itself,
 // one connection at a time, and a dropped connection goes on at the same byte.
+//
+// Channels (StartLiveBridge): a server that keeps ending the connection is asked
+// again before the player runs dry, and the repeated part is left out.
 
 interface
 
 uses System.SysUtils;
 
 type
+  // Asks the provider for a new link of the same channel; runs in a worker thread.
+  TBridgeNewLink = reference to function(const Cancel: TFunc<Boolean>): string;
+
   IPlatformStreamBridge = interface
     ['{5E0C8C55-0B57-4E60-9B0B-3E2D7D1C9A41}']
     function URL: string;
@@ -41,6 +47,9 @@ function StartPlatformStreamBridge(const MediaURL, UserAgent, Referrer: string;
   out Bridge: IPlatformStreamBridge; const Cookie: string = ''): Boolean;
 // The caller decides that the address is a film: a finite HTTP file.
 function StartFilmBridge(const MediaURL, UserAgent, Referrer: string; out Bridge: IPlatformStreamBridge): Boolean;
+// The caller decides that the address is a channel. NewLink may be nil: the same address is asked again.
+function StartLiveBridge(const MediaURL, UserAgent, Referrer: string; const NewLink: TBridgeNewLink;
+  out Bridge: IPlatformStreamBridge): Boolean;
 
 implementation
 
@@ -70,7 +79,8 @@ type
     Guard: TCriticalSection;
     Clients: TList<TSocket>;
     Length_: Int64; // -1 until the first upstream reply
-    Film: Boolean;
+    Film, Live: Boolean;
+    NewLink: TBridgeNewLink;
     Session, Active: HINTERNET; // the one connection a film may use
     HeadKind: string;
     Head: TBytes; // the beginning of a film: the player comes back to it while opening
@@ -84,9 +94,10 @@ type
     procedure Serve(S: TSocket);
     procedure SendAll(S: TSocket; P: PByte; Count: Integer);
     procedure SendText(S: TSocket; const Text: string);
-    procedure CloseActive(Mine: HINTERNET = nil; MyTurn: Integer = 0);
+    procedure CloseActive(Mine: HINTERNET = nil; MyTurn: Integer = 0; OnlyTurn: Integer = 0);
     function OpenFilm(Position: Int64; MyTurn: Integer; out Request, Connection: HINTERNET;
       out Status: Integer; out Total: Int64; out Kind: string): Boolean;
+    procedure ServeLive(S: TSocket; IsHead: Boolean);
     procedure ServeFilm(S: TSocket; First, Last: Int64; RangeSeen, IsHead: Boolean);
   end;
 
@@ -299,17 +310,23 @@ begin
 end;
 
 procedure TBridgeCore.SendAll(S: TSocket; P: PByte; Count: Integer);
-// The socket has a short send timeout; a paused player simply stops reading, so
-// timeouts are retried until the client goes away or the bridge stops.
+// A player that has enough, or is paused, takes nothing for a while. A send that
+// runs into its timeout may have handed over a part without saying how much:
+// sending again repeated that part and broke the picture. So nothing waits inside
+// send: it takes what fits now, and the waiting is done before it.
 begin
+  var NoWait: u_long := 1;
+  if ioctlsocket(S, FIONBIO, NoWait) <> 0 then raise EBridge.Create('client closed');
   var At := 0;
   while At < Count do
   begin
     if Stopped then raise EBridge.Create('stopped');
     var Sent := send(S, PAnsiChar(NativeUInt(P) + NativeUInt(At))^, Count - At, 0);
-    if Sent > 0 then Inc(At, Sent)
-    else if (Sent = SOCKET_ERROR) and (WSAGetLastError = WSAETIMEDOUT) then Continue
-    else raise EBridge.Create('client closed');
+    if Sent > 0 then begin Inc(At, Sent); Continue; end;
+    if (Sent <> SOCKET_ERROR) or (WSAGetLastError <> WSAEWOULDBLOCK) then raise EBridge.Create('client closed');
+    var Room: TFDSet; FD_ZERO(Room); _FD_SET(S, Room);
+    var Wait: TTimeVal; Wait.tv_sec := 0; Wait.tv_usec := 250000;
+    if select(0, nil, @Room, nil, @Wait) = SOCKET_ERROR then raise EBridge.Create('client closed');
   end;
 end;
 
@@ -323,12 +340,12 @@ end;
 // Closing it also ends a read that waits in another thread.
 // Windows gives the number of a closed handle to the next one: an old request
 // that ends late must not close the new one, so the turn is compared too.
-procedure TBridgeCore.CloseActive(Mine: HINTERNET; MyTurn: Integer);
+procedure TBridgeCore.CloseActive(Mine: HINTERNET; MyTurn, OnlyTurn: Integer);
 begin
   var Handle: HINTERNET := nil;
   Guard.Enter;
   try
-    if (Mine = nil) or ((Active = Mine) and (ActiveTurn = MyTurn)) then begin Handle := Active; Active := nil; end;
+    if ((Mine = nil) and ((OnlyTurn = 0) or (ActiveTurn = OnlyTurn))) or ((Mine <> nil) and (Active = Mine) and (ActiveTurn = MyTurn)) then begin Handle := Active; Active := nil; end;
   finally Guard.Leave; end;
   if Handle <> nil then WinHttpCloseHandle(Handle);
 end;
@@ -398,7 +415,8 @@ begin
         begin
           var M := TRegEx.Match(HeaderText(Request, WINHTTP_QUERY_CONTENT_RANGE), '\Abytes ([0-9]+)-[0-9]+/([0-9]+)\z');
           Result := M.Success and (StrToInt64Def(M.Groups[1].Value, -1) = Position);
-          if Result then Total := StrToInt64Def(M.Groups[2].Value, -1);
+          if Result then Total := StrToInt64Def(M.Groups[2].Value, -1)
+          else Result := Live;
         end
         else if Status = 200 then
         begin
@@ -553,6 +571,326 @@ begin
   end;
 end;
 
+type
+  // What the reader has fetched and the player has not taken yet.
+  TLiveFeed = class
+  public
+    Guard: TCriticalSection;
+    Parts: TQueue<TBytes>;
+    Waiting: Int64;
+    Done, Broken: Boolean;
+    constructor Create;
+    destructor Destroy; override;
+    procedure Put(const Data: TBytes);
+    function Take(out Data: TBytes): Boolean;
+    function Size: Int64;
+    function IsBroken: Boolean;
+    procedure Finish(Failed: Boolean);
+  end;
+
+  // Joins the connections of one channel: a server that hangs up sends the last
+  // seconds again on the next connection; what was already sent is left out.
+  TLiveJoiner = class
+  private
+    FCarry: TBytes;
+    FPID: Integer;             // the stream that carries the clock
+    FLast, FOpenClock: Int64;
+    FOther: Integer; // clock values of this connection that came with other content than before
+    FSameStart: Boolean;
+    FSent: TDictionary<Int64, Cardinal>; // clock values already passed on, and what their packets held
+    FAfter, FSkip: Integer;    // packets since the last clock value
+    FJoining, FTrimming, FSynced, FOpenSeen: Boolean;
+    FJoinBytes: Int64;
+    FContent: Int64; FBase: UInt64;
+  public
+    Plain: Boolean;            // not a transport stream: passed on untouched
+    constructor Create;
+    destructor Destroy; override;
+    procedure NewConnection;
+    function Feed(const Data: TBytes; Count: Integer): TBytes;
+    function LeadMS: Int64;    // how far the received content is ahead of the clock on the wall
+  end;
+
+const
+  ClockWrap = Int64(1) shl 33;
+  ClockSecond = 90000;
+  LiveRoom = 32 * 1024 * 1024;
+
+constructor TLiveFeed.Create;
+begin inherited; Guard := TCriticalSection.Create; Parts := TQueue<TBytes>.Create; end;
+
+destructor TLiveFeed.Destroy;
+begin Parts.Free; Guard.Free; inherited; end;
+
+procedure TLiveFeed.Put(const Data: TBytes);
+begin
+  if Data = nil then Exit;
+  Guard.Enter; try Parts.Enqueue(Data); Inc(Waiting, Length(Data)); finally Guard.Leave; end;
+end;
+
+function TLiveFeed.Take(out Data: TBytes): Boolean;
+begin
+  Data := nil;
+  Guard.Enter;
+  try
+    Result := not Broken and ((Parts.Count > 0) or not Done);
+    if Result and (Parts.Count > 0) then begin Data := Parts.Dequeue; Dec(Waiting, Length(Data)); end;
+  finally Guard.Leave; end;
+end;
+
+function TLiveFeed.Size: Int64;
+begin Guard.Enter; try Result := Waiting; finally Guard.Leave; end; end;
+
+function TLiveFeed.IsBroken: Boolean;
+begin Guard.Enter; try Result := Broken; finally Guard.Leave; end; end;
+
+procedure TLiveFeed.Finish(Failed: Boolean);
+begin Guard.Enter; try Done := True; if Failed then Broken := True; finally Guard.Leave; end; end;
+
+constructor TLiveJoiner.Create;
+begin inherited; FPID := -1; FLast := -1; FSent := TDictionary<Int64, Cardinal>.Create; end;
+
+destructor TLiveJoiner.Destroy;
+begin FSent.Free; inherited; end;
+
+procedure TLiveJoiner.NewConnection;
+begin
+  FCarry := nil; FSynced := False; FTrimming := False; FOpenSeen := False; FSkip := 0; FJoinBytes := 0; FOther := 0;
+  FJoining := FLast >= 0;
+end;
+
+function TLiveJoiner.LeadMS: Int64;
+begin
+  if FBase = 0 then Exit(0);
+  Result := FContent div 90 - Int64(GetTickCount64 - FBase);
+end;
+
+function TLiveJoiner.Feed(const Data: TBytes; Count: Integer): TBytes;
+
+  // A minus B on a clock that starts over every 26 hours.
+  function Ahead(A, B: Int64): Int64;
+  begin
+    Result := (A - B) and (ClockWrap - 1);
+    if Result >= ClockWrap div 2 then Dec(Result, ClockWrap);
+  end;
+
+  // The content of a packet without its running number.
+  function Mark(Position: Integer): Cardinal;
+  begin
+    Result := 2166136261;
+    for var I := Position + 4 to Position + 187 do Result := Cardinal((UInt64(Result xor FCarry[I]) * 16777619) and $FFFFFFFF);
+  end;
+
+begin
+  Result := nil;
+  if Count <= 0 then Exit;
+  if Plain then Exit(Copy(Data, 0, Count));
+  var Old := Length(FCarry);
+  SetLength(FCarry, Old + Count);
+  Move(Data[0], FCarry[Old], Count);
+  var At := 0; var Size := Length(FCarry); var Used := 0;
+  SetLength(Result, Size);
+  while True do
+  begin
+    if not FSynced then
+    begin
+      while (At + 376 < Size) and not ((FCarry[At] = $47) and (FCarry[At + 188] = $47) and (FCarry[At + 376] = $47)) do Inc(At);
+      if At + 376 >= Size then
+      begin
+        if (FLast < 0) and (Used = 0) and (Size > 8192) then
+        begin Plain := True; Result := FCarry; FCarry := nil; Exit; end;
+        Break;
+      end;
+      FSynced := True;
+    end;
+    if At + 188 > Size then Break;
+    if FCarry[At] <> $47 then begin FSynced := False; Continue; end;
+    var Clock: Int64 := -1;
+    if (FCarry[At + 3] and $20 <> 0) and (FCarry[At + 4] >= 7) and (FCarry[At + 5] and $10 <> 0) then
+    begin
+      var PID := ((FCarry[At + 1] and $1F) shl 8) or FCarry[At + 2];
+      if FPID < 0 then FPID := PID;
+      if PID = FPID then
+        Clock := (Int64(FCarry[At + 6]) shl 25) or (Int64(FCarry[At + 7]) shl 17) or (Int64(FCarry[At + 8]) shl 9) or
+          (Int64(FCarry[At + 9]) shl 1) or (FCarry[At + 10] shr 7);
+    end;
+    if (Clock >= 0) and not FOpenSeen then
+    begin
+      FOpenSeen := True;
+      FSameStart := FJoining and (Abs(Ahead(Clock, FOpenClock)) < ClockSecond);
+      FOpenClock := Clock;
+      if FJoining then
+      begin
+        var Behind := Ahead(FLast, Clock);
+        FTrimming := (Behind >= 0) and (Behind <= 120 * ClockSecond);
+        FJoining := FTrimming;
+      end;
+    end;
+    var Pass := not FJoining;
+    if FJoining then
+    begin
+      Inc(FJoinBytes, 188);
+      if FTrimming and (Clock >= 0) and (Ahead(Clock, FLast) >= 0) then
+      begin
+        FJoining := False;
+        if Clock = FLast then FSkip := FAfter // this one and those after it are sent already
+        else Pass := True;
+      end
+      else if FTrimming and (Clock >= 0) and FSameStart then
+      begin
+        // A server that counts from the start again on every connection only
+        // looks as if it repeated itself: the same start, but other content.
+        var Before: Cardinal;
+        if FSent.TryGetValue(Clock, Before) and (Before = Mark(At)) then Dec(FOther) else Inc(FOther);
+        if FOther >= 3 then begin FJoining := False; Pass := True; end;
+      end
+      else if not FOpenSeen and (FJoinBytes > 4 * 1024 * 1024) then
+      begin FJoining := False; FPID := -1; Pass := True; end;
+    end
+    else if FSkip > 0 then begin Dec(FSkip); Pass := False; end;
+    if Pass then
+    begin
+      Move(FCarry[At], Result[Used], 188); Inc(Used, 188);
+      Inc(FAfter);
+      if Clock >= 0 then
+      begin
+        if FBase = 0 then FBase := GetTickCount64;
+        if FLast >= 0 then
+        begin
+          var Step := Ahead(Clock, FLast);
+          if (Step > 0) and (Step < 10 * ClockSecond) then Inc(FContent, Step);
+        end;
+        FLast := Clock; FAfter := 0;
+        if FSent.Count > 6000 then
+          for var Old_ in FSent.Keys.ToArray do
+            if Ahead(Clock, Old_) > 130 * ClockSecond then FSent.Remove(Old_);
+        FSent.AddOrSetValue(Clock, Mark(At));
+        // Behind the wall clock the player has waited, so counting starts here.
+        if LeadMS < 0 then FBase := GetTickCount64 - UInt64(FContent div 90);
+      end;
+    end;
+    Inc(At, 188);
+  end;
+  SetLength(Result, Used);
+  FCarry := Copy(FCarry, At, MaxInt);
+end;
+
+// A channel. Some servers end the connection every half minute; a new one starts
+// with the last seconds again. The next connection is made while the player still
+// has a reserve, and the player sees one stream without a break.
+procedure TBridgeCore.ServeLive(S: TSocket; IsHead: Boolean);
+
+  function ClientGone: Boolean;
+  begin
+    var Ready: TFDSet; FD_ZERO(Ready); _FD_SET(S, Ready);
+    var Now_: TTimeVal; Now_.tv_sec := 0; Now_.tv_usec := 0;
+    if select(0, @Ready, nil, nil, @Now_) <= 0 then Exit(False);
+    var One: AnsiChar;
+    Result := recv(S, One, 1, MSG_PEEK) <= 0;
+  end;
+
+  procedure Redirect;
+  begin
+    SendText(S, 'HTTP/1.1 302 Found'#13#10'Location: ' + Source + #13#10'Content-Length: 0'#13#10'Connection: close'#13#10#13#10);
+  end;
+
+var
+  Request, Connection: HINTERNET;
+  Status: Integer; Total: Int64; Kind: string;
+begin
+  var MyTurn := TInterlocked.Increment(Turn);
+  CloseActive;
+  var Feed := TLiveFeed.Create;
+  var Join := TLiveJoiner.Create;
+  var Sender: TThread := nil;
+  var Over: TFunc<Boolean> := function: Boolean begin Result := Stopped or (Turn <> MyTurn) or Feed.IsBroken; end;
+  try
+    var Buffer: TBytes; SetLength(Buffer, 128 * 1024);
+    var Fails := 0;
+    while not Over() and not ClientGone do
+    begin
+      // The same link normally answers again; the portal is asked only when it does not.
+      if (Fails > 0) and Assigned(NewLink) then
+      begin
+        var Fresh := '';
+        try Fresh := NewLink(Over); except end;
+        if Over() then Break;
+        if Fresh <> '' then Source := Fresh;
+      end;
+      var Began := GetTickCount64;
+      var Opened := OpenFilm(0, MyTurn, Request, Connection, Status, Total, Kind);
+      BridgeLog(Format('%s live status %d in %d ms, lead %d', [Token.Substring(0, 6), Status, GetTickCount64 - Began, Join.LeadMS]));
+      var Passed: Int64 := 0;
+      if Opened then
+      try
+        if Over() then Break;
+        if Sender = nil then
+        begin
+          // A playlist or a finished file is not for here.
+          if ContainsText(Kind, 'mpegurl') or (Total >= 0) then begin Redirect; Exit; end;
+          SendText(S, 'HTTP/1.1 200 OK' + IfThen((Kind <> '') and ValidHeader(Kind), #13#10'Content-Type: ' + Kind) +
+            #13#10'Connection: close'#13#10'Cache-Control: no-store'#13#10#13#10);
+          if IsHead then Exit;
+          Sender := TThread.CreateAnonymousThread(
+            procedure
+            begin
+              try
+                var Part: TBytes;
+                while Feed.Take(Part) do
+                  if Part = nil then Sleep(10) else SendAll(S, @Part[0], Length(Part));
+              except
+                Feed.Finish(True);
+                CloseActive(nil, 0, MyTurn);
+              end;
+            end);
+          Sender.FreeOnTerminate := False;
+          Sender.Start;
+        end;
+        Join.NewConnection;
+        while not Over() and not ClientGone do
+        begin
+          // Paused: the player takes nothing for now.
+          if Feed.Size > LiveRoom then begin Sleep(50); Continue; end;
+          var Ready, Got: DWORD; Ready := 0; Got := 0;
+          if not WinHttpQueryDataAvailable(Request, @Ready) or (Ready = 0) then Break;
+          if not WinHttpReadData(Request, Buffer[0], Min(Ready, DWORD(Length(Buffer))), @Got) or (Got = 0) then Break;
+          var Part := Join.Feed(Buffer, Got);
+          Inc(Passed, Length(Part));
+          Feed.Put(Part);
+        end;
+      finally
+        CloseActive(Request, MyTurn);
+        WinHttpCloseHandle(Connection);
+      end;
+      if Over() or Join.Plain then Break;
+      BridgeLog(Format('%s live ended, %d new bytes, lead %d', [Token.Substring(0, 6), Passed, Join.LeadMS]));
+      TInterlocked.Increment(Cut);
+      var Until_: UInt64 := GetTickCount64;
+      if Passed > 256 * 1024 then
+      begin
+        Fails := 0;
+        // A short pause spares the server, and the reserve that is left outlasts a
+        // connection that fails or ends before it has caught up.
+        var Lead := Join.LeadMS;
+        Inc(Until_, UInt64(Max(150, Lead - Max(Int64(20000), Lead div 2))));
+      end
+      else
+      begin
+        Inc(Fails);
+        if (Sender = nil) and (Fails >= 2) then begin Redirect; Exit; end; // the player reports what it gets
+        if Fails >= 6 then Break;
+        Inc(Until_, UInt64(Min(4000, 250 shl Fails)));
+      end;
+      while not Over() and (GetTickCount64 < Until_) and not ClientGone do Sleep(30);
+    end;
+  finally
+    Feed.Finish(Stopped or (Turn <> MyTurn));
+    if Sender <> nil then begin Sender.WaitFor; Sender.Free; end;
+    Over := nil;
+    Join.Free; Feed.Free;
+  end;
+end;
+
 procedure TBridgeCore.Serve(S: TSocket);
 var Buffer: array[0..2047] of AnsiChar; Raw: AnsiString;
 begin
@@ -593,6 +931,7 @@ begin
     if not M.Success or not TryStrToInt64(M.Groups[1].Value, First) then Exit;
     if (M.Groups[2].Value <> '') and not TryStrToInt64(M.Groups[2].Value, Last) then Exit;
   end;
+  if Live then begin ServeLive(S, IsHead); Exit; end;
   if Film then begin ServeFilm(S, First, Last, RangeSeen, IsHead); Exit; end;
   // The first chunk also tells the total length.
   var Total: Int64;
@@ -679,7 +1018,6 @@ begin
     begin
       var T: Integer := 500;
       setsockopt(FSocket, SOL_SOCKET, SO_RCVTIMEO, PAnsiChar(@T), SizeOf(T));
-      setsockopt(FSocket, SOL_SOCKET, SO_SNDTIMEO, PAnsiChar(@T), SizeOf(T));
       FObj.Guard.Enter; try FObj.Clients.Add(FSocket); finally FObj.Guard.Leave; end;
       try
         try FObj.Serve(FSocket); except on E: Exception do BridgeLog(FObj.Token.Substring(0, 6) + ' connection ended: ' + E.Message); end;
@@ -735,7 +1073,7 @@ begin
 end;
 
 function StartBridge(const MediaURL, UserAgent, Referrer, Cookie: string; Film: Boolean;
-  out Bridge: IPlatformStreamBridge): Boolean;
+  out Bridge: IPlatformStreamBridge; Live: Boolean = False; const NewLink: TBridgeNewLink = nil): Boolean;
 begin
   Result := False; Bridge := nil;
   if TInterlocked.CompareExchange(WSAReady, 1, 0) = 0 then
@@ -746,7 +1084,7 @@ begin
   var Core := TBridgeCore.Create;
   var Keep: IBridgeCore := Core; // freed on any failure below
   Core.Source := MediaURL; Core.Agent := UserAgent; Core.Referrer := Referrer; Core.Cookie := Cookie;
-  Core.Film := Film;
+  Core.Film := Film; Core.Live := Live; Core.NewLink := NewLink;
   if Film then
   begin
     Core.Session := WinHttpOpen(PChar(UserAgent), WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, nil, nil, 0);
@@ -790,6 +1128,15 @@ begin
   Result := TRegEx.IsMatch(MediaURL, '\A(?i:https?)://[^/@\s]+/\S*\z') and ValidHeader(MediaURL) and
     ValidHeader(UserAgent) and ValidHeader(Referrer) and
     StartBridge(MediaURL, UserAgent, Referrer, '', True, Bridge);
+end;
+
+function StartLiveBridge(const MediaURL, UserAgent, Referrer: string; const NewLink: TBridgeNewLink;
+  out Bridge: IPlatformStreamBridge): Boolean;
+begin
+  Bridge := nil;
+  Result := TRegEx.IsMatch(MediaURL, '\A(?i:https?)://[^/@\s]+/\S*\z') and ValidHeader(MediaURL) and
+    ValidHeader(UserAgent) and ValidHeader(Referrer) and
+    StartBridge(MediaURL, UserAgent, Referrer, '', True, Bridge, True, NewLink);
 end;
 
 initialization

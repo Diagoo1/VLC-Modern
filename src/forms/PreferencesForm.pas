@@ -242,7 +242,7 @@ var
 
 implementation
 
-uses PlayerDialogs, MainForm, EffectsForm, SettingsCards, PageTransitions, RuntimeComponents, PlayerLanguage, AboutForm, Winapi.ActiveX, Winapi.ShellAPI, LibVLC;
+uses PlayerDialogs, MainForm, PremiumParts, EffectsForm, SettingsCards, PageTransitions, RuntimeComponents, PlayerLanguage, AboutForm, Winapi.ActiveX, Winapi.ShellAPI, LibVLC;
 
 {$R *.dfm}
 
@@ -487,30 +487,14 @@ begin
   ProgressFrame.CornerRadius := 10;
   PlaceLocalized(ProgressFrame, S(250), S(74), Max(S(100), PanelWidth - S(269)), S(36));
   ProgressFrame.Visible := False;
-  var Percent := TLabel.Create(Self);
-  Percent.Parent := ProgressFrame;
-  Percent.AutoSize := False;
-  Percent.Alignment := taCenter;
-  Percent.Layout := tlCenter;
-  Percent.Caption := '0%';
-  Percent.SetBounds(ProgressFrame.Width-S(52), 0, S(48), S(36));
-  var Track := TShape.Create(Self);
-  Track.Parent := ProgressFrame;
-  Track.SetBounds(S(12), S(15), Max(1, ProgressFrame.Width-S(68)), S(6));
-  Track.Shape := stRoundRect;
-  Track.Pen.Style := psClear;
-  Track.Brush.Color := DP_COLOR_BORDER;
-  Track.Visible := False;
-  var Fill := TShape.Create(Self);
-  Fill.Parent := ProgressFrame;
-  Fill.BoundsRect := Track.BoundsRect;
-  Fill.Width := 0;
-  Fill.Shape := stRoundRect;
-  Fill.Pen.Style := psClear;
-  Fill.Brush.Color := DP_COLOR_ACCENT;
-  Fill.Visible := False;
+  var Bar := TUpdateBar.Create(Self);
+  Bar.Parent := ProgressFrame;
+  Bar.Numbered := True;
+  Bar.AlignWithMargins := True;
+  Bar.Margins.SetBounds(S(12), S(4), S(10), S(4));
+  Bar.Align := alClient;
   var Updater := TFrmAbout.Create(Self);
-  Updater.AttachUpdateControls(Self, CheckButton, Status, Track, Fill, ProgressFrame, Percent);
+  Updater.AttachUpdateControls(Self, CheckButton, Status, Bar, ProgressFrame);
   FUpdateSchedule.OnChange := UpdateScheduleChanged;
   FUpdateButton := CheckButton;
   FUpdateStatus := Status;

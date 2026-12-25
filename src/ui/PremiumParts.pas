@@ -45,6 +45,19 @@ type
     property Picture: TGPBitmap read FPicture write SetPicture; // owned
   end;
 
+  // How far a download is, drawn from its own size, so it is whole wherever it
+  // is put. In Arabic it fills from the right.
+  TUpdateBar = class(TGraphicControl)
+  private
+    FPercent: Integer;
+    procedure SetPercent(Value: Integer);
+  protected
+    procedure Paint; override;
+  public
+    Numbered: Boolean; // the percentage at its end
+    property Percent: Integer read FPercent write SetPercent;
+  end;
+
   // The sources of a window beside their page: an icon, a name and a few words
   // each, the chosen one with the small bar that glides from row to row.
   TChoiceRail = class(TCustomControl)
@@ -138,6 +151,45 @@ begin
     G.FillPath(Brush, Path);
     if GetAlpha(Line) > 0 then G.DrawPath(Pen, Path);
   finally Pen.Free; Brush.Free; Path.Free; end;
+end;
+
+procedure TUpdateBar.SetPercent(Value: Integer);
+begin
+  Value := EnsureRange(Value, 0, 100);
+  if Value = FPercent then Exit;
+  FPercent := Value;
+  Invalidate;
+end;
+
+procedure TUpdateBar.Paint;
+begin
+  var U: Single := CurrentPPI / 96;
+  var Line := ClientRect;
+  if Numbered then
+  begin
+    Canvas.Font.Name := PlayerUIFont;
+    Canvas.Font.Size := 9;
+    Canvas.Font.Style := [fsBold];
+    var Words := Canvas.TextWidth('100%') + Round(2 * U);
+    var Spot := Line;
+    if PlayerIsArabic then begin Spot.Right := Spot.Left + Words; Line.Left := Spot.Right + Round(8 * U); end
+    else begin Spot.Left := Spot.Right - Words; Line.Right := Spot.Left - Round(8 * U); end;
+    DrawWords(Canvas, IntToStr(FPercent) + '%', Spot, 9, DP_COLOR_TEXT, DT_CENTER, True, True);
+  end;
+  var Thick := Round(6 * U);
+  Line.Top := (Height - Thick) div 2;
+  Line.Bottom := Line.Top + Thick;
+  if Line.Width <= Thick then Exit;
+  var G := SmoothGraphics(Canvas.Handle);
+  try
+    FillRound(G, Line, Thick / 2 - 0.5, MakeGDIColor(DP_COLOR_TEXT, 34), 0);
+    if FPercent > 0 then
+    begin
+      var Done := Max(Thick, MulDiv(Line.Width, FPercent, 100));
+      if PlayerIsArabic then Line.Left := Line.Right - Done else Line.Right := Line.Left + Done;
+      FillRound(G, Line, Thick / 2 - 0.5, MakeGDIColor(DP_COLOR_ACCENT), 0);
+    end;
+  finally G.Free; end;
 end;
 
 function SmoothGraphics(DC: HDC): TGPGraphics;

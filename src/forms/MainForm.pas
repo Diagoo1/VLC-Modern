@@ -6370,9 +6370,17 @@ begin
   PlayMediaAtIndex(FPlaylistPaths.Count - 1, Options);
 end;
 
+// Runs in a worker of the bridge, so it holds values only, never the form.
+function StalkerNewLink(const Portal, MAC, Command: string): TBridgeNewLink;
+begin
+  Result := function(const Cancel: TFunc<Boolean>): string
+    begin Result := ResolveStalkerURL(Portal, MAC, Command, Cancel); end;
+end;
+
 procedure TFrmMain.PlayFile(const AFilePath: string; AOptions: TStrings;
   const SourceURL: string; NativeGeometry: Boolean; const MediaName, IPTVResumeKey, IPTVPolicyKey: string);
 var
+  Finite: Boolean;
   Utf8Path: UTF8String;
   StoredOptions: TStringList;
 begin
@@ -6747,6 +6755,25 @@ begin
         if Option.StartsWith(':http-user-agent=') then Agent := Copy(Option, Length(':http-user-agent=') + 1, MaxInt)
         else if Option.StartsWith(':http-referrer=') then Referrer := Copy(Option, Length(':http-referrer=') + 1, MaxInt);
     if StartFilmBridge(AFilePath, Agent, Referrer, FPlatformBridgeVideo) then
+      Utf8Path := UTF8Encode(FPlatformBridgeVideo.URL);
+  end
+  // A channel: servers end the connection now and then, and the player would
+  // stand still until it is opened again.
+  else if (IPTVResumeKey = '') and FIPTVRecoveryActive and IsHTTPReference(AFilePath) and not IsHLSReference(AFilePath) and
+    not (FIPTVFiniteMedia.TryGetValue(IPTVPolicyKey, Finite) and Finite) and
+    (GetEnvironmentVariable('VLCM_NO_STREAM_BRIDGE') = '') then
+  begin
+    var Agent := 'VLC/3.0.24 LibVLC/3.0.24'; var Referrer := '';
+    if FSettings.UserAgent <> '' then Agent := FSettings.UserAgent;
+    if FPlaylistOptions.TryGetValue(AFilePath, StoredOptions) then
+      for var Option in StoredOptions do
+        if Option.StartsWith(':http-user-agent=') then Agent := Copy(Option, Length(':http-user-agent=') + 1, MaxInt)
+        else if Option.StartsWith(':http-referrer=') then Referrer := Copy(Option, Length(':http-referrer=') + 1, MaxInt);
+    var NewLink: TBridgeNewLink := nil;
+    var Portal: TStalkerPlaylistSource;
+    if FStalkerSources.TryGetValue(IPTVPolicyKey, Portal) then
+      NewLink := StalkerNewLink(Portal.Portal, Portal.MAC, Portal.Command);
+    if StartLiveBridge(AFilePath, Agent, Referrer, NewLink, FPlatformBridgeVideo) then
       Utf8Path := UTF8Encode(FPlatformBridgeVideo.URL);
   end;
 

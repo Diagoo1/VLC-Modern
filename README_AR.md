@@ -10,12 +10,12 @@
 <p><a href="README.md"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/lang-en-off.png" alt="English" height="32"></a><a href="README_AR.md"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/lang-ar-on.png" alt="العربية" height="32"></a></p>
 
 <p>
-  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.1.0/VLC-Modern-v1.1.0-Setup-Full-Windows.exe"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-setup-ar.png" alt="مثبّت Full" height="58"></a>
-  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.1.0/VLC-Modern-v1.1.0-Portable-Full-Windows.zip"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-portable-ar.png" alt="محمولة Full" height="58"></a>
+  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.1.1/VLC-Modern-v1.1.1-Setup-Full-Windows.exe"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-setup-ar.png" alt="مثبّت Full" height="58"></a>
+  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.1.1/VLC-Modern-v1.1.1-Portable-Full-Windows.zip"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-portable-ar.png" alt="محمولة Full" height="58"></a>
 </p>
 <p>
-  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.1.0/VLC-Modern-v1.1.0-Setup-Lite-Windows.exe"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-setup-lite-ar.png" alt="مثبّت Lite" height="58"></a>
-  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.1.0/VLC-Modern-v1.1.0-Portable-Lite-Windows.zip"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-portable-lite-ar.png" alt="محمولة Lite" height="58"></a>
+  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.1.1/VLC-Modern-v1.1.1-Setup-Lite-Windows.exe"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-setup-lite-ar.png" alt="مثبّت Lite" height="58"></a>
+  <a href="https://github.com/Diagoo1/VLC-Modern/releases/download/v1.1.1/VLC-Modern-v1.1.1-Portable-Lite-Windows.zip"><img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/get-portable-lite-ar.png" alt="محمولة Lite" height="58"></a>
 </p>
 <p>
   <img src="https://raw.githubusercontent.com/Diagoo1/VLC-Modern/badges/windows-ar.png" alt="ويندوز 7 SP1 فأحدث" height="32">
@@ -66,7 +66,7 @@ FFmpeg وأدوات YouTube تنزيلات اختيارية من **الإعدا�
 للتأكد من سلامة الملف قارنه بـ `SHA256SUMS` في صفحة الإصدار:
 
 ```powershell
-Get-FileHash .\VLC-Modern-v1.1.0-Setup-Full-Windows.exe -Algorithm SHA256
+Get-FileHash .\VLC-Modern-v1.1.1-Setup-Full-Windows.exe -Algorithm SHA256
 ```
 
 ## جولة بالصور
