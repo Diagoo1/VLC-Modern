@@ -1375,5 +1375,6 @@
   "Hibernate Computer": "休止状態にする",
   "Shut Down Computer": "シャットダウン",
   "Control Bar": "操作バー",
-  "Updates": "更新"
+  "Updates": "更新",
+  "Windows can no longer open the saved details of this account. Enter them again exactly as before to keep its favourites and history.": "Windows でこのアカウントの保存情報を開けなくなりました。お気に入りと履歴を引き継ぐには、以前とまったく同じ内容を入力し直してください。"
 }

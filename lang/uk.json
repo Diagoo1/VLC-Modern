@@ -1375,5 +1375,6 @@
   "Hibernate Computer": "Гібернація",
   "Shut Down Computer": "Вимкнути комп’ютер",
   "Control Bar": "Панель керування",
-  "Updates": "Оновлення"
+  "Updates": "Оновлення",
+  "Windows can no longer open the saved details of this account. Enter them again exactly as before to keep its favourites and history.": "Windows більше не може відкрити збережені дані цього облікового запису. Введіть їх знову точно так само, як раніше, щоб зберегти вибране та історію."
 }

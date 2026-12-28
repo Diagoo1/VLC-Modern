@@ -1395,5 +1395,6 @@
   "Hibernate Computer": "Mettre en veille prolongée",
   "Shut Down Computer": "Éteindre l’ordinateur",
   "Control Bar": "Barre de contrôle",
-  "Updates": "Mises à jour"
+  "Updates": "Mises à jour",
+  "Windows can no longer open the saved details of this account. Enter them again exactly as before to keep its favourites and history.": "Windows ne peut plus ouvrir les informations enregistrées de ce compte. Saisissez-les à nouveau exactement comme avant pour conserver les favoris et l’historique."
 }

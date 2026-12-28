@@ -1395,5 +1395,6 @@
   "Hibernate Computer": "Ruhezustand",
   "Shut Down Computer": "Computer herunterfahren",
   "Control Bar": "Steuerleiste",
-  "Updates": "Updates"
+  "Updates": "Updates",
+  "Windows can no longer open the saved details of this account. Enter them again exactly as before to keep its favourites and history.": "Windows kann die gespeicherten Daten dieses Kontos nicht mehr öffnen. Geben Sie sie genau wie zuvor erneut ein, um Favoriten und Verlauf zu behalten."
 }

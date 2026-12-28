@@ -14,7 +14,7 @@ implementation
 
 uses Winapi.Windows, System.Classes, System.IOUtils, System.JSON, System.Hash,
   System.DateUtils, System.Math, System.RegularExpressions, System.Net.HttpClient,
-  PlaylistSource, IPTVCatalogSupport, IPTVEPGStore, IPTVXtream;
+  PlaylistSource, IPTVSecrets, IPTVCatalogSupport, IPTVEPGStore, IPTVXtream;
 
 const MaximumState=128*1024;
 
@@ -31,6 +31,7 @@ begin
   begin
     if TFile.GetSize(Path)>MaximumState then raise EReadError.Create('guide-source-state-limit');
     var Bytes:=ProtectIPTVData(TFile.ReadAllBytes(Path),False,MaximumState);
+    if (Length(Bytes)=0) and SetAsideLockedFile(Path) then Exit(ReadState(Path,Scope));
     var Root:=TJSONObject.ParseJSONValue(TEncoding.UTF8.GetString(Bytes));
     if not (Root is TJSONObject) or (Root.GetValue<string>('format','')<>'vlc-guide-sources-1') or
       not SameText(Root.GetValue<string>('scope',''),Scope) or

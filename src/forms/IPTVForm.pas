@@ -1011,6 +1011,8 @@ type
     procedure LoadPortalProfile(const Source: string = '');
     procedure SavePortalProfile;
     procedure ConnectSavedProfile(const ID: string);
+    function BlankAddressText: string;
+    function EditLockedProfile(Store: TAppSettings; const ID: string): string;
     procedure NewPortalProfile(Sender: TObject);
     procedure ShowProfileConnectionSettings(Sender: TObject);
     procedure LoadDefaultStreams;
@@ -7251,7 +7253,8 @@ begin
   FArtworkVisible.Free;
   FArtworkUse.Free;
   DragAcceptFiles(Handle, False);
-  FRequestTimer.Enabled := False;
+  // The window may be closing half built, after an error while it was made.
+  if Assigned(FRequestTimer) then FRequestTimer.Enabled := False;
   if FRequest <> nil then CancelStalkerCatalogDownloads;
   FRequest := nil;
   CancelIPTVTasks('catalog:'+UIntToStr(NativeUInt(Self))+':');
@@ -7326,6 +7329,20 @@ begin
   finally
     DragFinish(Msg.Drop);
   end;
+end;
+
+const LockedAccountText = 'Windows can no longer open the saved details of this account. Enter them again exactly as before to keep its favourites and history.';
+
+// Why the address is blank: not typed yet, or saved with a key Windows lost.
+function TFrmIPTV.BlankAddressText: string;
+begin
+  Result := 'Please enter a valid Server or Playlist URL.';
+  var Section := 'Portal_Xtream';
+  if rbStalkerMac.Checked then Section := 'Portal_StalkerMac'
+  else if rbM3UUrl.Checked then Section := 'Portal_M3UUrl';
+  var Store := TAppSettings.Create(GetIniPath);
+  try if (Trim(edtServerUrl.Text) = '') and Store.SecretLocked(Section, 'ServerUrl') then Result := LockedAccountText;
+  finally Store.Free; end;
 end;
 
 procedure TFrmIPTV.LoadPortalProfile(const Source: string);
@@ -7513,7 +7530,7 @@ begin
 
   if (SUrl = '') or (SUrl = 'http://') or (SUrl = 'https://') then
   begin
-    PlayerMessage('Please enter a valid Server or Playlist URL.');
+    PlayerMessage(Translate(BlankAddressText));
     Exit;
   end;
   if Pos('://', SUrl) = 0 then
@@ -7616,6 +7633,14 @@ begin
   var Store := TAppSettings.Create(GetIniPath);
   try
     var Section := 'Profile_' + ID;
+    if Store.SecretLocked(Section, 'ServerUrl') or Store.SecretLocked(Section, 'UsernameOrMac') or
+      Store.SecretLocked(Section, 'Password') then
+    begin
+      PlayerMessage(Translate(LockedAccountText));
+      var NewID := EditLockedProfile(Store, ID);
+      if (NewID <> '') and not Store.SecretLocked('Profile_' + NewID, 'ServerUrl') then ConnectSavedProfile(NewID);
+      Exit;
+    end;
     var Kind := Store.ReadString(Section, 'Type', '');
     for var I := Low(Kinds) to High(Kinds) do
       if SameText(Kind, Kinds[I]) then
@@ -8252,6 +8277,9 @@ begin
     if FStore.ReadString('Portal', 'AutoProfile', '') = FID then
       FStore.WriteString('Portal', 'AutoProfile', FNewID);
   end;
+  // Typed anew here: a locked value has nothing left to keep.
+  for var Ident in TArray<string>.Create('ServerUrl', 'UsernameOrMac', 'Password') do
+    if FStore.SecretLocked(NewSection, Ident) then FStore.DeleteKey(NewSection, Ident);
   FStore.WriteString('Profiles', FNewID, Name);
   FStore.WriteString(NewSection, 'Type', PType);
   FStore.WriteString(NewSection, 'ServerUrl', Server);
@@ -8286,6 +8314,20 @@ end;
 procedure TIPTVProfilePicker.DeleteProfile(Sender: TObject);
 begin
   if RemoveProfile(FStore, FProfiles[TMenuItem(Sender).Tag]) then ModalResult := mrAbort;
+end;
+
+// The profile's identity after it was saved, or '' when it was cancelled.
+function TFrmIPTV.EditLockedProfile(Store: TAppSettings; const ID: string): string;
+begin
+  Result := '';
+  var Editor := TIPTVProfileEditor.CreateEditor(Store, ID);
+  try
+    Editor.PopupMode := pmExplicit;
+    Editor.PopupParent := Self;
+    if Editor.ShowModal = mrOk then Result := Editor.NewID;
+  finally
+    Editor.Free;
+  end;
 end;
 
 procedure TIPTVProfilePicker.EditProfile(Sender: TObject);

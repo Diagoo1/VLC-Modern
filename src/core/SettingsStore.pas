@@ -41,6 +41,9 @@ type
     procedure EraseSection(const Section: string); override;
     procedure DeleteKey(const Section, Ident: string); override;
     procedure UpdateFile; override;
+    // A saved secret that Windows can no longer open. It reads as empty and stays
+    // stored until a new value replaces it.
+    function SecretLocked(const Section, Ident: string): Boolean;
     function Snapshot: string;
     procedure Restore(const Data: string; AllowEmpty: Boolean = False);
     property Portable: Boolean read FPortable;
@@ -226,7 +229,10 @@ function TAppSettings.ReadString(const Section,Ident,Default:string):string;
 begin
   Result := FStore.ReadString(Section,Ident,Default);
   if IsProtectedIPTVSecret(Result) then
-    Result := UnprotectIPTVSecret(Result)
+  begin
+    // One lost key must not keep the whole window or library from opening.
+    try Result := UnprotectIPTVSecret(Result); except Result := ''; end;
+  end
   else if SensitiveIPTVKey(Section,Ident) and (Result<>'') and ValueExists(Section,Ident) then
   begin
     // Migrate only after DPAPI encryption and a verified round trip succeed.
@@ -239,6 +245,8 @@ end;
 
 procedure TAppSettings.WriteString(const Section,Ident,Value:string);
 begin
+  // An empty value read from a locked secret does not wipe it when saved back.
+  if SensitiveIPTVKey(Section,Ident) and (Value='') and SecretLocked(Section,Ident) then Exit;
   if SensitiveIPTVKey(Section,Ident) then
     FStore.WriteString(Section,Ident,ProtectIPTVSecret(Value).Replace(#13,'').Replace(#10,''))
   else FStore.WriteString(Section,Ident,Value);
@@ -292,6 +300,14 @@ procedure TAppSettings.DeleteKey(const Section, Ident: string);
 begin FStore.DeleteKey(Section, Ident); end;
 procedure TAppSettings.UpdateFile;
 begin FStore.UpdateFile; end;
+
+function TAppSettings.SecretLocked(const Section, Ident: string): Boolean;
+begin
+  Result := False;
+  var Value := FStore.ReadString(Section,Ident,'');
+  if not IsProtectedIPTVSecret(Value) then Exit;
+  try UnprotectIPTVSecret(Value); except Result := True; end;
+end;
 
 function TAppSettings.Snapshot: string;
 var Memory: TMemIniFile; Lines, Sections, Keys: TStringList; Value: string;

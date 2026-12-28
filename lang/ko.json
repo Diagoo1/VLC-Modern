@@ -1375,5 +1375,6 @@
   "Hibernate Computer": "최대 절전 모드",
   "Shut Down Computer": "컴퓨터 종료",
   "Control Bar": "컨트롤 바",
-  "Updates": "업데이트"
+  "Updates": "업데이트",
+  "Windows can no longer open the saved details of this account. Enter them again exactly as before to keep its favourites and history.": "Windows에서 이 계정의 저장된 정보를 더 이상 열 수 없습니다. 즐겨찾기와 기록을 유지하려면 이전과 똑같이 다시 입력하세요."
 }

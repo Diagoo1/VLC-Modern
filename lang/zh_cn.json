@@ -1375,5 +1375,6 @@
   "Hibernate Computer": "休眠",
   "Shut Down Computer": "关闭计算机",
   "Control Bar": "控制栏",
-  "Updates": "更新"
+  "Updates": "更新",
+  "Windows can no longer open the saved details of this account. Enter them again exactly as before to keep its favourites and history.": "Windows 无法再打开此帐户保存的信息。请按原样重新输入，以保留收藏和历史记录。"
 }

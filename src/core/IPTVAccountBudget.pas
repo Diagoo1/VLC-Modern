@@ -33,7 +33,10 @@ begin
   if TFile.GetSize(Path)>128*1024 then raise EConvertError.Create('Account alias storage limit');
   var ProtectedText:=TFile.ReadAllText(Path,TEncoding.UTF8);
   if not IsProtectedIPTVSecret(ProtectedText) then raise EConvertError.Create('Account alias protection required');
-  var Root:=TJSONObject.ParseJSONValue(UnprotectIPTVSecret(ProtectedText));
+  var Clear:='';
+  try Clear:=UnprotectIPTVSecret(ProtectedText);
+  except if SetAsideLockedFile(Path) then Exit(TJSONObject.Create);raise;end;
+  var Root:=TJSONObject.ParseJSONValue(Clear);
   try
     if not (Root is TJSONObject) or (TJSONObject(Root).Count>256) then
       raise EConvertError.Create('Invalid account aliases');
@@ -100,7 +103,10 @@ begin
   if TFile.GetSize(Path)>128*1024 then raise EConvertError.Create('Connection limit storage bound');
   var Text:=TFile.ReadAllText(Path,TEncoding.UTF8);
   if not IsProtectedIPTVSecret(Text) then raise EConvertError.Create('Connection limit protection required');
-  var Root:=TJSONObject.ParseJSONValue(UnprotectIPTVSecret(Text));
+  var Clear:='';
+  try Clear:=UnprotectIPTVSecret(Text);
+  except if SetAsideLockedFile(Path) then Exit(TJSONObject.Create);raise;end;
+  var Root:=TJSONObject.ParseJSONValue(Clear);
   try
     if not (Root is TJSONObject) or (TJSONObject(Root).Count>256) then
       raise EConvertError.Create('Invalid connection limits');

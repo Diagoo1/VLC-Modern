@@ -38,7 +38,7 @@ procedure ReleaseIPTVStateWriterLease;
 implementation
 
 uses Winapi.Windows, System.Classes, System.SyncObjs, System.Generics.Collections,
-  System.JSON, System.IOUtils, IPTVLibraryDB, IPTVSQLite, IPTVTaskScheduler, PlaylistSource;
+  System.JSON, System.IOUtils, IPTVLibraryDB, IPTVSQLite, IPTVTaskScheduler, PlaylistSource, IPTVSecrets;
 
 const MaximumPendingIdentities = 128;
   MaximumJournalBytes = 256 * 1024;
@@ -464,7 +464,7 @@ begin
       Recovering := True; RecoveryComplete := False;
     finally StateLock.Leave; end;
     try
-      if TFile.Exists(IPTVUserStateJournalPath) then
+      if TFile.Exists(IPTVUserStateJournalPath) and not SetAsideLockedFile(IPTVUserStateJournalPath) then
       begin
         if Assigned(Cancel) and Cancel() then raise EAbort.Create('State recovery cancelled');
         var Receipt: string;

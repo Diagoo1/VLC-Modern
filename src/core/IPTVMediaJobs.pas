@@ -76,7 +76,7 @@ implementation
 
 uses Winapi.Windows, System.Classes, System.IOUtils, System.Hash, System.JSON,
   System.Generics.Collections, System.RegularExpressions, System.DateUtils,
-  System.Character, System.Math, System.StrUtils, PlaylistSource, IPTVPlaybackCore;
+  System.Character, System.Math, System.StrUtils, PlaylistSource, IPTVSecrets, IPTVPlaybackCore;
 
 const MaxRecordingJobs = 128; MaxRecordingRules=32; MaxSeriesRules=32;
   MaxSeriesHistory=4096; MaxStateBytes = 1024*1024;
@@ -291,7 +291,11 @@ begin
   try
     if TFile.GetSize(FStatePath)>MaxStateBytes then raise EConvertError.Create('Recording state limit');
     var Data:=ProtectIPTVData(TFile.ReadAllBytes(FStatePath),False,MaxStateBytes);
-    if Length(Data)=0 then raise EConvertError.Create('Unreadable recording state');
+    if Length(Data)=0 then
+    begin
+      if SetAsideLockedFile(FStatePath) then Exit;
+      raise EConvertError.Create('Unreadable recording state');
+    end;
     var Root:=TJSONObject.ParseJSONValue(TEncoding.UTF8.GetString(Data));
     try
       if not (Root is TJSONObject) or not ((Root.GetValue<string>('format','')='vlc-recording-jobs-1') or

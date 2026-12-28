@@ -1375,5 +1375,6 @@
   "Hibernate Computer": "Hibernar o computador",
   "Shut Down Computer": "Desligar o computador",
   "Control Bar": "Barra de controle",
-  "Updates": "Atualizações"
+  "Updates": "Atualizações",
+  "Windows can no longer open the saved details of this account. Enter them again exactly as before to keep its favourites and history.": "O Windows já não consegue abrir os dados guardados desta conta. Introduza-os novamente exatamente como antes para manter os favoritos e o histórico."
 }

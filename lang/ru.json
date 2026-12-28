@@ -1394,5 +1394,6 @@
   "Hibernate Computer": "Гибернация",
   "Shut Down Computer": "Выключить компьютер",
   "Control Bar": "Панель управления",
-  "Updates": "Обновления"
+  "Updates": "Обновления",
+  "Windows can no longer open the saved details of this account. Enter them again exactly as before to keep its favourites and history.": "Windows больше не может открыть сохранённые данные этой учётной записи. Введите их снова точно так же, как раньше, чтобы сохранить избранное и историю."
 }

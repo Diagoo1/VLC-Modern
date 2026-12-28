@@ -1375,5 +1375,6 @@
   "Hibernate Computer": "Bilgisayarı hazırda beklet",
   "Shut Down Computer": "Bilgisayarı kapat",
   "Control Bar": "Denetim çubuğu",
-  "Updates": "Güncellemeler"
+  "Updates": "Güncellemeler",
+  "Windows can no longer open the saved details of this account. Enter them again exactly as before to keep its favourites and history.": "Windows bu hesabın kayıtlı bilgilerini artık açamıyor. Favorileri ve geçmişi korumak için bilgileri öncekiyle birebir aynı şekilde yeniden girin."
 }
