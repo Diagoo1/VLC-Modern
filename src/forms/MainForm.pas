@@ -2,7 +2,7 @@
 
 interface
 
-uses PlayerChrome, FloatingIconLayer,
+uses SessionMute, PlayerChrome, FloatingIconLayer,
   ScreenMotion, SettingsStore, PlayerLanguage, PlaylistSource, UiTween, IPTVPlaybackCore, IPTVMediaJobs, IPTVRecordingRuntime, IPTVTaskScheduler, MediaExportJobs, PlaybackSession, PlatformMediaCatalog, VideoPlaybackPolicy, LocalMediaLibrary, IPTVTimeShift, IPTVMultiviewForm, RendererEventLease, MediaWorkCoordinator, SafeStartup, AudioDeviceService, AudioPolicy, PlaybackPerformance, IPTVFailover, IPTVLibraryDB, SeriesPlaybackPolicy, ProgrammeGuide, LibraryWatchService, NetworkLibraryDiscovery, SeriesSegmentDetection, AudioContinuity, SystemMediaControls, VideoDecoderCapabilities, VideoReverseFrames, IsolatedPlayerForm, PlatformMediaDownload, MediaToolClip, SeekPreviewModel, SeekPreviewManifest, NetworkBrowse, DiscordPresence, TrayController, LrcLyrics, ListenBrainz, EmbeddedArt, PlatformStreamBridge,
   Winapi.Windows, Winapi.Messages, Winapi.UxTheme, System.SysUtils, System.Classes, System.Types, System.Math,
   System.UITypes, System.Generics.Collections, Vcl.Graphics, Vcl.Controls, Vcl.Forms, Vcl.Dialogs, Vcl.ExtCtrls,
@@ -3454,7 +3454,7 @@ begin
   if FMediaPlayer = nil then Exit;
   try
     FPendingVolume := NewVolume;
-    if NewVolume > 0 then FMuted := False;
+    if (NewVolume > 0) and FMuted then begin FMuted := False; MuteOwnAudioNow(False); end;
     libvlc_audio_set_volume(FMediaPlayer, NewVolume);
     if NewVolume > 0 then libvlc_audio_set_mute(FMediaPlayer, 0);
     ShowOSD(Format('Volume: %d%%', [NewVolume]));
@@ -3501,6 +3501,7 @@ begin
   if FMediaPlayer <> nil then
   begin
     try
+      MuteOwnAudioNow(FMuted);
       libvlc_audio_set_mute(FMediaPlayer, Ord(FMuted));
     except
     end;
@@ -12875,10 +12876,16 @@ begin
 
       if Assigned(btnMute) then
       begin
-        Muted := (libvlc_audio_get_mute(FMediaPlayer) = 1);
+        var EngineMute := libvlc_audio_get_mute(FMediaPlayer);
+        Muted := EngineMute = 1;
         // The player answers a little late: a fresh press is not undone here.
         if GetTickCount - FVolumeTouched < 600 then Muted := btnMute.IsActive
-        else if Assigned(modernVolumeSlider) then modernVolumeSlider.Muted := Muted;
+        else
+        begin
+          // A mute from the Windows mixer must not cost an extra press here.
+          if EngineMute >= 0 then FMuted := Muted;
+          if Assigned(modernVolumeSlider) then modernVolumeSlider.Muted := Muted;
+        end;
         if btnMute.IsActive <> Muted then
         begin
           btnMute.IsActive := Muted;
